@@ -134,7 +134,7 @@ var cookieRoutes = []struct {
 	{http.MethodPost, "/speech/say", http.StatusUnauthorized},
 	{http.MethodGet, "/speech/say/some-reply", http.StatusUnauthorized},
 	{http.MethodGet, "/speech/heard", http.StatusUnauthorized},
-	{http.MethodPost, "/database/export", http.StatusUnauthorized},
+	{http.MethodPost, "/backups/download", http.StatusUnauthorized},
 	{http.MethodPost, "/restore/upload", http.StatusUnauthorized},
 }
 

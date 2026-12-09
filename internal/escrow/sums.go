@@ -134,6 +134,47 @@ func SignedPart(sums []byte) (signed []byte, named bool) {
 	return sums[:cut], true
 }
 
+func sumsStreamNamesSignature(r io.Reader) (bool, error) {
+	const target = SumsSigName
+	buf := make([]byte, 32<<10)
+	after := make([]byte, 0, len(target)+1)
+	seenSep := false
+	prevSpace := false
+	endedWithNewline := false
+	lastLineMatched := false
+
+	for {
+		n, err := r.Read(buf)
+		for _, b := range buf[:n] {
+			if b == '\n' {
+				lastLineMatched = seenSep && string(after) == target
+				seenSep = false
+				prevSpace = false
+				after = after[:0]
+				endedWithNewline = true
+				continue
+			}
+			endedWithNewline = false
+			if !seenSep {
+				if b == ' ' && prevSpace {
+					seenSep = true
+					prevSpace = false
+				} else {
+					prevSpace = b == ' '
+				}
+			} else if len(after) <= len(target) {
+				after = append(after, b)
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return endedWithNewline && lastLineMatched, nil
+			}
+			return false, err
+		}
+	}
+}
+
 func VerifySumsSig(dir string, identityPub []byte) (SumsSig, error) {
 	sums, err := os.ReadFile(filepath.Join(dir, SumsName))
 	if err != nil {

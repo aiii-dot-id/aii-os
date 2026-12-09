@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,7 +196,7 @@ func TestEveryArchiveAndInstallerCarriesTheThirdPartyLicences(t *testing.T) {
 		{"the Windows installer's payload", []string{"packaging", "windows", "build-setup.sh"}, ". packaging/third-party-licenses.sh\nthird_party_licenses \"$GO\"\ncp THIRD_PARTY_LICENSES \"$payload/THIRD_PARTY_LICENSES\""},
 		{"what the Windows installer writes", []string{"cmd", "aii-setup", "main_windows.go"}, `name == "LICENSE" || name == "THIRD_PARTY_LICENSES"`},
 		{"the payload copy kept out of the tree", []string{".gitignore"}, "cmd/aii-setup/payload/THIRD_PARTY_LICENSES\n"},
-		{"the shared step always generating where the source is", []string{"packaging", "third-party-licenses.sh"}, `"$1" run ./cmd/aii-release licenses -go "$1" -o THIRD_PARTY_LICENSES || {`},
+		{"the shared step always generating where the source is", []string{"packaging", "third-party-licenses.sh"}, `"$1" run "$AII_BUILDVCS" ./cmd/aii-release licenses -go "$1" -o THIRD_PARTY_LICENSES || {`},
 		{"the shared step refusing to go on without the file", []string{"packaging", "third-party-licenses.sh"}, `[ -s THIRD_PARTY_LICENSES ] || {`},
 	} {
 		if !strings.Contains(repoFile(t, c.file...), c.line) {
@@ -232,7 +235,7 @@ func TestTheDataTheProgramsCarryCarriesItsLicence(t *testing.T) {
 	if text := repoFile(t, "third_party", "models.dev", "LICENSE"); !strings.HasPrefix(text, "MIT License\n\nCopyright (c) 2025 models.dev\n") {
 		t.Fatalf("the tree's copy of models.dev's licence: %q", text)
 	}
-	// The birth copy's shapes of a secret follow gitleaks' default rules, in part.
+	// Copy notes' shapes of a secret follow gitleaks' default rules, in part.
 	if !slices.ContainsFunc(shippedData, func(d struct{ title, file string }) bool { return d.file == "third_party/gitleaks/LICENSE" }) {
 		t.Fatal("gitleaks' licence is not among the shipped data's")
 	}
@@ -265,4 +268,305 @@ func TestEveryFaceThePageCarriesCarriesItsLicence(t *testing.T) {
 			t.Errorf("%s: the tree's copy of its licence is not its notice and the SIL Open Font License 1.1: %.80q", shippedData[i].file, text)
 		}
 	}
+}
+
+type listedGoPackage struct {
+	Dir        string
+	GoFiles    []string
+	CgoFiles   []string
+	CFiles     []string
+	CXXFiles   []string
+	MFiles     []string
+	HFiles     []string
+	SFiles     []string
+	SysoFiles  []string
+	EmbedFiles []string
+	Module     *struct {
+		Dir string
+	}
+}
+
+func resolveCanonicalPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+	}
+}
+
+func isWithinDir(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func copyOneSourceEntry(srcPath, dstPath string) error {
+	fi, err := os.Lstat(srcPath)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			return err
+		}
+		target, err := os.Readlink(srcPath)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(target, dstPath)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dstPath, data, 0o644)
+}
+
+// stageShippedGoSources stages only the Go source, embedded, and module files
+// required by shippedCommands(platform) for goarch, derived directly from
+// `go list -buildvcs=false -deps -json`. It works identically on Git checkouts
+// and Git-free source archives, captures every imported repo package (including
+// top-level packages such as config and local go.mod replacements such as
+// third_party/pion-ice), never copies .git or non-source files inside walked
+// roots, and never descends into a checkout-local destination directory.
+func stageShippedGoSources(t *testing.T, goBin, src, dst, platform, goarch string) {
+	t.Helper()
+	absSrc, err := resolveCanonicalPath(src)
+	if err != nil {
+		t.Fatalf("resolve source %s: %v", src, err)
+	}
+	absDst, err := resolveCanonicalPath(dst)
+	if err != nil {
+		t.Fatalf("resolve destination %s: %v", dst, err)
+	}
+	env := []string{
+		"GOOS=" + goosOf(platform),
+		"GOARCH=" + goarch,
+		"CGO_ENABLED=0",
+		"GOFLAGS=-mod=readonly",
+		"GOWORK=off",
+	}
+	args := append([]string{"list", "-buildvcs=false", "-deps", "-json"}, shippedCommands(platform)...)
+	out, err := goTool(goBin, absSrc, env, args...)
+	if err != nil {
+		t.Fatalf("go list shipped sources in %s: %v", absSrc, err)
+	}
+	files := map[string]struct{}{}
+	modDirs := map[string]struct{}{"": {}}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg listedGoPackage
+		if err := dec.Decode(&pkg); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("decode go list json: %v", err)
+		}
+		if pkg.Dir == "" {
+			continue
+		}
+		pkgDir, err := resolveCanonicalPath(pkg.Dir)
+		if err != nil || !isWithinDir(pkgDir, absSrc) || isWithinDir(pkgDir, absDst) {
+			continue
+		}
+		relDir, err := filepath.Rel(absSrc, pkgDir)
+		if err != nil {
+			t.Fatalf("relative package dir %s: %v", pkgDir, err)
+		}
+		if pkg.Module != nil && pkg.Module.Dir != "" {
+			if modDir, err := resolveCanonicalPath(pkg.Module.Dir); err == nil && isWithinDir(modDir, absSrc) && !isWithinDir(modDir, absDst) {
+				if relMod, err := filepath.Rel(absSrc, modDir); err == nil {
+					modDirs[relMod] = struct{}{}
+				}
+			}
+		}
+		for _, list := range [][]string{
+			pkg.GoFiles, pkg.CgoFiles, pkg.CFiles, pkg.CXXFiles,
+			pkg.MFiles, pkg.HFiles, pkg.SFiles, pkg.SysoFiles, pkg.EmbedFiles,
+		} {
+			for _, name := range list {
+				rel := filepath.Join(relDir, filepath.FromSlash(name))
+				if isWithinDir(filepath.Join(absSrc, rel), absDst) {
+					continue
+				}
+				files[rel] = struct{}{}
+			}
+		}
+	}
+	for relMod := range modDirs {
+		for _, mf := range []string{"go.mod", "go.sum"} {
+			rel := filepath.Join(relMod, mf)
+			if _, err := os.Lstat(filepath.Join(absSrc, rel)); err == nil {
+				files[rel] = struct{}{}
+			}
+		}
+	}
+	if err := os.MkdirAll(absDst, 0o755); err != nil {
+		t.Fatalf("create destination %s: %v", absDst, err)
+	}
+	sorted := make([]string, 0, len(files))
+	for rel := range files {
+		sorted = append(sorted, rel)
+	}
+	slices.Sort(sorted)
+	for _, rel := range sorted {
+		if err := copyOneSourceEntry(filepath.Join(absSrc, rel), filepath.Join(absDst, rel)); err != nil {
+			t.Fatalf("copy staged source %s: %v", rel, err)
+		}
+	}
+}
+
+// TestStageShippedGoSourcesGitFreeAndLocalTmpdir proves that staging from a
+// real Git-free source archive preserves the full shipped program graph
+// (including top-level config and its embedded files plus local third_party
+// replacements), omits non-source sentinels even inside walked Go roots, and
+// returns normally when the destination sits in a checkout-local TMPDIR inside
+// a walked package directory.
+func TestStageShippedGoSourcesGitFreeAndLocalTmpdir(t *testing.T) {
+	goBin := goBinary(t)
+	srcRepo, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(ws, "git-free-archive")
+	stageShippedGoSources(t, goBin, srcRepo, archive, "linux", "amd64")
+	if _, err := os.Lstat(filepath.Join(archive, ".git")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("git-free archive unexpectedly contains .git: %v", err)
+	}
+	sentinels := []string{
+		"untracked-root-sentinel.tmp",
+		filepath.Join("cmd", "aii", "untracked-cmd-sentinel.tmp"),
+		filepath.Join("internal", "app", "untracked-internal-sentinel.tmp"),
+		filepath.Join("config", "untracked-config-sentinel.tmp"),
+		filepath.Join("dist", "artifact.bin"),
+	}
+	for _, rel := range sentinels {
+		p := filepath.Join(archive, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("must not copy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst := filepath.Join(archive, "cmd", "aii", ".local-tmpdir", "staged")
+	stageShippedGoSources(t, goBin, archive, dst, "linux", "amd64")
+
+	for _, want := range []string{
+		"go.mod",
+		filepath.Join("config", "configdir.go"),
+		filepath.Join("config", "config.json"),
+		filepath.Join("config", "providers.json"),
+		filepath.Join("third_party", "pion-ice", "go.mod"),
+	} {
+		if _, err := os.Stat(filepath.Join(dst, want)); err != nil {
+			t.Fatalf("expected %s in staged Git-free copy: %v", want, err)
+		}
+	}
+	for _, absent := range append(sentinels, filepath.Join("cmd", "aii", ".local-tmpdir"), ".git") {
+		if _, err := os.Lstat(filepath.Join(dst, absent)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be absent from staged copy, got err=%v", absent, err)
+		}
+	}
+	mods, err := modulesForTarget(goBin, dst, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("modulesForTarget on Git-free staged copy failed: %v", err)
+	}
+	wantLocalReplaceDir := filepath.Join(dst, "third_party", "pion-ice")
+	if !slices.ContainsFunc(mods, func(m thirdPartyModule) bool {
+		return m.Path == "github.com/pion/ice/v4" && m.Dir == wantLocalReplaceDir
+	}) {
+		t.Fatalf("Git-free staged copy did not resolve local replace github.com/pion/ice/v4 under %s", wantLocalReplaceDir)
+	}
+}
+
+// TestModulesForTargetIgnoresBrokenAncestorGit proves that modulesForTarget
+// (the inner `go list -deps` invoked by packaging/third-party-licenses.sh)
+// passes -buildvcs=false so a VCS-less source copy under a broken ancestor
+// .git produces the exact same module list (including local go.mod replace
+// directories) as the same copy before the broken ancestor exists, and
+// dropping only -buildvcs=false restores Go's VCS status failure.
+func TestModulesForTargetIgnoresBrokenAncestorGit(t *testing.T) {
+	goBin := goBinary(t)
+	srcRepo, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(ws, "tree")
+	stageShippedGoSources(t, goBin, srcRepo, tree, "linux", "amd64")
+
+	cleanMods, err := modulesForTarget(goBin, tree, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("clean-location modulesForTarget failed: %v", err)
+	}
+	if len(cleanMods) < 10 {
+		t.Fatalf("clean-location control returned too few modules: %d", len(cleanMods))
+	}
+	wantLocalReplaceDir := filepath.Join(tree, "third_party", "pion-ice")
+	if !slices.ContainsFunc(cleanMods, func(m thirdPartyModule) bool {
+		return m.Path == "github.com/pion/ice/v4" && m.Dir == wantLocalReplaceDir
+	}) {
+		t.Fatalf("clean-location control did not resolve local replace github.com/pion/ice/v4 under %s", wantLocalReplaceDir)
+	}
+	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("broken_ancestor_git_matches_clean_control", func(t *testing.T) {
+		brokenMods, err := modulesForTarget(goBin, tree, "linux", "amd64")
+		if err != nil {
+			t.Fatalf("broken-ancestor modulesForTarget failed: %v", err)
+		}
+		if !slices.Equal(brokenMods, cleanMods) {
+			t.Fatalf("broken-ancestor modules (%d) differed from clean-location control (%d)", len(brokenMods), len(cleanMods))
+		}
+	})
+
+	t.Run("dropping_only_inner_buildvcs_restores_failure", func(t *testing.T) {
+		src := repoFile(t, "cmd", "aii-release", "licenses.go")
+		if !strings.Contains(src, `"list", "-buildvcs=false", "-deps"`) {
+			t.Fatalf("cmd/aii-release/licenses.go does not pass -buildvcs=false to go list -deps")
+		}
+		argsWithoutFlag := append([]string{"list", "-deps", "-f", `{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}`}, shippedCommands("linux")...)
+		_, err := goTool(goBin, tree, []string{"GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOFLAGS=-mod=readonly", "GOWORK=off"}, argsWithoutFlag...)
+		if err == nil {
+			t.Fatal("go list -deps without -buildvcs=false unexpectedly succeeded under broken ancestor .git")
+		}
+		if !strings.Contains(err.Error(), "error obtaining VCS status") || !strings.Contains(err.Error(), "exit status 128") {
+			t.Fatalf("dropping -buildvcs=false failed for wrong reason: %v", err)
+		}
+	})
 }

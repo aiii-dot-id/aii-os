@@ -340,8 +340,15 @@ func TestANamingWordWithoutASessionBindsNothing(t *testing.T) {
 	if why := h.v.FaultReason(); !strings.Contains(why, "output stream 9") || !strings.Contains(why, "session_id") {
 		t.Fatalf("the fault does not say what was missing: %q", why)
 	}
+	// After a host fault the session neither plays nor listens: the frame of
+	// the stream nobody named is not kept waiting
+	// for a name, it is counted as discarded — one frame, one count.
+	before := h.v.Stray() // after the fault, before the frame
 	ownFrame(t, h, 0, 9)
-	auditAudioWait(t, "its audio waits for a name it never got", func() bool { return ownWaiting(h.v.pair) == 1 })
+	auditAudioWait(t, "the frame of the stream nobody named is counted as discarded", func() bool { return h.v.Stray() >= before+1 })
+	if got := h.v.Stray(); got != before+1 {
+		t.Fatalf("one frame of the stream nobody named was counted as %d discarded frames, want 1", got-before)
+	}
 	if n := len(sink.Frames()); n != 0 {
 		t.Fatalf("audio named by nobody in particular reached the speaker: %d", n)
 	}

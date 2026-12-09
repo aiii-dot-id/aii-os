@@ -10,11 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/genesis"
@@ -24,49 +22,89 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tlsfault"
 )
 
-func (a *App) fetchFoundingArtifactsAsConfigured(cfg Config) (limited *genesis.StatusError) {
-	a.genesisClient = cfg.Genesis.client(a.lifetime())
-	return a.fetchFoundingArtifacts(cfg)
+type foundingState struct {
+	foundingArtifacts
+	recovered atomic.Pointer[foundingArtifacts]
 }
 
-func (a *App) fetchFoundingArtifacts(cfg Config) (limited *genesis.StatusError) {
-	logsink.Info("genesis.start", "Fetching RING0 from %s...", cfg.Genesis.ServerURL)
-	ring0Result, err := a.genesisClient.FetchRing0()
-	if err != nil {
-		a.ring0Why = foundingWhy(err)
-		logsink.Error("genesis.error", "RING0 fetch failed: %s", tlsfault.ForTheLog(err))
-		limited = ring0Limited(err)
+type foundingArtifacts struct {
+	ring0Content  string
+	ring0Bundle   []byte
+	ring5Content  string
+	bootstrapText string
 
-	} else {
-		a.ring0Content = ring0Result.Content
-		a.ring0Bundle = ring0Result.Bundle
-		a.genesisClient.SetToken(ring0Result.Token)
-		logsink.Info("genesis.end", "RING0 verified (%d bytes)", len(a.ring0Content))
+	ring0Why, ring5Why, bootstrapWhy string
+	genesisClient                    *genesis.GenesisClient
+}
+
+func (f *foundingState) currentFounding() *foundingArtifacts {
+	if view := f.recovered.Load(); view != nil {
+		return view
 	}
+	return &f.foundingArtifacts
+}
 
-	logsink.Info("genesis.start", "Fetching Ring 5 from %s...", cfg.Genesis.FirewallURL)
-	ring5Result, err := a.genesisClient.FetchRing5()
-	if err != nil {
-		a.ring5Why = foundingWhy(err)
-		logsink.Error("genesis.error", "Ring 5 fetch failed — dashboard remains available, but birth will refuse: %s", tlsfault.ForTheLog(err))
-	} else {
-		a.ring5Content = ring5Result.Content
-		logsink.Info("genesis.end", "Ring 5 verified (%d bytes)", len(a.ring5Content))
+func (a *foundingArtifacts) fetchMissing(ctx context.Context, cfg Config) (limited *genesis.StatusError, retry bool) {
+	canRetry := true
+	if a.ring0Content == "" {
+		logsink.Info("genesis.start", "Fetching RING0 from %s...", cfg.Genesis.ServerURL)
+		ring0Result, err := a.genesisClient.FetchRing0()
+		if err != nil {
+			canRetry = notAnswered(err)
+			a.ring0Why = foundingWhy(err)
+			logsink.Error("genesis.error", "RING0 fetch failed: %s", tlsfault.ForTheLog(err))
+			limited = ring0Limited(err)
+
+		} else {
+			a.ring0Why = ""
+			a.ring0Content = ring0Result.Content
+			a.ring0Bundle = ring0Result.Bundle
+			a.genesisClient.SetToken(ring0Result.Token)
+			logsink.Info("genesis.end", "RING0 verified (%d bytes)", len(a.ring0Content))
+		}
+
+	}
+	if a.ring5Content == "" {
+		logsink.Info("genesis.start", "Fetching Ring 5 from %s...", cfg.Genesis.FirewallURL)
+		ring5Result, manifest, err := a.genesisClient.FetchRing5WithRetirement()
+		if err != nil {
+			canRetry = canRetry && notAnswered(err)
+			a.ring5Why = foundingWhy(err)
+			logsink.Error("genesis.error", "Ring 5 fetch failed — dashboard remains available, but birth will refuse: %s", tlsfault.ForTheLog(err))
+		} else {
+			a.ring5Why = ""
+			a.ring5Content = ring5Result.Content
+			logsink.Info("genesis.end", "Ring 5 verified (%d bytes), version %s, bundle %s", len(a.ring5Content), manifest.ArtifactVersion, manifest.ArtifactHash)
+		}
+
 	}
 
 	if a.ring0Content == "" {
 		logsink.Error("genesis.refusal", "Bootstrap fetch SKIPPED — RING0 did not verify, so no genesis token was minted to present. Birth refuses until the RING0 failure above is resolved.")
-		return
+		return limited, canRetry
+	}
+	if a.bootstrapText != "" {
+		return limited, a.ring5Content == "" && canRetry
 	}
 
 	logsink.Info("genesis.start", "Fetching bootstrap packet from %s...", cfg.Genesis.BootstrapURL)
 	bootstrapResult, err := a.genesisClient.FetchBootstrap()
 
-	if tokenRefused(err) {
-		logsink.Warn("genesis.refusal", "the bootstrap server refused the genesis token RING0 minted (%v) — RING0 and the bootstrap packet are staged again with both hosts reached over one address family", err)
+	if unusable := genesis.AddressUnusable(err); unusable || tokenRefused(err) {
+		if unusable {
+			logsink.Warn("genesis.refusal", "the bootstrap packet could not be asked for from the address RING0 came over (%v) — RING0 and the bootstrap packet are staged again with both hosts reached over one address family", err)
+		} else {
+			logsink.Warn("genesis.refusal", "the bootstrap server refused the genesis token RING0 minted (%v) — RING0 and the bootstrap packet are staged again with both hosts reached over one address family", err)
+		}
 		for i, family := range foundingFamilies {
 			logsink.Info("genesis.start", "Fetching RING0 and the bootstrap packet again over %s alone, attempt %d of %d...", family.name, i+2, foundingAttempts)
-			time.Sleep(foundingBackoff(i + 1))
+			pause := time.NewTimer(foundingBackoff(i + 1))
+			select {
+			case <-ctx.Done():
+				pause.Stop()
+				return nil, false
+			case <-pause.C:
+			}
 			pinned := a.genesisClient.OverFamily(family.network)
 			ring0Result, serr := pinned.FetchRing0()
 			if serr == nil {
@@ -95,11 +133,12 @@ func (a *App) fetchFoundingArtifacts(cfg Config) (limited *genesis.StatusError) 
 	if err != nil {
 		a.bootstrapWhy = foundingWhy(err)
 		logsink.Error("genesis.error", "Bootstrap fetch FAILED — birth will refuse until the signed packet verifies (operator law: bootstrap births only): %s", tlsfault.ForTheLog(err))
-		return
+		return limited, limited == nil && canRetry && notAnswered(err)
 	}
+	a.bootstrapWhy = ""
 	a.bootstrapText = bootstrapResult.Content
 	logsink.Info("genesis.end", "Bootstrap packet verified (%d bytes)", len(a.bootstrapText))
-	return
+	return limited, a.ring5Content == "" && canRetry
 }
 
 var foundingFamilies = [...]struct{ network, name string }{{"tcp4", "IPv4"}, {"tcp6", "IPv6"}}
@@ -132,7 +171,7 @@ func (a *App) startFirstboot() (retErr error) {
 	logsink.Info("genesis.start", "no identity found — starting the FIRSTBOOT flow")
 	cfg := a.configSnapshot()
 
-	release, err := a.claimIdentity(filepath.Dir(cfg.Identity.LedgerPath))
+	release, err := a.claimStartup(filepath.Dir(cfg.Identity.LedgerPath), cfg.Identity.DBPath)
 	if err != nil {
 		return err
 	}
@@ -145,7 +184,8 @@ func (a *App) startFirstboot() (retErr error) {
 	a.seedHomeDocs()
 
 	a.rings = ring.NewManager()
-	limited := a.fetchFoundingArtifactsAsConfigured(cfg)
+	a.genesisClient = cfg.Genesis.clientForDataDir(a.lifetime(), a.ring5ObservedDir(cfg))
+	limited, retry := a.foundingArtifacts.fetchMissing(a.lifetime(), cfg)
 	if a.lifetime().Err() != nil {
 
 		return fmt.Errorf("the first boot ended before its dashboard started: %w", errStopping)
@@ -173,11 +213,39 @@ func (a *App) startFirstboot() (retErr error) {
 
 	fmt.Println("\n=== FIRSTBOOT ===")
 	a.printDashboardURLs()
-	fmt.Print(a.foundingReport(limited))
+	fmt.Print(a.foundingArtifacts.report(limited, retry))
+	if retry {
+		initial := a.foundingArtifacts
+		a.runBackground(func() { a.foundingState.recoverFounding(a.lifetime(), cfg, initial) })
+	}
 	return nil
 }
 
-func (a *App) foundingReport(limited *genesis.StatusError) string {
+func (f *foundingState) recoverFounding(life context.Context, cfg Config, previous foundingArtifacts) {
+	longest := ring5Retry(cfg.Genesis)
+	for wait := min(ring5RetryFirst, longest); ; wait = min(2*wait, longest) {
+		timer := time.NewTimer(wait)
+		select {
+		case <-life.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		next := previous
+		limited, retry := next.fetchMissing(life, cfg)
+		if life.Err() != nil {
+			return
+		}
+		f.recovered.Store(&next)
+		if !retry {
+			logsink.Info("genesis.end", "%s", strings.TrimSpace(next.report(limited, false)))
+			return
+		}
+		previous = next
+	}
+}
+
+func (a *foundingArtifacts) report(limited *genesis.StatusError, retry bool) string {
 	var b strings.Builder
 	for _, artifact := range []struct{ name, content string }{
 		{"Ring 0", a.ring0Content}, {"Ring 5", a.ring5Content}, {"Bootstrap packet", a.bootstrapText},
@@ -191,6 +259,8 @@ func (a *App) foundingReport(limited *genesis.StatusError) string {
 	switch {
 	case a.bootstrapText != "" && a.ring5Content != "":
 		b.WriteString("Open the dashboard to create a new identity.\n")
+	case retry:
+		b.WriteString("A founding server is unavailable. Setup stays open and will fetch the missing signed artifacts again.\n")
 	case limited != nil:
 		fmt.Fprintf(&b, "No identity can be born in this run: %s. Starting the runtime again at once only spends more of that limit.\n", ring0LimitNotice(limited))
 	case a.foundingFault() != "":
@@ -232,32 +302,13 @@ func (a *App) buildFirstbootHandler() *dashboard.WSHandler {
 
 		UpdateCheck:    func() (*dashboard.UpdateState, error) { return nil, errUpdatesUnavailable },
 		DiscoverModels: a.discoverModels,
-
-		GetConfig: a.firstbootConfig,
-		SetConfig: a.firstbootSetConfig,
 	}
-}
-
-func (a *App) firstbootConfig() *dashboard.ConfigState {
-	return &dashboard.ConfigState{Genesis: a.configState().Genesis}
-}
-
-func (a *App) firstbootSetConfig(changes map[string]any) (*dashboard.ConfigState, error) {
-	for key := range changes {
-		if key != "genesis.agent_memory.off" {
-			return nil, fmt.Errorf("%s: before a birth, first run sets genesis.agent_memory.off and nothing else", key)
-		}
-	}
-	if _, err := a.applyConfigChange(changes); err != nil {
-		return nil, err
-	}
-	return a.firstbootConfig(), nil
 }
 
 type firstbootRings struct{ a *App }
 
-func (f firstbootRings) Ring0() string { return f.a.ring0Content }
-func (f firstbootRings) Ring5() string { return f.a.ring5Content }
+func (f firstbootRings) Ring0() string { return f.a.currentFounding().ring0Content }
+func (f firstbootRings) Ring5() string { return f.a.currentFounding().ring5Content }
 func (f firstbootRings) Ring3() string { return "" }
 func (f firstbootRings) Ring4() string { return "" }
 
@@ -267,47 +318,20 @@ func (a *App) handleBootstrapMessage(ctx context.Context, _ string) (string, err
 	return "No identity lives here yet. Fill in the provider, model, API key, and names, then click Birth — the founding conversation begins with the birth.", nil
 }
 
-func (a *App) handleGenesis(ctx context.Context, req *dashboard.GenesisRequest) (string, error) {
-
-	a.birthMu.Lock()
-	defer a.birthMu.Unlock()
-	bootCfg := a.configSnapshot()
-
-	if fileExists(bootCfg.Identity.LedgerPath) {
-		return "", fmt.Errorf("an identity already exists at %s — restart the runtime to load it (a partial birth needs manual cleanup, not a resubmission)", bootCfg.Identity.LedgerPath)
-	}
-
-	if err := a.continuity.NewMachineRefusesBirth(); err != nil {
-		return "", err
-	}
-
-	if a.ring0Content == "" {
-		if a.ring0Why != "" {
-			return "", fmt.Errorf("RING0 not verified — cannot create identity without a signed constitution (%s)", a.ring0Why)
-		}
-		return "", fmt.Errorf("RING0 not verified — cannot create identity without a signed constitution")
-	}
-	if a.ring5Content == "" {
-		return "", fmt.Errorf("Ring 5 not verified — cannot create identity without the platform security posture (%s)", orReachable(a.ring5Why, bootCfg.Genesis.FirewallURL))
-	}
-
-	if a.bootstrapText == "" {
-		return "", fmt.Errorf("bootstrap packet not verified — birth refused: identities are born only through the bootstrap process (%s)", orReachable(a.bootstrapWhy, bootCfg.Genesis.BootstrapURL))
-	}
-	if req.Endpoint == "" || req.Model == "" {
-		return "", fmt.Errorf("provider endpoint and model are required")
-	}
-
+func (a *App) validateBirthProvider(ctx context.Context, req *dashboard.GenesisRequest) (providerEntry, *effectiveCaps, error) {
 	bentry, beff, err := a.birthEntry(req.Provider, req.Endpoint, req.Model)
 	if err != nil {
-		return "", fmt.Errorf("provider registry: %w", err)
+		return providerEntry{}, nil, fmt.Errorf("provider registry: %w", err)
+	}
+	if bentry.Name != "" {
+		dashboard.TurnProvider(ctx, bentry.Name)
 	}
 	models, meta, err := a.discoverMetaForEntry(ctx, bentry, req.APIKey)
 	if err != nil {
-		return "", fmt.Errorf("provider validation failed (%s): %w", req.Endpoint, err)
+		return providerEntry{}, nil, fmt.Errorf("provider validation failed (%s): %w", req.Endpoint, err)
 	}
 	if !modelOffered(models, meta, req.Model) {
-		return "", fmt.Errorf("model %q is not offered by %s (%d models offered)", req.Model, req.Endpoint, len(models))
+		return providerEntry{}, nil, fmt.Errorf("model %q is not offered by %s (%d models offered)", req.Model, req.Endpoint, len(models))
 	}
 
 	if discovered, ok := meta[req.Model]; ok {
@@ -322,9 +346,54 @@ func (a *App) handleGenesis(ctx context.Context, req *dashboard.GenesisRequest) 
 
 	bentry = limitModelWindow(bentry, req.Model, beff)
 	if err := validateModelWindow(bentry, req.Model); err != nil {
-		return "", fmt.Errorf("provider validation failed: %w", err)
+		return providerEntry{}, nil, fmt.Errorf("provider validation failed: %w", err)
 	}
-	bentry = resolveOutputAllocation(bentry)
+	return resolveOutputAllocation(bentry), beff, nil
+}
+
+func (a *App) handleGenesis(ctx context.Context, req *dashboard.GenesisRequest) (string, error) {
+
+	ctx, done := a.untilStopped(ctx)
+	defer done()
+
+	a.birthMu.Lock()
+	defer a.birthMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	bootCfg := a.configSnapshot()
+
+	if fileExists(bootCfg.Identity.LedgerPath) {
+		return "", fmt.Errorf("an identity already exists at %s — restart the runtime to load it (a partial birth needs manual cleanup, not a resubmission)", bootCfg.Identity.LedgerPath)
+	}
+
+	if err := a.checkBirthGround(bootCfg); err != nil {
+		return "", err
+	}
+
+	founding := a.currentFounding()
+
+	if founding.ring0Content == "" {
+		if founding.ring0Why != "" {
+			return "", fmt.Errorf("RING0 not verified — cannot create identity without a signed constitution (%s)", founding.ring0Why)
+		}
+		return "", fmt.Errorf("RING0 not verified — cannot create identity without a signed constitution")
+	}
+	if founding.ring5Content == "" {
+		return "", fmt.Errorf("Ring 5 not verified — cannot create identity without the platform security posture (%s)", orReachable(founding.ring5Why, bootCfg.Genesis.FirewallURL))
+	}
+
+	if founding.bootstrapText == "" {
+		return "", fmt.Errorf("bootstrap packet not verified — birth refused: identities are born only through the bootstrap process (%s)", orReachable(founding.bootstrapWhy, bootCfg.Genesis.BootstrapURL))
+	}
+	if req.Endpoint == "" || req.Model == "" {
+		return "", fmt.Errorf("provider endpoint and model are required")
+	}
+
+	bentry, beff, err := a.validateBirthProvider(ctx, req)
+	if err != nil {
+		return "", err
+	}
 
 	bootConfig, terr := a.clientConfigForEntry(beff, bentry, bootCfg.LLM, req.Model, req.APIKey)
 	if terr != nil {
@@ -332,7 +401,7 @@ func (a *App) handleGenesis(ctx context.Context, req *dashboard.GenesisRequest) 
 	}
 	bootConfig.MaxInputTokens, _ = promptBudgetFor(bentry, promptCeilingFor(bootCfg, bentry, req.Model))
 	bootClient := llm.New(&bootConfig)
-	bootResp, err := bootClient.Chat(ctx, []llm.Message{{Role: "system", Content: a.bootstrapText}}, llm.ChatOptions{})
+	bootResp, err := bootClient.Chat(ctx, []llm.Message{{Role: "system", Content: founding.bootstrapText}}, llm.ChatOptions{})
 
 	foundingReason := "founding greeting"
 	var refusal *llm.HTTPError
@@ -341,7 +410,7 @@ func (a *App) handleGenesis(ctx context.Context, req *dashboard.GenesisRequest) 
 		logsink.Warn("genesis.refusal", "%s refused the firstboot prompt as the only system message (HTTP %d) — birth makes one more request, the same bytes as the only user message", req.Endpoint, refusal.StatusCode)
 		first := err
 
-		if bootResp, err = bootClient.Chat(llm.WithSystemText(ctx, a.bootstrapText), []llm.Message{{Role: "user", Content: a.bootstrapText}}, llm.ChatOptions{}); err != nil {
+		if bootResp, err = bootClient.Chat(llm.WithSystemText(ctx, founding.bootstrapText), []llm.Message{{Role: "user", Content: founding.bootstrapText}}, llm.ChatOptions{}); err != nil {
 			err = fmt.Errorf("%w — and as the only user message: %v", first, err)
 		}
 		foundingReason += fmt.Sprintf(" (the founding prompt was sent as the only user message: the provider refused it as the only system message, HTTP %d)", refusal.StatusCode)
@@ -360,20 +429,51 @@ func (a *App) handleGenesis(ctx context.Context, req *dashboard.GenesisRequest) 
 		return "", fmt.Errorf("the firstboot prompt was cut off by the output limit (finish_reason=%q) from %s — a founding record must not be half a sentence; raise the model's max output tokens and click Birth again", fr, req.Endpoint)
 	}
 
-	name := deriveName(greeting)
-
 	provName, perr := a.upsertBirthProvider(req)
 	if perr != nil {
 		return "", fmt.Errorf("cannot record the provider that will serve this identity: %w", perr)
 	}
+	cfg, cerr := a.persistBirthSubstrate(provName, req.Model)
+	if cerr != nil {
+		return "", cerr
+	}
+
+	model := bootResp.ModelID
+
+	result, err := a.birthAtClaimedDatabase(founding, cfg, model, bootConfig.APIKey)
+	if err != nil {
+		return "", err
+	}
+
+	if err := result.Ledger.Close(); err != nil {
+		return "", fmt.Errorf("identity created but final ledger durability failed; restart will verify the record before admitting it: %w", err)
+	}
+
+	if err := a.startLiveForSwap(); err != nil {
+		return "", fmt.Errorf("identity created but startup failed: %w", err)
+	}
+
+	a.runBackground(func() { a.pn.PrepareAtBirth(publicNameSettingsOf(a.configSnapshot())) })
+
+	a.swapToLiveDashboard()
+	logsink.Info("genesis.end", "genesis complete: identity=%s, handler swapped", result.Fingerprint)
+
+	if _, rerr := a.engine.RecordConversationRef(ctx, string(interaction.Resident), greeting, interaction.Details{Reason: foundingReason}); rerr != nil {
+		return greeting, fmt.Errorf("identity created and greeted, but its first words were not recorded — "+
+			"the chat replay will not show them: %w", rerr)
+	}
+	return greeting, nil
+}
+
+func (a *App) persistBirthSubstrate(provName, model string) (Config, error) {
 	a.cfgMu.Lock()
 	cfg, waiting, readErr := a.configAtBirth()
 	if readErr != nil {
 		a.cfgMu.Unlock()
-		return "", readErr
+		return Config{}, readErr
 	}
 	cfg.LLM.Provider = provName
-	cfg.LLM.Model = req.Model
+	cfg.LLM.Model = model
 	published, persistErr := saveConfig(&cfg)
 	if published {
 		*a.cfg = cfg
@@ -386,46 +486,11 @@ func (a *App) handleGenesis(ctx context.Context, req *dashboard.GenesisRequest) 
 	}
 	if persistErr != nil {
 		if published {
-			return "", fmt.Errorf("substrate pointer was published but directory durability is unconfirmed; birth did not start: %w", persistErr)
+			return Config{}, fmt.Errorf("substrate pointer was published but directory durability is unconfirmed; birth did not start: %w", persistErr)
 		}
-		return "", fmt.Errorf("cannot persist the substrate pointer: %w", persistErr)
+		return Config{}, fmt.Errorf("cannot persist the substrate pointer: %w", persistErr)
 	}
-
-	model := bootResp.ModelID
-
-	result, err := genesis.Birth(&genesis.BirthConfig{
-		Name:        name,
-		Ring0Bundle: a.ring0Bundle,
-		Root:        a.genesisClient.Root(),
-		KeyPath:     cfg.Identity.KeyPath,
-		LedgerPath:  cfg.Identity.LedgerPath,
-		DBPath:      cfg.Identity.DBPath,
-		ModelID:     model,
-	})
-	if err != nil {
-		return "", err
-	}
-	if err := result.Ledger.Close(); err != nil {
-		return "", fmt.Errorf("identity created but final ledger durability failed; restart will verify the record before admitting it: %w", err)
-	}
-
-	copied := copyAgentMemory(ctx, cfg)
-
-	if err := a.startLive(); err != nil {
-		return "", fmt.Errorf("identity created but startup failed: %w", err)
-	}
-	a.tellOperatorWhatWasCopied(copied)
-
-	a.runBackground(func() { a.pn.PrepareAtBirth(publicNameSettingsOf(a.configSnapshot())) })
-
-	a.dashboard.SwapHandler(a.buildLiveHandler())
-	logsink.Info("genesis.end", "genesis complete: identity=%s, handler swapped", name)
-
-	if _, rerr := a.engine.RecordConversationRef(ctx, string(interaction.Resident), greeting, interaction.Details{Reason: foundingReason}); rerr != nil {
-		return greeting, fmt.Errorf("identity created and greeted, but its first words were not recorded — "+
-			"the chat replay will not show them: %w", rerr)
-	}
-	return greeting, nil
+	return cfg, nil
 }
 
 func (a *App) configAtBirth() (cfg Config, waiting []string, err error) {
@@ -516,106 +581,30 @@ func birthWritten(entry providerEntry, name, typedKey string) providerEntry {
 	return entry
 }
 
-func deriveName(greeting string) string {
-	first := ""
-	for _, line := range strings.Split(greeting, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			first = t
-			break
-		}
-	}
-	if first == "" {
-		return "Unnamed"
-	}
-
-	if name, found := nameAfterLead(first); found {
-		return name
-	}
-	return "Unnamed"
-}
-
-func nameAfterLead(line string) (string, bool) {
-	leads := []string{
-		"NAME:", "I am", "I'm", "My name is", "My name's", "Call me",
-		"Je m'appelle", "Ich heiße", "Me llamo", "Mi chiamo",
-	}
-	type hit struct {
-		at   int
-		lead string
-	}
-
-	var hits []hit
-	for _, lead := range leads {
-		for idx := 0; idx+len(lead) <= len(line); idx++ {
-			if !utf8.RuneStart(line[idx]) {
-				continue
-			}
-			if at := line[idx : idx+len(lead)]; at != lead && (lead == "NAME:" || !strings.EqualFold(at, lead)) {
-				continue
-			}
-			if before, _ := utf8.DecodeLastRuneInString(line[:idx]); idx > 0 && (unicode.IsLetter(before) || unicode.IsDigit(before)) {
-				continue
-			}
-			hits = append(hits, hit{idx, lead})
-		}
-	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].at < hits[j].at })
-	for _, h := range hits {
-		name, ok := nameAt(line, h.at+len(h.lead))
-		if !ok {
-			continue
-		}
-		if h.lead != "NAME:" && !startsUpper(name) {
-			continue
-		}
-		return name, true
-	}
-	return "", false
-}
-
-func nameAt(line string, cut int) (string, bool) {
-	rest := strings.TrimLeft(line[cut:], " \t.,;:!?'\u201c\u201d\"-")
-	if rest == "" {
-		return "", false
-	}
-	name := rest
-	if i := strings.IndexAny(name, ".,;:!?\"'()[]-\u2014"); i > 0 {
-		name = name[:i]
-	}
-
-	for _, stop := range []string{" and ", " & ", " so ", " but ", " as "} {
-		if i := strings.Index(name, stop); i > 0 {
-			name = name[:i]
-		}
-	}
-	words := strings.Fields(name)
-	if len(words) > 4 {
-		words = words[:4]
-	}
-	name = strings.Trim(strings.Join(words, " "), " \t.,;:!?\"'")
-
-	if runes := []rune(name); len(runes) > 32 {
-		name = string(runes[:32])
-	}
-	if name == "" {
-		return "", false
-	}
-	return name, true
-}
-
-func startsUpper(s string) bool {
-	r, _ := utf8.DecodeRuneInString(s)
-	return unicode.IsUpper(r)
-}
-
 func foundingWhy(err error) string {
 	if fault := (*tlsfault.Fault)(nil); errors.As(err, &fault) {
 		return fault.Error()
 	}
+
+	if old := (*genesis.RuntimeTooOld)(nil); errors.As(err, &old) {
+		return old.Error()
+	}
+
+	if errors.Is(err, genesis.ErrRing5Superseded) {
+		return genesis.ErrRing5Superseded.Error()
+	}
+
+	if errors.Is(err, genesis.ErrRing5KeyRevoked) {
+		return genesis.ErrRing5KeyRevoked.Error()
+	}
+
+	if errors.Is(err, genesis.ErrRing5Observed) {
+		return err.Error()
+	}
 	return ""
 }
 
-func (a *App) foundingFault() string {
+func (a *foundingArtifacts) foundingFault() string {
 	for _, why := range []string{a.ring0Why, a.ring5Why, a.bootstrapWhy} {
 		if why != "" {
 			return why
@@ -641,4 +630,43 @@ func orReachable(why, url string) string {
 		return why
 	}
 	return "is " + url + " reachable?"
+}
+
+func (a *App) checkBirthGround(cfg Config) error {
+	if err := a.continuity.NewMachineRefusesBirth(); err != nil {
+		return err
+	}
+	_, err := a.verifyBirthDatabaseTarget(cfg)
+	return err
+}
+
+func (a *App) verifyBirthDatabaseTarget(cfg Config) (string, error) {
+	if cfg.Identity.DBPath == "" {
+		return "", nil
+	}
+	resolved, err := dbClaimPathFor(cfg.Identity.DBPath)
+	if err != nil {
+		return "", err
+	}
+	if a.dbClaim != nil && a.dbClaimPath != "" && resolved != a.dbClaimPath {
+		return "", fmt.Errorf("database path %s changed after startup lock was taken (claimed %s, now resolves to %s)", cfg.Identity.DBPath, a.dbClaimPath, resolved)
+	}
+	return resolved, nil
+}
+
+func (a *App) birthAtClaimedDatabase(founding *foundingArtifacts, cfg Config, model, foundingAPIKey string) (*genesis.BirthResult, error) {
+	dbPath, err := a.verifyBirthDatabaseTarget(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return genesis.Birth(&genesis.BirthConfig{
+		Ring0Bundle: founding.ring0Bundle,
+		Root:        founding.genesisClient.Root(),
+		KeyPath:     cfg.Identity.KeyPath,
+		LedgerPath:  cfg.Identity.LedgerPath,
+		DBPath:      dbPath,
+		ModelID:     model,
+
+		Held: a.heldSecretsForBirth(foundingAPIKey),
+	})
 }

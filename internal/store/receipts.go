@@ -65,3 +65,31 @@ func (s *Store) WitnessEnrollment() (ids []string, born, firstWitnessed time.Tim
 	}
 	return ids, born, firstWitnessed, nil
 }
+
+type SuccessorRecord struct {
+	Seq        int64
+	Commitment string
+	Witnessed  bool
+}
+
+func (s *Store) SuccessorCommitments() ([]SuccessorRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT l.seq, json_extract(l.payload, '$.successor_commitment'),
+		EXISTS (SELECT 1 FROM witness_receipts r WHERE r.anchored_seq >= l.seq)
+		FROM ledger l WHERE l.type = ? AND json_type(l.payload, '$.successor_commitment') = 'text' ORDER BY l.seq`,
+		string(ledger.EventSystemWitnessed))
+	if err != nil {
+		return nil, fmt.Errorf("read the record's successor commitments: %w", err)
+	}
+	defer rows.Close()
+	var out []SuccessorRecord
+	for rows.Next() {
+		var r SuccessorRecord
+		if err := rows.Scan(&r.Seq, &r.Commitment, &r.Witnessed); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

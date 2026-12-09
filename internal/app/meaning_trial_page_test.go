@@ -5,43 +5,49 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiii-dot-id/aii-os/internal/browsertest"
 )
 
-// meaning_trial_page_test.go — the trial's last step, read from a page.
-//
-// The run before this one judges the package by what the App reports to
-// its own process. An operator sees none of that: they see the Memory
-// view. So the same scratch identity's dashboard is opened in a real
-// browser, signed in to the way a person signs in (the token typed into
-// the page's own form; this process holds it and nothing prints it), and
-// two things are read from the DOM: the meaning card (what makes the
-// vectors, under which basis and floor, how much of each store holds
-// one) and a recall typed into the view's box (a hit marked as found by
-// meaning with its similarity, and the footer naming basis and floor).
-//
-// LIMITS, NAMED. Blink only, as the projects journey: the join is what
-// is proved here, and render parity across engines is the fixture
-// tests'. The keystrokes are events dispatched to the page's own input
-// and handled by the page's own handlers; they are not the operating
-// system's key events. And the card while a voice session speaks is not
-// here: this identity has no voice engine, and that state is held by the
-// tests that stand one in.
+func resolveMeaningTrialChrome(rawEnv string, find func(string) (string, []string)) (chrome string, skipReport map[string]any, err error) {
+	bin, skipWhy, err := resolveChromeOrErr(rawEnv, find)
+	if err != nil {
+		return "", nil, err
+	}
+	if bin == "" {
+		return "", map[string]any{"driven": false, "why": skipWhy}, nil
+	}
+	return bin, nil, nil
+}
 
-// meaningTrialPage drives the Memory view of a's dashboard and returns
-// what it read. card is the App's own account of the meaning layer; the
-// page must say the same. cue is a question whose memory, expect, the
-// meaning layer brought back in this process a moment ago.
+func meaningTrialPageChromeWith(t testing.TB, rawEnv string, find func(string) (string, []string)) (chrome string, skipReport map[string]any) {
+	t.Helper()
+	chrome, skipReport, err := resolveMeaningTrialChrome(rawEnv, find)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if skipReport != nil {
+		t.Log("the page was not driven: " + fmt.Sprint(skipReport["why"]))
+	}
+	return chrome, skipReport
+}
+
+func meaningTrialPageChrome(t testing.TB) (chrome string, skipReport map[string]any) {
+	t.Helper()
+	return meaningTrialPageChromeWith(t, os.Getenv("AII_BROWSER_ENGINES"), browsertest.Find)
+}
+
 func meaningTrialPage(t *testing.T, a *App, card, cue, expect string) map[string]any {
 	t.Helper()
-	chrome, looked := chromeBin()
-	if chrome == "" {
-		t.Log("the page was not driven: no Chrome or Chromium to drive; " + looked)
-		return map[string]any{"driven": false, "why": "no Chrome or Chromium on this machine"}
+	chrome, skipReport := meaningTrialPageChrome(t)
+	if skipReport != nil {
+		return skipReport
 	}
 	var want struct {
 		Source   string  `json:"source"`
@@ -58,10 +64,8 @@ func meaningTrialPage(t *testing.T, a *App, card, cue, expect string) map[string
 		t.Fatalf("the App's own account of the meaning layer is not a plugin's with a basis (%v): %s", err, card)
 	}
 	out := map[string]any{"driven": true, "browser": filepath.Base(chrome), "origin_scheme": strings.SplitN(a.dashboard.Origin(), ":", 2)[0]}
-	page := openInChrome(t, chrome, a.dashboard.Origin(), "/#/memory")
+	page := openInChrome(t, chrome, a.dashboard.Origin(), "/#/identity/beliefs")
 
-	// ---- SIGN-IN, when the page asks: the token goes into the page's own
-	// form and the form is submitted, as a person does it.
 	state, err := page.evalRetry(awaitJS(`
     if (document.querySelector('iframe.section-frame[title="About"]')) return 'in';
     const f = document.querySelector('#dashboard-signin form');
@@ -85,8 +89,6 @@ func meaningTrialPage(t *testing.T, a *App, card, cue, expect string) map[string
 		}
 	}
 
-	// ---- THE CARD. Read as text, item by item, in About's own frame; each
-	// sentence the page must carry is built here from the App's own account.
 	const about = "/built-in-sections/about/"
 	raw, err := page.evalInFrame(about, awaitJS(`
     const c = document.querySelector('#mem-meaning');
@@ -138,12 +140,12 @@ func meaningTrialPage(t *testing.T, a *App, card, cue, expect string) map[string
 	if rows == 0 {
 		t.Fatal("the App counts no row in scope: the card's coverage was compared with nothing")
 	}
-	if rows == embedded && !has("Every row in scope holds a vector.") {
-		t.Fatalf("every row holds a vector and the card does not say so; it says: %s", strings.Join(shown.Items, " | "))
+	if rows == embedded {
+		if err := checkMeaningTrialFullCoverageCard(shown.Items); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// ---- A RECALL FROM THE VIEW'S BOX. The cue is typed and Enter
-	// pressed; the page asks the host and draws what it answers.
 	q, _ := json.Marshal(cue)
 	if _, err := page.evalInFrame(about, `(function(){
       const box = document.querySelector('#mem-search');
@@ -175,4 +177,56 @@ func meaningTrialPage(t *testing.T, a *App, card, cue, expect string) map[string
 	}
 	out["hit"] = hit
 	return out
+}
+
+const fullCoverageCardSentence = "Every row in scope holds a vector. A row whose text has changed since the last pass is read by its words until the next pass makes its vector again."
+
+func checkMeaningTrialFullCoverageCard(items []string) error {
+	for _, item := range items {
+		if item == fullCoverageCardSentence {
+			return nil
+		}
+	}
+	return fmt.Errorf("every row holds a vector and the card does not say %q; it says: %s", fullCoverageCardSentence, strings.Join(items, " | "))
+}
+
+func TestMeaningTrialFullCoverageCardSentence(t *testing.T) {
+	valid := []string{
+		"Source: the plugin id.aiii.meaning, on this machine basis id.aiii.meaning/test/f1 · floor 0.300",
+		"experiences 300 of 300 hold a vector",
+		fullCoverageCardSentence,
+	}
+	if err := checkMeaningTrialFullCoverageCard(valid); err != nil {
+		t.Fatalf("whole full-coverage sentence rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		items []string
+	}{
+		{
+			name:  "old_sentence_without_freshness_caveat",
+			items: []string{"Every row in scope holds a vector."},
+		},
+		{
+			name:  "caveat_only_without_coverage_statement",
+			items: []string{"A row whose text has changed since the last pass is read by its words until the next pass makes its vector again."},
+		},
+		{
+			name: "split_across_two_items",
+			items: []string{
+				"Every row in scope holds a vector.",
+				"A row whose text has changed since the last pass is read by its words until the next pass makes its vector again.",
+			},
+		},
+		{
+			name:  "absent",
+			items: []string{"experiences 300 of 300 hold a vector"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkMeaningTrialFullCoverageCard(tc.items); err == nil {
+				t.Fatalf("%s unexpectedly accepted", tc.name)
+			}
+		})
+	}
 }

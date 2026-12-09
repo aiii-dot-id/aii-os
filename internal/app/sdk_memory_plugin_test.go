@@ -3,19 +3,31 @@
 package app
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/conversation"
+	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/identity"
 	"github.com/aiii-dot-id/aii-os/internal/interaction"
 	"github.com/aiii-dot-id/aii-os/internal/llm"
+	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
+	"github.com/aiii-dot-id/aii-os/internal/packagefmt/packagetest"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
+	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
@@ -55,11 +67,46 @@ type memoryPluginSearch struct {
 	Selection string `json:"selection"`
 }
 
-// TestSDKMemoryPlugin is the actual authored guest, not a stand-in for its
-// broker calls. It uses the SDK compatibility suite's temporary identity,
-// supervised worker, dev trust and grant doors. The stage fails on any skip.
 func TestSDKMemoryPlugin(t *testing.T) {
-	b := sdkActualPluginBuild(t, "AII_MEMORY_PLUGIN", "memory", "0.7.0")
+	dir := os.Getenv("AII_MEMORY_PLUGIN")
+	if dir == "" {
+		t.Skip("set AII_MEMORY_PLUGIN to the prepared actual-plugin fixture directory")
+	}
+	b, expiredBuild, expiredEnv, archivedBuild, archivedEnv := memoryPackageFixture(t, dir, "0.7.0")
+	assertExpiredCertifierRootRefused := func(t *testing.T, label string, target compatBuild, env *sigenvelope.PublicKeyEnvelope) {
+		t.Helper()
+
+		if err := sigenvelope.ValidatePublicKeyEnvelope(env, crypto.ProfileRoot); !errors.Is(err, sigenvelope.ErrOutsideWindow) {
+			t.Fatalf("%s: expected typed ErrOutsideWindow from envelope validator, got: %v", label, err)
+		}
+
+		if pinned, err := packagefmt.PinnedOrShipped(target.root, packagefmt.KeyTypePublisherCertifier); err == nil || pinned != nil {
+			t.Fatalf("%s: PinnedOrShipped must refuse expired root and return nil, got pinned=%v err=%v", label, pinned, err)
+		}
+
+		var perr *packagefmt.Error
+		if _, err := pluginhost.Verify(target.v1, &pluginhost.Options{
+			Roots:       packagefmt.TrustRoots{PublisherCertifier: env},
+			HostVersion: "0.2.3",
+		}); !errors.As(err, &perr) || perr.Reason != packagefmt.ReasonPublisherCertInvalid || perr.Step != "publisher-chain" {
+			t.Fatalf("%s: direct Verify with expired root must fail publisher-chain (%s), got: %v", label, packagefmt.ReasonPublisherCertInvalid, err)
+		}
+		perr = nil
+		if _, err := pluginhost.Verify(target.v1, &pluginhost.Options{HostVersion: "0.2.3"}); !errors.As(err, &perr) || perr.Reason != packagefmt.ReasonTrustRootUnavailable || perr.Step != "publisher-chain" {
+			t.Fatalf("%s: Verify with nil certifier root must fail publisher-chain (%s), got: %v", label, packagefmt.ReasonTrustRootUnavailable, err)
+		}
+
+		refused := startCompatHostMayRefuse(t, target, "T1")
+		if refused.app.pluginOpts != nil {
+			t.Fatalf("%s: App kept non-nil pluginOpts despite expired certifier root", label)
+		}
+		if opts, err := refused.app.buildPluginOptions(refused.app.store, refused.app.toolReg, nil); err == nil || opts != nil {
+			t.Fatalf("%s: App buildPluginOptions did not reject expired certifier root: opts=%v err=%v", label, opts, err)
+		}
+		if refused.active(t) != nil || len(refused.app.facility.Snapshot().Instances) != 0 {
+			t.Fatalf("%s: signed plugin activated under an expired certifier root: %s", label, whyNotActive(refused.app))
+		}
+	}
 	t.Run("host_floor", func(t *testing.T) {
 		_, err := pluginhost.Verify(b.t0, &pluginhost.Options{HostVersion: "0.1.18"})
 		var floor *pluginhost.HostVersionError
@@ -67,14 +114,19 @@ func TestSDKMemoryPlugin(t *testing.T) {
 			t.Fatalf("actual package must refuse the old host before activation: %v", err)
 		}
 	})
+	t.Run("expired_certifier_root_refused", func(t *testing.T) {
+		assertExpiredCertifierRootRefused(t, "synthetic-expired-root", expiredBuild, expiredEnv)
+	})
+	t.Run("archived_expired_certifier_root_refused", func(t *testing.T) {
+		assertExpiredCertifierRootRefused(t, "archived-expired-root", archivedBuild, archivedEnv)
+	})
 	h := startCompatHost(t, b, "T1")
 	h.grant(t, "kv", "memory")
 	invoke := func(t *testing.T, task, op string, args map[string]any) conversation.Observation {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		// A nonempty child session is the existing execution-context seam;
-		// callers cannot supply its identity in operation arguments.
+
 		if task != "" {
 			ctx = context.WithValue(ctx, identity.SubagentWorkSession{}, task)
 		}
@@ -125,7 +177,7 @@ func TestSDKMemoryPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := store.MemoryEvidenceRef{ID: page.Rows[0].ID, Sequence: strconv.FormatUint(page.Rows[0].Sequence, 10), SHA256: interaction.Hash(record), Incarnation: page.Incarnation}
-	// The existing broker trims surrounding whitespace before storing a note.
+
 	text := strings.TrimSpace(strings.Repeat("Complete scoped text must survive the guest and broker. ", 100))
 	t.Run("trusted_scope_and_full_evidence", func(t *testing.T) {
 		forged := invoke(t, "memory-task-a", "store", map[string]any{"content": "forged context must refuse", "_host_work_session": map[string]any{"id": "forged", "reason": "forged"}})
@@ -211,8 +263,7 @@ func TestSDKMemoryPlugin(t *testing.T) {
 		}
 	})
 	t.Run("escaped_maximum_note_has_complete_detail", func(t *testing.T) {
-		// JSON expands each control byte to six bytes; a 16 KiB input must
-		// still be retrievable in full through the actual worker/frame bounds.
+
 		content := "bounded detail " + strings.Repeat("\x01", (16<<10)-len("bounded detail "))
 		var large memoryPluginStored
 		decode(t, "memory-task-a", "store", map[string]any{"content": content}, &large)
@@ -224,9 +275,6 @@ func TestSDKMemoryPlugin(t *testing.T) {
 	})
 }
 
-// Model dispatch correctly fences all plugin content. Inspect only the exact
-// fenced body after checking the host's source label; never infer a success
-// from prose outside it.
 func memoryPluginBody(t *testing.T, id, text string) string {
 	t.Helper()
 	prefix := "[[[EXTERNAL_UNTRUSTED_CONTENT]]] source: plugin " + id + "\n"
@@ -235,4 +283,179 @@ func memoryPluginBody(t *testing.T, id, text string) string {
 		t.Fatalf("not the expected host-fenced plugin result: %s", text)
 	}
 	return strings.TrimSuffix(strings.TrimPrefix(text, prefix), suffix)
+}
+
+func memoryPackageFixture(t *testing.T, dir, version string) (
+	valid, expired compatBuild,
+	expiredEnvOut *sigenvelope.PublicKeyEnvelope,
+	archived compatBuild,
+	archivedEnvOut *sigenvelope.PublicKeyEnvelope,
+) {
+	t.Helper()
+	worker := filepath.Join(dir, "aii-plugin-worker")
+	unsigned := filepath.Join(dir, "memory-t0.aiiospkg")
+	diskV1 := filepath.Join(dir, "memory-"+version+".aiiospkg")
+	diskRootPath := filepath.Join(dir, "certifier-root.pub.json")
+	diskStatusPath := filepath.Join(dir, packagetest.StatusFileCertifier)
+	for _, path := range []string{worker, unsigned, diskV1, diskRootPath, diskStatusPath} {
+		compatFixtureFile(t, path)
+	}
+
+	raw, err := os.ReadFile(unsigned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(raw)
+	t.Logf("memory unsigned package sha256=%s", hex.EncodeToString(digest[:]))
+
+	spec := unpackUnsignedPackageSpec(t, raw, false)
+	if !bytes.Equal(packagetest.Build(spec), raw) {
+		t.Fatal("test signing reconstruction changed unsigned memory package")
+	}
+
+	var manifest struct {
+		ID      string `json:"id"`
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(spec.Manifest, &manifest); err != nil {
+		t.Fatalf("parse memory-t0 manifest.json: %v", err)
+	}
+	if manifest.ID == "" || manifest.Version != version {
+		t.Fatalf("memory-t0 manifest id=%q version=%q, want non-empty id and version %q", manifest.ID, manifest.Version, version)
+	}
+	if wantRoot := manifest.ID + "-" + version; spec.Root != wantRoot {
+		t.Fatalf("memory-t0 archive root=%q, want %q", spec.Root, wantRoot)
+	}
+
+	v1Raw, err := os.ReadFile(diskV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Spec := unpackUnsignedPackageSpec(t, v1Raw, true)
+	if v1Spec.Root != spec.Root || !bytes.Equal(v1Spec.Manifest, spec.Manifest) || len(v1Spec.InstallFiles) != len(spec.InstallFiles) {
+		t.Fatalf("archival signed package payload differs from memory-t0.aiiospkg: root=%q/%q files=%d/%d", v1Spec.Root, spec.Root, len(v1Spec.InstallFiles), len(spec.InstallFiles))
+	}
+	for name, wantBytes := range spec.InstallFiles {
+		if gotBytes, ok := v1Spec.InstallFiles[name]; !ok || !bytes.Equal(gotBytes, wantBytes) {
+			t.Fatalf("archival signed package install-root/%s differs from memory-t0.aiiospkg", name)
+		}
+	}
+
+	rawDiskRoot, err := os.ReadFile(diskRootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diskEnv sigenvelope.PublicKeyEnvelope
+	if err := json.Unmarshal(rawDiskRoot, &diskEnv); err != nil {
+		t.Fatalf("parse archival certifier-root.pub.json: %v", err)
+	}
+	archivedEnvOut = &diskEnv
+	archived = compatBuild{
+		pluginID: manifest.ID,
+		worker:   worker,
+		t0:       unsigned,
+		v1:       diskV1,
+		root:     diskRootPath,
+		status:   diskStatusPath,
+	}
+
+	signer, err := packagetest.NewSigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := signer.SignT1(&spec); err != nil {
+		t.Fatal(err)
+	}
+	status, err := signer.Certifier.SignRevocationStatus(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootBytes, err := json.Marshal(signer.Certifier.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	expiredEnv := *signer.Certifier.Env
+	expiredEnv.CreatedAt = now.Add(-48 * time.Hour).Format(time.RFC3339)
+	expiredEnv.NotBefore = now.Add(-48 * time.Hour).Format(time.RFC3339)
+	expiredEnv.ExpiresAt = now.Add(-24 * time.Hour).Format(time.RFC3339)
+	expiredRootBytes, err := json.Marshal(&expiredEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredEnvOut = &expiredEnv
+
+	tmp := t.TempDir()
+	valid = compatBuild{
+		pluginID: manifest.ID,
+		worker:   worker,
+		t0:       unsigned,
+		v1:       filepath.Join(tmp, "memory-"+version+".aiiospkg"),
+		root:     filepath.Join(tmp, "certifier-root.pub.json"),
+		status:   filepath.Join(tmp, packagetest.StatusFileCertifier),
+	}
+	expired = valid
+	expired.root = filepath.Join(tmp, "expired-certifier-root.pub.json")
+
+	for path, data := range map[string][]byte{
+		valid.v1:     packagetest.Build(spec),
+		valid.root:   rootBytes,
+		valid.status: status,
+		expired.root: expiredRootBytes,
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{valid.v1, valid.root, valid.status, expired.root} {
+		compatFixtureFile(t, path)
+	}
+	return valid, expired, expiredEnvOut, archived, archivedEnvOut
+}
+
+func unpackUnsignedPackageSpec(t *testing.T, raw []byte, allowSignatures bool) packagetest.PackageSpec {
+	t.Helper()
+	z, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	tr := tar.NewReader(z)
+	spec := packagetest.PackageSpec{InstallFiles: map[string][]byte{}}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeDir {
+			continue
+		}
+		if spec.Root == "" {
+			root, _, ok := strings.Cut(h.Name, "/")
+			if !ok || root == "" {
+				t.Fatalf("package entry %q lacks root directory", h.Name)
+			}
+			spec.Root = root
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(h.Name, spec.Root+"/")
+		switch {
+		case name == "manifest.json":
+			spec.Manifest = data
+		case strings.HasPrefix(name, "install-root/"):
+			spec.InstallFiles[strings.TrimPrefix(name, "install-root/")] = data
+		case allowSignatures && strings.HasPrefix(name, "signatures/"):
+			continue
+		default:
+			t.Fatalf("unexpected package member %q", name)
+		}
+	}
+	return spec
 }

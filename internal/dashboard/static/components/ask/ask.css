@@ -18,4 +18,4 @@
 .c-ask__note { margin:0; font-family:var(--font-page); font-size:var(--t-sm); line-height:var(--t-sm-lh); color:var(--text-2); }
 .c-ask__note:empty { display:none; }
 .c-ask[data-state="refused"] .c-ask__note { color:var(--bad); }
-@media (max-width: 767px) { .c-ask__input { min-height:var(--target-phone); } #thread-inner > .c-ask { padding:var(--s-3) var(--s-2); } }
+@media not all and (min-width: 768px) { .c-ask__input { min-height:var(--target-phone); } #thread-inner > .c-ask { padding:var(--s-3) var(--s-2); } }

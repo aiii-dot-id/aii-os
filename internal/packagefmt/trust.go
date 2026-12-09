@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 )
 
@@ -22,7 +24,12 @@ const (
 	keyTypePlatformRelease    = "platform_release"
 )
 
-const ArtifactKindHostRelease = "release.platform_release"
+const (
+	ArtifactKindHostRelease       = "release.platform_release"
+	ArtifactKindReleaseEvidence   = "release.evidence_bundle"
+	ArtifactKindReleaseSignerCert = "release.signer_certificate"
+	KeyTypeReleaseSigner          = "release_signer"
+)
 
 const (
 	sigFilePublisherSig = "publisher.sig"
@@ -59,6 +66,8 @@ type TrustRoots struct {
 	Reviewer           *sigenvelope.PublicKeyEnvelope
 	PlatformRelease    *sigenvelope.PublicKeyEnvelope
 
+	PlatformReleaseList *rootlist.List
+
 	Revocation *RevocationStatusSet
 }
 
@@ -76,6 +85,24 @@ func LoadPinnedRoot(path string) (*sigenvelope.PublicKeyEnvelope, error) {
 	}
 
 	if err := sigenvelope.ValidatePublicKeyEnvelope(&env, crypto.ProfileRoot); err != nil {
+		return nil, fmt.Errorf("invalid key envelope: %v", err)
+	}
+	return &env, nil
+}
+
+func LoadPinnedRootShape(path string) (*sigenvelope.PublicKeyEnvelope, error) {
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var env sigenvelope.PublicKeyEnvelope
+	if err := sigenvelope.Decode(raw, &env); err != nil {
+		return nil, fmt.Errorf("not a public key envelope: %v", err)
+	}
+	if err := sigenvelope.ValidatePublicKeyEnvelopeShape(&env, crypto.ProfileRoot); err != nil {
 		return nil, fmt.Errorf("invalid key envelope: %v", err)
 	}
 	return &env, nil
@@ -117,6 +144,29 @@ func validatePinnedRoot(root *sigenvelope.PublicKeyEnvelope, wantKeyType string,
 	}
 	if root.KeyType != wantKeyType {
 		return fail(reason, step, "pinned root key_type %q is not %q — trust domains are separate keys", root.KeyType, wantKeyType)
+	}
+	return nil
+}
+
+func ValidatePlatformReleaseRootShape(root *sigenvelope.PublicKeyEnvelope) error {
+	if root == nil {
+		return fmt.Errorf("no platform_release root pinned")
+	}
+	if err := sigenvelope.ValidatePublicKeyEnvelopeShape(root, crypto.ProfileRoot); err != nil {
+		return fail(ReasonPlatformSigInvalid, "platform-release-root", "pinned %s root invalid: %v", keyTypePlatformRelease, err)
+	}
+	if root.KeyType != keyTypePlatformRelease {
+		return fail(ReasonPlatformSigInvalid, "platform-release-root", "pinned root key_type %q is not %q — trust domains are separate keys", root.KeyType, keyTypePlatformRelease)
+	}
+	return nil
+}
+
+func ValidatePlatformReleaseRootAt(root *sigenvelope.PublicKeyEnvelope, at time.Time) error {
+	if err := ValidatePlatformReleaseRootShape(root); err != nil {
+		return err
+	}
+	if err := sigenvelope.ValidWindow(root, at); err != nil {
+		return fail(ReasonPlatformSigInvalid, "platform-release-root", "pinned %s root invalid: %v", keyTypePlatformRelease, err)
 	}
 	return nil
 }

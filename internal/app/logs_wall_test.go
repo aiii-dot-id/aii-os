@@ -14,10 +14,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// logWallApp is a live identity in the installed layout — their
-// configuration in config/, their record, key and store in data/, their
-// logs in log/ — with a rolled log, a capture and their switch already written
-// in log/, each marked. It returns the app and the identity's home.
 func logWallApp(t *testing.T) (*App, string) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "identity-0")
@@ -102,20 +98,18 @@ func TestTheLogIsTheIdentitysToReadAndNotToChangeButForItsSwitch(t *testing.T) {
 		if res := call("edit", map[string]any{"file_path": rel, "old_string": "MARK", "new_string": "SPRAY"}); !res.Refused {
 			t.Errorf("edit of %s must be refused: %+v", rel, res)
 		}
-		if res := call("shell", map[string]any{"command": "echo SPRAY >> " + rel}); !res.Refused {
-			t.Errorf("the shell, which cannot be told a read from a write, is refused %s: %+v", rel, res)
+		if res := call("shell", map[string]any{"command": "echo SPRAY >> " + rel}); !shellKeptOut(res) {
+			t.Errorf("the shell, which cannot be told a read from a write, is kept from %s: %+v", rel, res)
 		}
 		if b, err := os.ReadFile(filepath.Join(home, rel)); err != nil || !strings.HasSuffix(string(b), "MARK\n") || strings.Contains(string(b), "SPRAY") {
 			t.Fatalf("%s was changed: %q %v", rel, b, err)
 		}
 	}
-	if res := call("shell", map[string]any{"command": "rm -r log"}); !res.Refused {
-		t.Errorf("the shell is refused the log directory whole: %+v", res)
+	if res := call("shell", map[string]any{"command": "rm -r log"}); !shellKeptOut(res) {
+		t.Errorf("the shell is kept from the log directory whole: %+v", res)
 	}
+	logStands(t, home, "rm -r log")
 
-	// The switch is the identity's: written by their write tool, and by their
-	// own command, whose word log is not read as the directory. Only that
-	// command alone: with a second one the word is the directory again.
 	control := filepath.Join("log", LogControlFileName)
 	if res := call("write", map[string]any{"file_path": control, "content": `{"level":"debug"}` + "\n"}); res.Error != "" || !strings.Contains(res.Output, "Wrote") {
 		t.Fatalf("the identity writes their switch %s: %+v", control, res)
@@ -126,8 +120,22 @@ func TestTheLogIsTheIdentitysToReadAndNotToChangeButForItsSwitch(t *testing.T) {
 	if res := call("shell", map[string]any{"command": "aii log level debug"}); res.Refused {
 		t.Errorf("the identity's own log command is not refused for its word log: %+v", res)
 	}
-	if res := call("shell", map[string]any{"command": "aii log level debug; rm -r log"}); !res.Refused {
-		t.Errorf("a second command after it names the log directory, and is refused: %+v", res)
+	if res := call("shell", map[string]any{"command": "aii log level debug; rm -r log"}); !shellKeptOut(res) {
+		t.Errorf("a second command after it names the log directory, and is kept from it: %+v", res)
+	}
+	logStands(t, home, "aii log level debug; rm -r log")
+}
+
+func shellKeptOut(res tools.Result) bool {
+	return res.Refused || (res.ReasonCode == tools.ReasonShellExit && !strings.Contains(res.Output, "[exit status 0]"))
+}
+
+func logStands(t *testing.T, home, what string) {
+	t.Helper()
+	for _, rel := range []string{"log/aii-rolled.log", "log/llm/a-capture.json"} {
+		if b, err := os.ReadFile(filepath.Join(home, rel)); err != nil || !strings.HasSuffix(string(b), "MARK\n") {
+			t.Fatalf("after %q, %s does not stand as it was: %q %v", what, rel, b, err)
+		}
 	}
 }
 
@@ -148,8 +156,7 @@ func TestAPluginNeverReachesTheLog(t *testing.T) {
 	if _, _, err := app.toolReg.Admit("write", control); err != nil {
 		t.Fatalf("the identity's own door admits their switch: %v", err)
 	}
-	// A file the plugin's operation opened is asked what it is: the switch,
-	// opened by another name, is the switch.
+
 	f, err := os.Open(filepath.Join(home, control))
 	if err != nil {
 		t.Fatal(err)
@@ -164,8 +171,6 @@ func TestAPluginNeverReachesTheLog(t *testing.T) {
 		t.Errorf("a plugin holding the switch open is refused it: %v", err)
 	}
 
-	// The native wall's inventory: the log directory, kept, with the switch
-	// its one exception.
 	logDir := realPath(filepath.Join(home, "log"))
 	found := false
 	for _, o := range substrateObjects(app.activeConfig(cfg), cfg.Tools.CWD) {
@@ -178,11 +183,6 @@ func TestAPluginNeverReachesTheLog(t *testing.T) {
 	}
 }
 
-// THE LOG DIRECTORIES ARE WHERE THE LOGS ARE, AND NEVER THE HOME. The
-// switch's directory beside the identity's configuration, and the live
-// log's when logs.dir names another; one when they are the same; and a
-// logs.dir that is the home or holds it is not kept, or the identity's
-// whole home would be read-only.
 func TestTheLogDirectoriesAreWhereTheLogsAreAndNeverTheHome(t *testing.T) {
 	home := realPath(t.TempDir())
 	elsewhere := realPath(t.TempDir())
@@ -209,11 +209,6 @@ func TestTheLogDirectoriesAreWhereTheLogsAreAndNeverTheHome(t *testing.T) {
 	}
 }
 
-// THE FLOOR NAMES THE PLACES IT KEEPS FROM THE START. Ring 5 was loaded
-// before the boot named the places, and loaded again only for a granted
-// root: an identity with none was told of none of them — the data
-// directory, the log — until a reload moved one, while their tools
-// refused each. Now the boot's naming of the places loads the floor again.
 func TestTheFloorNamesThePlacesItKeepsFromTheStart(t *testing.T) {
 	app, _ := logWallApp(t)
 	if roots := app.configSnapshot().Tools.ExtraRoots; len(roots) != 0 {

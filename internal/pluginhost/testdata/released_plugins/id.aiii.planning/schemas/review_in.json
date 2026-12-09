@@ -1,0 +1,127 @@
+{
+  "type": "object",
+  "properties": {
+    "work_session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$",
+      "description": "Defaults to the acting work session. Pass an existing session, including a delivered or abandoned one; work start and work deliver print its ID. An explicit session keeps single-session scope unless include_descendants is true."
+    },
+    "read_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 128,
+      "default": 32
+    },
+    "record_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 512,
+      "default": 128
+    },
+    "detail_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1048576,
+      "default": 262144
+    },
+    "include_descendants": {
+      "type": "boolean",
+      "description": "Include only host-proven descendant work sessions. Defaults true for the current implicit session and false for an explicitly selected session."
+    },
+    "source_incarnation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Required with result_ref or work_ref; copy from the original review."
+    },
+    "result_ref": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "incarnation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "id",
+        "sequence",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "description": "Exact result reference from a prior review. Use its result_detail_request, which also binds the original work session and source incarnation. Returns bounded retained transcript text, not reconstructed raw output."
+    },
+    "view": {
+      "type": "string",
+      "enum": [
+        "compact",
+        "full"
+      ],
+      "default": "compact",
+      "description": "Compact by default: current work and the recent attempts that failed and that worked. full returns every bounded attempt, work change and collected reference. Ignored for exact result or work-field detail."
+    },
+    "work_ref": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "incarnation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "id",
+        "sequence",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "description": "Stable work-notice RecordRef from the original review, not the transport ContentRef."
+    },
+    "work_field": {
+      "type": "string",
+      "enum": [
+        "state",
+        "focus",
+        "next_move",
+        "plan",
+        "expected_evidence",
+        "falsifier",
+        "decision_needed",
+        "result",
+        "evidence",
+        "evidence_readback"
+      ],
+      "description": "Required with work_ref and source_incarnation; mutually exclusive with result_ref. Returns this whole authored field, or an explicit refusal, never a clipped value."
+    }
+  },
+  "additionalProperties": false,
+  "description": "Read recorded work without creating a task. Omit work_session_id for the acting work session; otherwise pass an existing one, which work start and work deliver print."
+}

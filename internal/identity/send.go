@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"uuid"
@@ -27,8 +28,8 @@ func (e *Engine) verbSend(_ context.Context, args map[string]any) (string, error
 
 	if e.reachable == nil || !e.reachable(to) {
 
-		return "", fmt.Errorf("no way to reach %q — no channel is configured for that name; "+
-			"ask your operator to add one, or send to your operator", to)
+		return "", errors.New("no way to reach the name given — no channel is configured for it; " +
+			"ask your operator to add one, or send to your operator")
 	}
 
 	msgID := "msg_" + uuid.New().String()

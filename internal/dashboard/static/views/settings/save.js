@@ -14,6 +14,7 @@ import { browserGoneAnswered, ownServer, runsEngine, saveSpeechSettings, speechS
 import { pendingSlot } from '../../pending.js';
 import { S } from '../../state.js';
 import { $, esc, fill } from '../../util.js';
+import { fellBack, markClean, markDirty, putBack, acknowledge } from '../../dom.js';
 import { echoMode, setEchoMode } from '../../voice-echo.js';
 import { send } from '../../ws.js';
 import { keyDraftKey, keyDrafts, settingValue } from '../plugin-setting.js';
@@ -23,6 +24,7 @@ export let configResult = null;
 export const speechAdd = pendingSlot();
 
 const fieldBase = new WeakMap();
+const pickOf = new WeakMap();
 export function editorFields(root) {
   return [...root.querySelectorAll('input,textarea,select')].filter(el =>
     !el.readOnly && el.type !== 'file' && (el.id || el.dataset.psetKey || el.dataset.grantField || (el.type === 'radio' && el.closest('.profile-form'))) && !el.id.startsWith('sp-provider-') &&
@@ -33,7 +35,9 @@ export const isEdited = el => fieldValue(el) !== fieldBase.get(el);
 export function fieldValue(el) { return (el.type === 'checkbox' || el.type === 'radio') ? el.checked : el.value; }
 export function fieldKey(el) {
   const scope = el.closest('[data-edit-scope]');
-  let id = el.id || (el.dataset.grantField ? JSON.stringify(['grant', el.dataset.grantPlugin, el.dataset.grantField]) : el.type === 'radio' ? JSON.stringify([el.name, el.value]) : JSON.stringify([el.dataset.psetPlugin, el.dataset.psetKey, el.dataset.psetType]));
+  let id = el.id || (el.dataset.grantField ? JSON.stringify(['grant', el.dataset.grantPlugin, el.dataset.grantField, el.dataset.grantSubject || ''])
+    : el.type === 'radio' ? JSON.stringify([el.name, el.value])
+    : JSON.stringify([el.dataset.psetPlugin, el.dataset.psetKey, el.dataset.psetType, el.dataset.psetSubject || '']));
   if (scope && scope.hasAttribute('data-provider-editor')) id = id.replace(/-(\d+|new)$/, '');
   const frame = el.closest('#settings-stack, #plugins-stack');
   return JSON.stringify([frame?.id, frame?.dataset.section || 'plugins', scope ? scope.dataset.editScope : '', id, el.tagName, el.type]);
@@ -46,7 +50,7 @@ export function captureEdits(root, changed = null) {
   editorFields(root).forEach(el => {
     if (!fieldBase.has(el)) return;
     const key = fieldKey(el);
-    if (el === changed || edits.has(key) || fieldValue(el) !== fieldBase.get(el) || (el.validity && el.validity.badInput)) edits.set(key, el);
+    if (el === changed || edits.has(key) || fieldValue(el) !== fieldBase.get(el) || (el.validity && el.validity.badInput)) { edits.set(key, el); if (el.tagName === 'SELECT') pickOf.set(el, el.value); markDirty(el); }
   });
 }
 export function finishEditor(editor, secretsOnly = false) {
@@ -58,31 +62,64 @@ export function finishEditor(editor, secretsOnly = false) {
     if (!el || (secretsOnly && el.type !== 'password')) return;
     if (fieldValue(el) !== sent || (el.validity && el.validity.badInput)) { newer = true; return; }
     edits.delete(key);
+    pickOf.delete(el);
     if (el.type === 'password') el.value = '';
+    markClean(el);
+    if (el.tagName === 'SELECT') acknowledge(el, sent);
     fieldBase.set(el, fieldValue(el));
   });
   return newer;
 }
-export function restoreEditors(root, active, twins = null) {
-  editorFields(root).forEach(node => {
-    const fresh = twins?.get(node) || node, inPlace = fresh !== node;
-    const key = fieldKey(node), saved = fieldValue(fresh);
-    const held = inPlace ? node : edits.get(key) || (active && active.key === key && active.el);
-    if (!held) { fieldBase.set(fresh, saved); return; }
-    const value = fieldValue(held), dirty = edits.has(key);
-    [...held.attributes].forEach(a => { if (!['value', 'checked'].includes(a.name) && !fresh.hasAttribute(a.name)) held.removeAttribute(a.name); });
-    [...fresh.attributes].forEach(a => { if (!['value', 'checked'].includes(a.name) && held.getAttribute(a.name) !== a.value) held.setAttribute(a.name, a.value); });
-    if (held.tagName === 'SELECT') {
-      held.innerHTML = fresh.innerHTML;
-      if (dirty && ![...held.options].some(o => o.value === value)) held.add(new Option(value, value));
-      held.value = dirty ? value : saved;
-    } else if (!dirty) {
-      if (held.type === 'checkbox' || held.type === 'radio') held.checked = saved; else if (held.value !== saved) held.value = saved;
+export function restoreEditors(root, active) {
+  editorFields(root).forEach(fresh => {
+    const key = fieldKey(fresh), saved = fieldValue(fresh);
+    const held = edits.get(key);
+    const fell = fellBack(fresh);
+    if (!held || held === fresh) {
+      if (held && fell) keepPick(fresh);
+      if (held) markDirty(fresh);
+      if (!edits.has(key)) fieldBase.set(fresh, saved);
+      return;
     }
-    fieldBase.set(held, saved);
-    if (!inPlace) fresh.replaceWith(held);
+    if (!sameField(held, fresh)) {
+      edits.delete(key);
+      pickOf.delete(held);
+      fieldBase.set(fresh, saved);
+      return;
+    }
+    if (!held.isConnected) {
+      markDirty(held);
+      if (putBack(fresh, held) === held) {
+        if (fellBack(held)) { keepPick(held); markDirty(held); }
+        edits.set(key, held);
+        fieldBase.set(held, saved);
+        return;
+      }
+    }
+    const value = fieldValue(held);
+    if (fresh.tagName === 'SELECT') {
+      if (![...fresh.options].some(o => o.value === value)) fresh.add(new Option(value, value));
+      fresh.value = value;
+    } else if (fresh.type === 'checkbox' || fresh.type === 'radio') {
+      fresh.checked = value;
+    } else {
+      fresh.value = value;
+    }
+    edits.set(key, fresh);
+    markDirty(fresh);
+    fieldBase.set(fresh, saved);
   });
 }
+
+function keepPick(el) {
+  const value = pickOf.get(el);
+  if (el.tagName !== 'SELECT' || value === undefined || value === '') return;
+  if (![...el.options].some(o => o.value === value)) el.add(new Option(value, value));
+  el.value = value;
+}
+
+const sameField = (a, b) => a.tagName === b.tagName && a.type === b.type && a.name === b.name &&
+  (!['checkbox', 'radio', 'hidden'].includes(a.type) || a.value === b.value);
 
 export function captureForm(root) {
   captureEdits(root);
@@ -93,13 +130,14 @@ export function captureForm(root) {
 export function restoreForm(root, active) {
   restoreEditors(root, active);
   root.oninput = root.onchange = e => captureEdits(root, e.target);
-  if (active && root.contains(active.el)) {
+  const cur = document.activeElement;
+  if (active && (!cur || cur === document.body) && root.contains(active.el)) {
     active.el.focus({ preventScroll: true });
     if (active.start !== null && active.start !== undefined) active.el.setSelectionRange(active.start, active.end, active.direction);
   }
 }
 export function forgetForm(root) {
-  if (root) editorFields(root).forEach(el => edits.delete(fieldKey(el)));
+  if (root) editorFields(root).forEach(el => { const key = fieldKey(el), held = edits.get(key); if (held) pickOf.delete(held); pickOf.delete(el); edits.delete(key); markClean(el); });
 }
 
 export function speechDraftSaved(section, choice) {
@@ -199,16 +237,23 @@ export function saveSettings(section, collecting = false) {
     if (!Object.keys(ch).length) { configResult = { kind: 'good', section: section, text: 'Nothing to save \u2014 no setting was changed.' }; return; }
   } else if (section.startsWith('grants:')) {
     const id = section.slice('grants:'.length);
+    let subject = '';
     document.querySelectorAll('[data-grant-plugin="' + id.replace(/"/g, '\\"') + '"]').forEach(el => {
       ch['plugins.grants.' + id + '.' + el.dataset.grantField] = !!el.checked;
+      if (!subject && el.dataset.grantSubject) subject = el.dataset.grantSubject;
     });
+    if (subject) ch['plugins.expect_subject.' + id] = subject;
   } else if (section.startsWith('plugin:')) {
-
     const id = section.slice('plugin:'.length);
+    let subject = '';
     document.querySelectorAll('[data-pset-plugin="' + id.replace(/"/g, '\\"') + '"]').forEach(el => {
       const v = settingValue(el);
-      if (v !== undefined) ch['plugins.settings.' + id + '.' + el.dataset.psetKey] = v;
+      if (v !== undefined) {
+        ch['plugins.settings.' + id + '.' + el.dataset.psetKey] = v;
+        if (!subject && el.dataset.psetSubject) subject = el.dataset.psetSubject;
+      }
     });
+    if (subject) ch['plugins.expect_subject.' + id] = subject;
   } else if (section === 'speech_stt' || section === 'speech_tts') {
     const dir = section.slice('speech_'.length);
     const sp = (S.config && S.config.speech) || {};
@@ -229,10 +274,15 @@ export function saveSettings(section, collecting = false) {
     }
     const box = $('sp-engine-settings-' + dir);
     if (box && svc && svc.plugin) {
+      const subjects = new Map();
       box.querySelectorAll('[data-pset-plugin]').forEach(el => {
         const v = settingValue(el);
-        if (v !== undefined) ch['plugins.settings.' + el.dataset.psetPlugin + '.' + el.dataset.psetKey] = v;
+        if (v !== undefined) {
+          ch['plugins.settings.' + el.dataset.psetPlugin + '.' + el.dataset.psetKey] = v;
+          if (el.dataset.psetSubject && !subjects.has(el.dataset.psetPlugin)) subjects.set(el.dataset.psetPlugin, el.dataset.psetSubject);
+        }
       });
+      subjects.forEach((subject, pid) => { ch['plugins.expect_subject.' + pid] = subject; });
     }
     const keyEl = $('sp-key-' + dir);
     const key = keyEl ? keyEl.value.trim() : '';
@@ -281,6 +331,8 @@ export function saveSettings(section, collecting = false) {
   } else if (section === 'witness') {
     ch['witness.url'] = $('cfg-wurl').value.trim();
     ch['witness.interval_events'] = num($('cfg-wint').value);
+    const bytes = $('cfg-wbytes'), typed = bytes.value.trim();
+    if (typed !== bytes.dataset.cogShown) ch['witness.request_bytes_max'] = typed === '' ? null : num(typed);
   } else if (section === 'cognition') {
     const bad = collectLimits(ch, $('technical-stack'));
     if (bad) { configResult = { kind: 'bad', section: 'technical', text: bad }; return; }
@@ -310,24 +362,38 @@ export function configWaitingFor(section) { const w = config.waiting(); return w
 
 function keyDraftsFor(section) {
   const plugin = section.startsWith('plugin:') ? section.slice('plugin:'.length) : '';
-  const drawn = section === 'speech' ? new Set([...document.querySelectorAll('#speech-form [data-pkey-input]')].map(el => keyDraftKey(el.dataset.pkeyPlugin, el.dataset.pkeyKey))) : null;
-  if (!plugin && !drawn) return [];
-  return [...keyDrafts].filter(([k, value]) => (plugin ? k.split('\u0000')[0] === plugin : drawn.has(k)) && value.trim())
-    .map(([draftKey, value]) => ({ draftKey, plugin: draftKey.split('\u0000')[0], key: draftKey.split('\u0000')[1], value }));
+  const selector = plugin ? '[data-pkey-input][data-pkey-plugin="' + plugin.replace(/"/g, '\\"') + '"]'
+    : section === 'speech' ? '#speech-form [data-pkey-input]' : '';
+  if (!selector) return [];
+  const drawn = new Map([...document.querySelectorAll(selector)].map(el => [
+    keyDraftKey(el.dataset.pkeyPlugin, el.dataset.pkeyKey, el.dataset.pkeySubject || ''),
+    el.dataset.pkeySubject || '',
+  ]));
+  return [...keyDrafts].filter(([k, value]) => drawn.has(k) && value.trim())
+    .map(([draftKey, value]) => {
+      const parts = draftKey.split('\u0000');
+      return { draftKey, plugin: parts[0], key: parts[1], subject: drawn.get(draftKey) || parts[2] || '', value };
+    });
 }
 
 function sendConfigStep(pending) {
   delete pending.requestID;
   pending.key = pending.keys.shift() || null;
   const key = pending.key;
-  const id = send(key ? { type: 'plugin_key_set', plugin_key: { plugin: key.plugin, key: key.key, secret: key.value.trim() } }
+  const pk = key ? { plugin: key.plugin, key: key.key, secret: key.value.trim() } : null;
+  if (pk && key.subject) pk.expect_subject = key.subject;
+  const id = send(pk ? { type: 'plugin_key_set', plugin_key: pk }
     : { type: 'config_set', config: pending.changes });
   if (!id) {
     configResult = { kind: 'bad', section: pending.section, text: (pending.keysSaved ? 'Earlier keys were saved. ' : '') + (pending.section === 'llm' ? modelSays('notConnected') : 'Not connected — remaining settings were not sent. Unsent edits are kept.') };
     return;
   }
   if (key) {
-    if (keyDrafts.get(key.draftKey) === key.value) keyDrafts.delete(key.draftKey);
+    const sent = key.value;
+    if (keyDrafts.get(key.draftKey) === sent) keyDrafts.delete(key.draftKey);
+    document.querySelectorAll('[data-pkey-input]').forEach(inp => {
+      if (keyDraftKey(inp.dataset.pkeyPlugin, inp.dataset.pkeyKey, inp.dataset.pkeySubject || '') === key.draftKey && inp.value === sent) { inp.value = ''; markClean(inp); }
+    });
     delete key.value;
   }
   config.arm(pending, id);
@@ -427,7 +493,7 @@ export function acceptSettingsConfig(requestID) {
     sendConfigStep(pending);
     return true;
   }
-  const missed = Object.keys(pending.changes).filter(p => p !== 'overrides_digest').filter(p => {
+  const missed = Object.keys(pending.changes).filter(p => p !== 'overrides_digest' && !p.startsWith('plugins.expect_subject.')).filter(p => {
     let sent = pending.changes[p], saved = savedValue(S.config, p);
     const heard = p.startsWith('speech.heard_history.') && HEARD_FIELDS.find(f => 'speech.heard_history.' + f[1] === p);
     if (heard && sent === 0) sent = heard[5];
@@ -463,7 +529,7 @@ export function acceptSettingsConfig(requestID) {
     browserGoneAnswered();
     if (speaks?.default) configResult = { kind: 'bad', section: 'speech', text: fill(WVOICE.browserGone, { engine: speechService(speaks.provider, S.config.speech)?.title || speaks.provider }) };
   }
-  const newerKey = pending.section.startsWith('plugin:') ? [...keyDrafts.keys()].some(k => k.split('\u0000')[0] === pending.section.slice('plugin:'.length))
+  const newerKey = pending.section.startsWith('plugin:') ? keyDraftsFor(pending.section).length > 0
     : pending.section === 'speech' && keyDraftsFor('speech').length > 0;
   if (newer || newerKey) configResult.text += ' Newer edits remain unsaved.';
   return true;
@@ -471,7 +537,7 @@ export function acceptSettingsConfig(requestID) {
 
 export function savedText(section, restartRequired, changes, echoMoved = false) {
   if (section === 'technical') {
-    const keys = Object.keys(changes || {}).filter(k => k !== 'overrides_digest');
+    const keys = Object.keys(changes || {}).filter(k => k !== 'overrides_digest' && !k.startsWith('plugins.expect_subject.'));
     if (keys.length && keys.every(k => k.startsWith('identity.db_'))) return WT.storage.saved;
     const when = [...new Set(keys.map(k => k.startsWith('witness.') || k.startsWith('logs.') ? 'applies at the next start'
       : k.startsWith('identity.db_') ? WT.storage.saved.replace(/^Saved\. /, '').replace(/\.$/, '')
@@ -493,11 +559,11 @@ export function savedText(section, restartRequired, changes, echoMoved = false) 
   if (section === 'route') return WACCESS.routeSaved;
   if (section === 'who') return WACCESS.whoSaved;
   if (section === 'limits') {
-    const when = [...new Set(Object.keys(changes || {}).filter(k => k !== 'overrides_digest').map(cognitionApplies))];
+    const when = [...new Set(Object.keys(changes || {}).filter(k => k !== 'overrides_digest' && !k.startsWith('plugins.expect_subject.')).map(cognitionApplies))];
     return 'Saved' + (when.length ? ' \u2014 ' + when.join('; ') : '') + '.';
   }
   if (section === 'cognition') {
-    const when = [...new Set(Object.keys(changes || {}).filter(k => k !== 'overrides_digest').map(k => k === 'cognition.morning_brief_at' ? 'applies at the next pass' : cognitionApplies(k)))];
+    const when = [...new Set(Object.keys(changes || {}).filter(k => k !== 'overrides_digest' && !k.startsWith('plugins.expect_subject.')).map(k => k === 'cognition.morning_brief_at' ? 'applies at the next pass' : cognitionApplies(k)))];
     return 'Saved — ' + (when.length ? when.join('; ') : 'applies at the next pass') + '.';
   }
   if (restartRequired.length) return 'Saved — takes effect after restart: ' + restartRequired.join(', ') + '.';

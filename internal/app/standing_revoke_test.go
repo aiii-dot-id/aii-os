@@ -15,6 +15,8 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
+	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
+	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
 func TestARevokeOnOnePageIsNotUndoneByAnotherPagesOlderList(t *testing.T) {
@@ -114,15 +116,40 @@ func TestAnAlwaysAndARevokeAtOnceKeepBoth(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := New(cfg)
-	held := func() []string { return a.configSnapshot().Plugins.Grants[id].AutoConfirm }
-	always := func() error { return a.addAutoConfirm(id, "enroll") }
+	target := pluginSubjectTarget{
+		Tier:        packagefmt.TierT1,
+		PublisherID: "org.example",
+		Subject:     "pub:org.example",
+	}
+	a.ownersMu.Lock()
+	if err := a.saveOwnersBookLocked(&store.PluginOwnersBook{
+		Initialized: true,
+		Plugins: map[string]*store.PluginOwnerRecord{
+			id: {
+				DataPublisher: target.PublisherID,
+				GrantOwner: &store.GrantOwner{
+					Tier:        target.Tier.String(),
+					PublisherID: target.PublisherID,
+					GrantDigest: cfg.Plugins.Grants[id].Digest(),
+				},
+				Standing: map[string]store.StandingOwner{
+					"list": {Tier: target.Tier.String(), PublisherID: target.PublisherID},
+				},
+			},
+		},
+	}); err != nil {
+		a.ownersMu.Unlock()
+		t.Fatal(err)
+	}
+	a.ownersMu.Unlock()
+	always := func() error { return a.addAutoConfirmFor(id, "enroll", target) }
 	revoke := func() error { return a.revokeAutoConfirm(id, "list") }
 	reset := func() {
 		t.Helper()
 		if err := a.revokeAutoConfirm(id, "enroll"); err != nil {
 			t.Fatal(err)
 		}
-		if err := a.addAutoConfirm(id, "list"); err != nil {
+		if err := a.addAutoConfirmFor(id, "list", target); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -131,8 +158,12 @@ func TestAnAlwaysAndARevokeAtOnceKeepBoth(t *testing.T) {
 		if aerr != nil || rerr != nil {
 			t.Fatalf("%s: an act was refused: Always %v, revoke %v", how, aerr, rerr)
 		}
-		if h := held(); !slices.Equal(h, []string{"enroll"}) {
-			t.Fatalf("%s: AN ALWAYS AND A REVOKE AT ONCE LOST ONE: %v is confirmed without asking, want [enroll]", how, h)
+		g := a.configSnapshot().Plugins.Grants[id]
+		if !slices.Equal(g.AutoConfirm, []string{"enroll"}) {
+			t.Fatalf("%s: AN ALWAYS AND A REVOKE AT ONCE LOST ONE: %v is confirmed without asking, want [enroll]", how, g.AutoConfirm)
+		}
+		if !g.KV {
+			t.Fatalf("%s: KV grant was dropped during Always/revoke race: %+v", how, g)
 		}
 	}
 	for _, first := range []string{"always", "revoke"} {
@@ -165,10 +196,10 @@ func TestAnAlwaysAndARevokeAtOnceKeepBoth(t *testing.T) {
 		}
 	}
 	// What is already held is refused, and changes nothing.
-	if err := a.addAutoConfirm(id, "list"); !errors.Is(err, errStandingHeld) {
+	if err := a.addAutoConfirmFor(id, "list", target); !errors.Is(err, errStandingHeld) {
 		t.Fatalf("an Always for what is already held: %v, want it refused as held", err)
 	}
-	if h := held(); !slices.Equal(h, []string{"list"}) {
-		t.Fatalf("a refused Always changed the list: %v", h)
+	if g := a.configSnapshot().Plugins.Grants[id]; !slices.Equal(g.AutoConfirm, []string{"list"}) || !g.KV {
+		t.Fatalf("a refused Always changed grants: %+v", g)
 	}
 }

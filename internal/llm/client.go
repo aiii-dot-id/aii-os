@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/llm/wire"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -18,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Client struct {
@@ -39,13 +43,13 @@ type Client struct {
 
 	entry            string
 	sent             *SentRequests
+	headers          map[string]string
 	oauthBillingText string
 	thinkingBudget   int
 	thinkingMode     string
 	thinkingDisplay  string
 	replayReasoning  bool
-	reasoningEffort  string
-	effortLevels     []string
+	effortPlan       WirePlan
 	temperature      *float64
 	topP             *float64
 	extra            map[string]any
@@ -66,6 +70,9 @@ type Client struct {
 	claudeSession string
 	claudeDevice  string
 	claudeInitErr error
+
+	capFieldRetry        CapFieldAdmission
+	learnedCompletionCap atomic.Bool
 }
 
 type HTTPError struct {
@@ -82,10 +89,37 @@ func (e *HTTPError) Error() string {
 type StreamFailure struct {
 	Text      string
 	Generated bool
+	Transport bool
+	Err       error
 }
 
 func (e *StreamFailure) Error() string {
+	if e.Transport && e.Err != nil {
+		return e.Err.Error()
+	}
 	return fmt.Sprintf("provider reported: %.400s", e.Text)
+}
+
+func (e *StreamFailure) Unwrap() error { return e.Err }
+
+type NoResponse struct{ Err error }
+
+func (e *NoResponse) Error() string { return "HTTP request failed: " + e.Err.Error() }
+
+func (e *NoResponse) Unwrap() error { return e.Err }
+
+func cutByTransport(err error) bool {
+	return err != nil && !errors.Is(err, bufio.ErrTooLong) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+func (e *HTTPError) QuotaOrBilling() bool {
+	body := strings.ToLower(e.Body)
+	for _, marker := range []string{"quota", "billing", "balance", "credit", "payment"} {
+		if strings.Contains(body, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *HTTPError) AuthFailure() bool {
@@ -104,17 +138,60 @@ type CredentialSource interface {
 	Stale(ctx context.Context, gen uint64) error
 }
 
+var (
+	ErrEmptyCredential = errors.New("credential source returned an empty token")
+
+	ErrInvalidAPIKey = errors.New("invalid API key")
+)
+
+func ValidateStaticAPIKey(entry, key string) error {
+	if key == "" {
+		return nil
+	}
+	var fault string
+	switch {
+	case strings.TrimSpace(key) == "":
+		fault = "contains only whitespace"
+	case strings.IndexFunc(key, unicode.IsControl) >= 0:
+		fault = "contains a control character"
+	default:
+		first, _ := utf8.DecodeRuneInString(key)
+		last, _ := utf8.DecodeLastRuneInString(key)
+		lead, trail := unicode.IsSpace(first), unicode.IsSpace(last)
+		switch {
+		case lead && trail:
+			fault = "has leading and trailing whitespace"
+		case lead:
+			fault = "has leading whitespace"
+		case trail:
+			fault = "has trailing whitespace"
+		default:
+			return nil
+		}
+	}
+	if entry != "" {
+		return fmt.Errorf("provider %q: %w: %s", entry, ErrInvalidAPIKey, fault)
+	}
+	return fmt.Errorf("%w: %s", ErrInvalidAPIKey, fault)
+}
+
 func (c *Client) credential(ctx context.Context) (Credential, error) {
 	if c.creds != nil {
 		cr, err := c.credentialSource(ctx)
 		if err != nil {
 			return Credential{}, err
 		}
+		if strings.TrimSpace(cr.Token) == "" {
+			return Credential{}, ErrEmptyCredential
+		}
 
 		if h, ok := ctx.Value(genKey{}).(*atomic.Uint64); ok {
 			h.Store(cr.Gen)
 		}
 		return cr, nil
+	}
+	if err := ValidateStaticAPIKey(c.entry, c.apiKey); err != nil {
+		return Credential{}, err
 	}
 	return Credential{Token: c.apiKey}, nil
 }
@@ -132,7 +209,9 @@ func applyAuth(req *http.Request, cr Credential) {
 		}
 		req.Header.Set(k, v)
 	}
-	req.Header.Set("Authorization", "Bearer "+cr.Token)
+	if cr.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cr.Token)
+	}
 }
 
 func authOwnsHeader(name string) bool {
@@ -153,6 +232,13 @@ func (c *Client) post(ctx context.Context, url string, body []byte, headers func
 			return nil, fmt.Errorf("credential: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+
+		for key, value := range c.headers {
+			if authOwnsHeader(key) {
+				continue
+			}
+			req.Header.Set(key, value)
+		}
 		if err := headers(req, cred); err != nil {
 			return nil, err
 		}
@@ -276,7 +362,9 @@ type ClientConfig struct {
 
 	AnthropicOAuthBillingText string
 
-	ClaudeCode  *ClaudeCodeProfile
+	ClaudeCode *ClaudeCodeProfile
+
+	Headers     map[string]string
 	Temperature *float64
 	TopP        *float64
 
@@ -285,6 +373,10 @@ type ClientConfig struct {
 	NoStream       bool
 	Retries        int
 	RetryBackoffMS int
+
+	CapFieldRetry CapFieldAdmission
+
+	Transport http.RoundTripper
 }
 
 func normalizeRetries(n int) int {
@@ -341,7 +433,7 @@ func (c *Client) doWithRetry(ctx context.Context, build func(context.Context) (*
 				record.unknown++
 				record.lastUnknown = true
 			}
-			lastErr = fmt.Errorf("HTTP request failed: %w", err)
+			lastErr = &NoResponse{Err: err}
 			congested = false
 			continue
 		}
@@ -400,8 +492,9 @@ func responseRetryable(status int, h http.Header, body []byte) bool {
 	return json.Unmarshal(body, &response) == nil && response.Error.Type == "rate_limit_error"
 }
 
-func newHTTPClient(timeoutSeconds int) *http.Client {
+func newHTTPClient(timeoutSeconds int, transport http.RoundTripper) *http.Client {
 	return &http.Client{
+		Transport:     transport,
 		Timeout:       idleCeiling(timeoutSeconds),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -427,7 +520,7 @@ func New(cfg *ClientConfig) *Client {
 	return &Client{
 		refusals: refusals, refusalKey: cfg.Entry + "\x00" + string(DialectFor(cfg.Provider)) + "\x00" + cfg.Endpoint + "\x00" + cfg.Model,
 		entry: cfg.Entry, sent: cfg.Sent,
-		cache: policy, explicitCache: cfg.ExplicitCache, maxCompletionTokens: cfg.MaxCompletionTokens, cacheRetentions: slices.Clone(cfg.CacheRetentions),
+		cache: policy, explicitCache: cfg.ExplicitCache, maxCompletionTokens: cfg.MaxCompletionTokens, capFieldRetry: cfg.CapFieldRetry, cacheRetentions: slices.Clone(cfg.CacheRetentions),
 		endpoint:         cfg.Endpoint,
 		apiKey:           cfg.APIKey,
 		model:            cfg.Model,
@@ -435,18 +528,18 @@ func New(cfg *ClientConfig) *Client {
 		dialect:          DialectFor(cfg.Provider),
 		subscription:     cfg.Provider == "chatgpt",
 		oauthBillingText: cfg.AnthropicOAuthBillingText,
+		headers:          maps.Clone(cfg.Headers),
 		claudeCode:       cloneClaudeProfile(cfg.ClaudeCode),
 		thinkingBudget:   cfg.ThinkingBudget,
 		thinkingMode:     cfg.ThinkingMode,
 		thinkingDisplay:  cfg.ThinkingDisplay,
 		replayReasoning:  cfg.ReplayReasoning,
-		reasoningEffort:  cfg.ReasoningEffort,
-		effortLevels:     cfg.EffortLevels,
+		effortPlan:       cfg.EffortPlan(),
 		maxOutputTokens:  cfg.MaxOutputTokens,
 		temperature:      cfg.Temperature,
 		topP:             cfg.TopP,
 		extra:            cfg.Extra,
-		httpClient:       newHTTPClient(cfg.TimeoutSeconds),
+		httpClient:       newHTTPClient(cfg.TimeoutSeconds, cfg.Transport),
 		idle:             idleCeiling(cfg.TimeoutSeconds),
 		noStream:         cfg.NoStream,
 		creds:            cfg.Credential,
@@ -460,8 +553,10 @@ func (c *Client) mergeExtra(body *openAIBody) {
 		return
 	}
 	m := body.add()
+
+	completion := body.req.MaxCompletionTokens != 0 || (body.req.MaxTokens == 0 && c.maxCompletionTokens)
 	for k, v := range c.extra {
-		if (k == "max_tokens" && c.maxCompletionTokens) || (k == "max_completion_tokens" && !c.maxCompletionTokens) {
+		if (k == "max_tokens" && completion) || (k == "max_completion_tokens" && !completion) {
 			if _, warned := c.extraWarned.LoadOrStore(k, true); !warned {
 				logsink.Warn("llm.refusal", "extra key %q cannot override the configured output allocation", k)
 			}
@@ -600,6 +695,15 @@ func (b *openAIBody) add() map[string]any {
 	return b.members
 }
 
+func (b openAIBody) has(k string) bool {
+	m := b.members
+	if m == nil {
+		m = b.req.members()
+	}
+	_, ok := m[k]
+	return ok
+}
+
 func (b openAIBody) bytes() ([]byte, error) {
 	if b.members == nil {
 		return json.Marshal(b.req)
@@ -720,7 +824,8 @@ func (c *Client) Chat(ctx context.Context, messages []Message, opts ChatOptions)
 
 func (c *Client) askAgain(ctx context.Context, err error, retry int) bool {
 	var failed *StreamFailure
-	if !errors.As(err, &failed) || failed.Generated || retry > c.retries || ctx.Err() != nil {
+	var resent *capResendFailed
+	if !errors.As(err, &failed) || failed.Generated || failed.Transport || errors.As(err, &resent) || retry > c.retries || ctx.Err() != nil {
 		return false
 	}
 	pause := backoffFor(c.retryBackoff, retry+1, true)
@@ -755,36 +860,43 @@ func (c *Client) send(ctx context.Context, messages []Message, opts ChatOptions)
 		Messages:        wireMessages(messages),
 		Tools:           tools,
 		ToolChoice:      toolChoice,
-		ReasoningEffort: c.effortPlan().Wire,
-		MaxTokens:       c.maxOutputTokens,
+		ReasoningEffort: c.effortPlan.Wire,
+		MaxTokens:       c.effectiveMaxOutputTokens(ctx),
 		Temperature:     c.temperature,
 		TopP:            c.topP,
 	}
-	if req.MaxTokens <= 0 {
 
-		req.MaxTokens = DefaultMaxOutputTokens
-	}
-
-	if c.maxCompletionTokens {
+	if c.sendsCompletionCap() {
 		req.MaxCompletionTokens = req.MaxTokens
 		req.MaxTokens = 0
 	}
-	body, err := c.requestBody(req, messages)
+	body, err := c.openAIRequest(req, messages, opts.ExactTools)
 	if err != nil {
 		return nil, err
 	}
-	if opts.ExactTools && body.members != nil {
 
-		if len(tools) == 0 {
+	resp, rung, err := c.chatOpenAI(ctx, body)
+	if err != nil && c.retriesCapField(ctx, body, err) {
+		resp, err = c.resendWithCompletionCap(ctx, req, messages, opts.ExactTools, rung, err)
+	}
+	return c.withReplay(resp), err
+}
+
+func (c *Client) openAIRequest(req ChatRequest, messages []Message, exactTools bool) (openAIBody, error) {
+	body, err := c.requestBody(req, messages)
+	if err != nil {
+		return openAIBody{}, err
+	}
+	if exactTools && body.members != nil {
+
+		if len(req.Tools) == 0 {
 			delete(body.members, "tools")
 		}
-		if len(tools) == 0 || toolChoice == "" {
+		if len(req.Tools) == 0 || req.ToolChoice == "" {
 			delete(body.members, "tool_choice")
 		}
 	}
-
-	resp, err := c.chatOpenAI(ctx, body)
-	return c.withReplay(resp), err
+	return body, nil
 }
 
 func (c *Client) requestBody(req ChatRequest, messages []Message) (openAIBody, error) {
@@ -876,6 +988,17 @@ func (c *Client) inputCeiling(ctx context.Context) int {
 		return n
 	}
 	return c.maxInputTokens
+}
+
+func (c *Client) effectiveMaxOutputTokens(ctx context.Context) int {
+	n := c.maxOutputTokens
+	if n <= 0 {
+		n = DefaultMaxOutputTokens
+	}
+	if cap := wire.OutputCeiling(ctx); cap > 0 && cap < n {
+		n = cap
+	}
+	return n
 }
 
 func (c *Client) warnIfUnderCounted(admittedAt, ceiling int, resp *Response) {
@@ -1076,10 +1199,6 @@ func (c *Client) logUnattendedCost(resp *Response) {
 	}
 	logsink.Info("llm.budget", "unattended call cost: %d tokens (in %d, out %d%s) on %s",
 		resp.Usage.TotalTokens, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, cached, c.model)
-}
-
-func (c *Client) effortPlan() WirePlan {
-	return PlanEffort(c.dialect, c.reasoningEffort, c.effortLevels)
 }
 
 func (c *Client) ModelContractMatches(explicit, modernOutput bool, retentions []string) bool {

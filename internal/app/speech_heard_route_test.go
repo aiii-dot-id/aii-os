@@ -15,9 +15,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost/pluginhosttest"
 )
 
-// heardRoute is an application with engines A and B running, the speaking
-// pointer given, a conversation hearing on A and — when asked — an output
-// session open on B.
 type heardRoute struct {
 	t      *testing.T
 	a      *App
@@ -27,7 +24,7 @@ type heardRoute struct {
 	hearOn *fakeEngineSession
 	out    *voiceHandle
 	outOn  *fakeEngineSession
-	mintID string // what the service mint answers; "" is a mint that failed
+	mintID string
 
 	mu     sync.Mutex
 	minted []string
@@ -47,11 +44,12 @@ func newHeardRoute(t *testing.T, tts string, outputOnB bool, installed ...string
 	r.engB, _ = runningEngine(t, a, "id.engine.b")
 	chooseSpeech(a, "", tts)
 	r.hearOn = &fakeEngineSession{}
-	// Opened under the choice given, as OpenVoiceSession records it.
+
 	r.hear = &voiceHandle{id: "vs-hear", v: r.hearOn, engine: r.engA, speaks: tts,
 		b:    &audio.Binding{InputHandle: "in-hear", Source: &liveSource{f: mono16k}, Contained: true},
 		done: make(chan struct{}), drained: make(chan struct{})}
 	r.hear.hush = func(why string) { a.hushFallback(r.hear, why) }
+	r.hear.bg = a.runBackground
 	a.voiceSessions.Store(r.hear.id, r.hear)
 	a.voiceModes.Store(r.hear.id, true)
 	if outputOnB {
@@ -59,6 +57,7 @@ func newHeardRoute(t *testing.T, tts string, outputOnB bool, installed ...string
 		r.out = &voiceHandle{id: "vs-speak", v: r.outOn, engine: r.engB, b: &audio.Binding{Contained: true},
 			done: make(chan struct{}), drained: make(chan struct{})}
 		r.out.hush = func(why string) { a.hushFallback(r.out, why) }
+		r.out.bg = a.runBackground
 		a.voiceSessions.Store(r.out.id, r.out)
 		a.voiceModes.Store(r.out.id, false)
 	}
@@ -77,8 +76,6 @@ func newHeardRoute(t *testing.T, tts string, outputOnB bool, installed ...string
 	return r
 }
 
-// hears is one utterance heard on A, through the real path: the engine's
-// final, the operator's turn, the settlement of its reply.
 func (r *heardRoute) hears(answer func() (string, error)) {
 	r.t.Helper()
 	stubWake(r.t, answer)
@@ -91,7 +88,6 @@ func (r *heardRoute) hears(answer func() (string, error)) {
 
 func answer() (string, error) { return "the answer", nil }
 
-// spokeBy names who actually synthesized the reply.
 func (r *heardRoute) spokeBy() string {
 	var who []string
 	if n := len(r.hearOn.synthed()); n > 0 {
@@ -137,7 +133,6 @@ func (r *heardRoute) refused(session string) []string {
 	return out
 }
 
-// synthOn is the synthesis id an engine double was given, or "".
 func synthOn(f *fakeEngineSession) string {
 	if s := f.synthed(); len(s) > 0 {
 		return strings.SplitN(s[len(s)-1], "|", 2)[0]
@@ -147,9 +142,6 @@ func synthOn(f *fakeEngineSession) string {
 
 func outcomeOf(h *voiceHandle) string { s, _ := h.replyOutcome.Load().(string); return s }
 
-// THE CHOSEN VOICE MAKES THE REPLY TO WHAT WAS HEARD, and nothing else
-// makes it: not the hearing engine beside a chosen voice, not a second
-// voice behind the chosen one.
 func TestTheVoiceChosenToSpeakAnswersWhatWasHeard(t *testing.T) {
 	cases := []struct {
 		name, tts, spoke string
@@ -221,11 +213,6 @@ func TestASpeakingChoiceThatCannotSpeakLeavesTheReplyAsTextAndSaysWhy(t *testing
 	}
 }
 
-// A BARGE-IN STOPS THE REPLY WHICHEVER VOICE SPEAKS IT. The heard session
-// keeps custody of its reply on every route: the engine hearing the
-// operator, the operator's stop and an abort each reach the voice that is
-// speaking; and the operator speaking before the reply is settled — or
-// while another engine admits it — leaves nothing spoken.
 func TestABargeInStopsTheReplyWhicheverVoiceSpeaksIt(t *testing.T) {
 	routes := []struct {
 		name, tts string
@@ -323,9 +310,6 @@ func TestABargeInStopsTheReplyWhicheverVoiceSpeaksIt(t *testing.T) {
 	})
 }
 
-// SPEAK TURNED OFF SILENCES THE REPLY ON EVERY ROUTE: before it is admitted
-// nothing is synthesized and the words stay text; after, the commit stops
-// the voice that is speaking it.
 func TestSpeakOffSilencesTheHeardReplyOnEveryRoute(t *testing.T) {
 	for _, route := range []struct {
 		name, tts string
@@ -358,7 +342,7 @@ func TestSpeakOffSilencesTheHeardReplyOnEveryRoute(t *testing.T) {
 				return
 			}
 			if !route.out {
-				// The reply was text from the start: speak off finds no voice.
+
 				if h := r.hushed(); len(h) != 0 {
 					t.Fatalf("speak off hushed a reply no voice was speaking: %+v", h)
 				}
@@ -371,9 +355,6 @@ func TestSpeakOffSilencesTheHeardReplyOnEveryRoute(t *testing.T) {
 	}
 }
 
-// FINISH KEEPS THE FINAL ANSWER WHICHEVER VOICE SPEAKS IT. The input's
-// completion drains the heard session once its reply is settled, names who
-// is speaking it, and stops nothing: the reply plays out.
 func TestFinishKeepsTheFinalAnswerWhicheverVoiceSpeaksIt(t *testing.T) {
 	for _, route := range []struct {
 		name, tts, says string
@@ -414,11 +395,6 @@ func TestFinishKeepsTheFinalAnswerWhicheverVoiceSpeaksIt(t *testing.T) {
 	}
 }
 
-// ANOTHER ENGINE'S ADMISSION IS ITS OWN, AND ITS ANSWER IS FINAL. An unknown
-// admission there is fenced and leaves the words text — no second voice is
-// bought for a reply B may be speaking — and B's definite refusal is taken
-// over by the configured voice under the heard session's custody, as the
-// hearing engine's own refusal is.
 func TestAnotherEnginesAdmissionDecidesTheHeardReply(t *testing.T) {
 	t.Run("unknown", func(t *testing.T) {
 		r := newHeardRoute(t, "id.engine.b", true)

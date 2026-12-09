@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,7 +19,16 @@ import (
 var (
 	firstPort   = install.Port
 	servingWait = install.ConfiguredStartWait
+	initAiiPath = currentAiiPath
 )
+
+func currentAiiPath() string {
+	p, err := os.Executable()
+	if err != nil || p == "" {
+		return "aii"
+	}
+	return p
+}
 
 func runInit(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
@@ -66,33 +76,47 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 
 	if *noStart {
 		fmt.Fprintf(stdout, "\nStart it with:\n  %s\n", install.StartCommand(slot, dir))
-		fmt.Fprint(stdout, tokenWords(dir, "Once it runs, the"))
+		fmt.Fprint(stdout, signInWords(initAiiPath(), dir, port, false))
 		return 0
 	}
 
+	shellErr := checkSlotShell(dir)
+	shellNote := func() {
+		if shellErr != nil {
+			fmt.Fprintf(stderr, "init: shell startup check: %v\n", shellErr)
+		}
+	}
 	started, notes, err := install.Register(slot)
 	for _, note := range notes {
 		fmt.Fprintln(stderr, "note:", note)
 	}
 	if err != nil {
 
+		shellNote()
 		fmt.Fprintln(stderr, "init:", err)
 		fmt.Fprintf(stderr, "\nThe slot is ready. Start it with:\n  %s\n", install.StartCommand(slot, dir))
 		return 1
 	}
 	if !started {
+		shellNote()
 		fmt.Fprintf(stdout, "\nStart it with:\n  %s\n", install.StartCommand(slot, dir))
-		fmt.Fprint(stdout, tokenWords(dir, "Once it runs, the"))
+		fmt.Fprint(stdout, signInWords(initAiiPath(), dir, port, false))
 		return 0
 	}
 
 	registerMachineService(stderr)
-	if code := awaitServing("init", slot, dir, port, stderr); code != 0 {
+
+	var waited bytes.Buffer
+	if code := awaitServing("init", slot, dir, port, &waited); code != 0 {
+		shellNote()
+		_, _ = stderr.Write(waited.Bytes())
 		return code
 	}
 	fmt.Fprintf(stdout, "Started %s%s\n", install.Unit, slot)
-	fmt.Fprintf(stdout, "\nOpen http://127.0.0.1:%d to meet them.\n", port)
-	fmt.Fprint(stdout, tokenWords(dir, "The"))
+	fmt.Fprint(stdout, signInWords(initAiiPath(), dir, port, true))
+	if shellErr != nil {
+		fmt.Fprintf(stderr, "init: shell startup check: %v\n%s\n", shellErr, shellOffWords)
+	}
 	return 0
 }
 
@@ -104,6 +128,10 @@ func awaitServing(verb, slot, dir string, port int, stderr io.Writer) int {
 	case !errors.As(err, &ns):
 		fmt.Fprintf(stderr, "%s: %v\n", verb, err)
 		return 1
+	case ns.NoProof:
+		fmt.Fprintf(stderr, "%s: port %d answers, but aii could not confirm that it is %s%s's dashboard, and something is where an aii from before the update kept its key. "+
+			"If that older aii is still running, restart it to finish the update with:\n  aii stop %s\n  aii register %s\n",
+			verb, port, install.Unit, slot, slot, slot)
 	case ns.Other:
 		fmt.Fprintf(stderr, "%s: the service manager started %s%s, but port %d is answered without this identity's proof: another program holds the port.\n"+
 			"Move this identity's dashboard to a free port with:\n  aii dashboard-port -dir %s <port>\nthen start it again with:\n  aii register %s\n",
@@ -116,22 +144,48 @@ func awaitServing(verb, slot, dir string, port int, stderr io.Writer) int {
 	return install.ExitNotServing
 }
 
-func tokenWords(dir, lead string) string {
-	words := "\n" + lead + " dashboard asks for its access token, once in each browser; that browser then stays signed in.\n"
+func signInWords(aii, dir string, port int, started bool) string {
+	var b strings.Builder
+	if started {
+		b.WriteString("\n")
+		b.WriteString(shellVerbLines(aii, "dashboard-link", dir,
+			"To open this slot's dashboard signed in, print a one-time sign-in link (valid for two minutes by default)", true))
+		b.WriteString("Open the printed link in your browser; that browser then stays signed in.\n\n")
+		fmt.Fprintf(&b, "Over SSH or on a headless machine, forward loopback port %d to your own computer first:\n  ssh -L %d:127.0.0.1:%d <host>\n", port, port, port)
+		b.WriteString("Then run the `dashboard-link` command above on this machine and open the printed link in the browser on your own computer.\n\n")
+		b.WriteString(shellVerbLines(aii, "dashboard-token", dir,
+			"Or print the permanent access token to paste into the Access code box", false))
+		return b.String()
+	}
+	b.WriteString("\n")
+	b.WriteString(shellVerbLines(aii, "dashboard-link", dir,
+		"Once it runs, print a one-time sign-in link for this slot (valid for two minutes by default)", true))
+	fmt.Fprintf(&b, "Open the printed link in your browser (over SSH, forward loopback port %d first with `ssh -L %d:127.0.0.1:%d <host>`).\n\n", port, port, port)
+	b.WriteString(shellVerbLines(aii, "dashboard-token", dir,
+		"Or print the permanent access token to paste into the Access code box", false))
+	return b.String()
+}
+
+func shellVerbLines(aii, verb, dir, lead string, nameFirstShell bool) string {
+	var b strings.Builder
 	said := false
 	for _, sh := range tokenShells() {
-		line, ok := sh.Command("aii", "dashboard-token", "-dir", dir)
+		line, ok := sh.Command(aii, verb, "-dir", dir)
 		if !ok {
 			continue
 		}
 		if !said {
-			words += "Print the token with this, in " + sh.Name() + ":\n  " + line + "\n"
+			if nameFirstShell {
+				fmt.Fprintf(&b, "%s in %s:\n  %s\n", lead, sh.Name(), line)
+			} else {
+				fmt.Fprintf(&b, "%s:\n  %s\n", lead, line)
+			}
 		} else {
-			words += "or in " + sh.Name() + ":\n  " + line + "\n"
+			fmt.Fprintf(&b, "or in %s:\n  %s\n", sh.Name(), line)
 		}
 		said = true
 	}
-	return words
+	return b.String()
 }
 
 func tokenShells() []install.Shell {
@@ -157,18 +211,25 @@ func runSlots(_ []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	names := install.RefreshNames(root)
+	births := install.Births(root, ns, slotBorn)
 	for _, n := range ns {
 		slot := install.SlotName(n)
-		label := names[slot]
+
+		b, read := births[slot]
+		if !read {
+			b = install.Birth{State: install.CouldNotTell, Why: "it was not read"}
+		}
+		label := b.Name
 		if label == "" {
-			label = "(unnamed — not yet born)"
+			label = "(" + b.Says() + ")"
 		}
 		port := install.ConfiguredPort(filepath.Join(root, slot), n)
 		fmt.Fprintf(stdout, "  %-12s port %d  %s\n", slot, port, label)
 	}
 	return 0
 }
+
+var registerSlot = install.Register
 
 func runRegister(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("register", flag.ContinueOnError)
@@ -196,7 +257,7 @@ func runRegister(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	started, notes, err := install.Register(slot)
+	started, notes, err := registerSlot(slot)
 	for _, note := range notes {
 		fmt.Fprintln(stderr, "note:", note)
 	}
@@ -223,8 +284,10 @@ func runStop(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: aii stop <slot>\n\nAsks a running identity to shut down. It stays registered.\n")
+		fmt.Fprintf(stderr, "Usage: aii stop [-wait duration] <slot>\n\nAsks a running identity to shut down and waits to see it gone. It stays registered.\n")
+		fs.PrintDefaults()
 	}
+	wait := fs.Duration("wait", install.StopWait, "how long to wait for the identity to be gone before saying it is still running")
 	if code, done := parseVerbFlags(fs, args); done {
 		return code
 	}
@@ -233,6 +296,11 @@ func runStop(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	slot := fs.Arg(0)
+
+	if *wait <= 0 {
+		fmt.Fprintf(stderr, "stop: -wait must be more than zero (%s was given)\n", *wait)
+		return 2
+	}
 
 	root, err := install.Root()
 	if err != nil {
@@ -243,10 +311,22 @@ func runStop(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "stop: inspect %s: %v\n", filepath.Join(root, slot), err)
 		return 1
 	}
+	install.StopWait = *wait
+
+	var seen *install.StopError
 	switch err := install.Stop(slot); {
 	case err == nil:
 		fmt.Fprintf(stdout, "Stopped %s%s\n", install.Unit, slot)
 		return 0
+	case errors.As(err, &seen) && !seen.Asked:
+		fmt.Fprintf(stderr, "Whether %s%s was asked to stop is not known: %s.\n", install.Unit, slot, seen.Seen)
+		return 1
+	case errors.As(err, &seen) && errors.Is(err, install.ErrStillRunning):
+		fmt.Fprintf(stderr, "Asked %s%s to stop; it was still running: %s.\n", install.Unit, slot, seen.Seen)
+		return 1
+	case errors.As(err, &seen):
+		fmt.Fprintf(stderr, "Asked %s%s to stop, but whether it stopped is not known: %s.\n", install.Unit, slot, seen.Seen)
+		return 1
 	case isNotRunning(err):
 
 		fmt.Fprintf(stdout, "%s%s is not running\n", install.Unit, slot)
@@ -304,3 +384,5 @@ func parseVerbFlags(fs *flag.FlagSet, args []string) (code int, done bool) {
 		return 2, true
 	}
 }
+
+const shellOffWords = "The identity runs without its shell until this is fixed. Once it is, the shell works, and init does not need to run again."

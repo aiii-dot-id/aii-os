@@ -19,8 +19,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
 )
 
-// keptCatalogConfig is the configuration of an identity in dir that holds
-// cat as its catalog, for a test that stops and starts it again.
 func keptCatalogConfig(t *testing.T, dir string, cat plugincatalog.Index) *Config {
 	t.Helper()
 	catDir, rootPath, _ := signedCatalogDir(t, dir, cat)
@@ -45,7 +43,6 @@ func bootKept(t *testing.T, cfg *Config) *App {
 	return app
 }
 
-// slotNames is what a directory holds, sorted.
 func slotNames(t *testing.T, slot string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(slot)
@@ -60,7 +57,6 @@ func slotNames(t *testing.T, slot string) []string {
 	return out
 }
 
-// keptNames is every release kept beside the slots, by file name.
 func keptNames(t *testing.T, dir string) []string {
 	t.Helper()
 	m, err := filepath.Glob(filepath.Join(dir, "plugins", keptPrefix+"*"))
@@ -86,15 +82,6 @@ func catalogEntryFor(t *testing.T, id, version, pkg string) plugincatalog.Catalo
 		Packages: []plugincatalog.CatalogPackage{{Platform: "*", Arch: "*", URL: url, SHA256: sha, Size: int64(len(raw))}}}
 }
 
-// AN UPDATE KEEPS THE RELEASE IT REPLACES, AND PUTS IT BACK ONLY WHEN
-// NOTHING SERVES (h-plugin-admit-04). 0.1.0 serves. The catalog's 0.2.0
-// verifies, so Install places it, and its declared contract cannot be
-// honoured, so the facility refuses it for good where it stands up. While
-// 0.1.0 serves, its package is kept beside the slots, out of the slot the
-// sweep reads, and left there: putting it back would change the slot
-// under what serves. After a restart nothing serves; 0.2.0 is started
-// first and refused for good again, and then 0.1.0 is back in its slot,
-// serving, and the refused package and the kept file are gone.
 func TestAnUpdateKeepsTheServingReleaseAndPutsItBackOnlyWhenNothingServes(t *testing.T) {
 	dir := catalogInstallDir(t)
 	const id = "org.example.kept"
@@ -134,9 +121,6 @@ func TestAnUpdateKeepsTheServingReleaseAndPutsItBackOnlyWhenNothingServes(t *tes
 		t.Fatalf("the kept file is not the serving release's package (%v)", err)
 	}
 
-	// The update is refused for good beside what serves, and nothing is
-	// moved all the while: every snapshot is judged as it comes, so a
-	// put-back or a removal would show here first.
 	unchanged := func(when string) {
 		t.Helper()
 		if got := slotNames(t, slot); strings.Join(got, ",") != wantSlot {
@@ -163,13 +147,12 @@ func TestAnUpdateKeepsTheServingReleaseAndPutsItBackOnlyWhenNothingServes(t *tes
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	app.applyFacilitySnapshot() // the judgment, on the word that it is refused
+	app.applyFacilitySnapshot()
 	unchanged("once it is refused for good")
 	if v, _ := activeRelease(app, id); v != "0.1.0" {
 		t.Fatalf("the release that serves keeps serving beside the refused update, got %q", v)
 	}
 
-	// A restart: nothing serves, and the kept release is judged there.
 	stopApp(t, app)
 	stopped = true
 	again := bootKept(t, cfg)
@@ -192,10 +175,6 @@ func TestAnUpdateKeepsTheServingReleaseAndPutsItBackOnlyWhenNothingServes(t *tes
 	}
 }
 
-// A KEPT RELEASE GOES ONCE THE UPDATE SERVES. 1.0.0 serves; the catalog's
-// 2.0.0 is installed, 1.0.0 is kept beside the slots, and 2.0.0 is
-// admitted; then the kept release is removed and the slot holds 2.0.0
-// alone.
 func TestAKeptReleaseIsRemovedOnceTheUpdateServes(t *testing.T) {
 	dir := catalogInstallDir(t)
 	const id = "org.example.keptgood"
@@ -232,16 +211,6 @@ func TestAKeptReleaseIsRemovedOnceTheUpdateServes(t *testing.T) {
 	}
 }
 
-// THE PLUGIN SERVES THROUGHOUT AN UPDATE, AND NO SCAN SEES ITS SLOT HALF
-// CHANGED (h-plugin-admit-04). A scan that saw the update beside the
-// release it replaces refused the slot whole, and one that saw the slot
-// empty took the plugin for removed: either stopped the release that
-// serves before the update served. 1.0.0 serves; Install sets it aside
-// and places 2.0.0, and the test holds that change open for well past the
-// watcher's debounce, so a scan that did not wait for it would run inside
-// it. Every snapshot the facility publishes from 1.0.0 serving to 2.0.0
-// serving must show a release serving, no scan may refuse the slot, and
-// the log may not say it was.
 func TestThePluginServesThroughoutAnUpdateAndNoScanSeesItsSlotHalfChanged(t *testing.T) {
 	dir := catalogInstallDir(t)
 	const id = "org.example.keptswap"
@@ -256,7 +225,6 @@ func TestThePluginServesThroughoutAnUpdateAndNoScanSeesItsSlotHalfChanged(t *tes
 	t.Cleanup(func() { stopApp(t, app) })
 	awaitPluginVersion(t, app, id, "1.0.0")
 
-	// The watch: every snapshot from now until 2.0.0 serves.
 	var (
 		mu     sync.Mutex
 		gaps   []string
@@ -357,15 +325,6 @@ func TestThePluginServesThroughoutAnUpdateAndNoScanSeesItsSlotHalfChanged(t *tes
 	}
 }
 
-// scanAsReleased0123 is v0.1.23's scan of plugins/, the rule a rollback
-// runs, transcribed from `git show v0.1.23:internal/app/plugins.go`:
-// pluginDirs (lines 607-626) lists every entry of plugins/, and
-// discoverPlugins (lines 451-500) passes over an entry that is not a
-// directory (line 468, `if !dst.IsDir() { continue }`) and counts in each
-// directory the names ending ".aiiospkg" (line 480): exactly one is a
-// package found, more than one is the directory refused whole. Kept here
-// as it was released, so a later change to this release's scan does not
-// move what this proves about the release a rollback runs.
 func scanAsReleased0123(t *testing.T) (found, ambiguous []string) {
 	t.Helper()
 	entries, err := os.ReadDir("plugins")
@@ -401,12 +360,6 @@ func scanAsReleased0123(t *testing.T) (found, ambiguous []string) {
 	return found, ambiguous
 }
 
-// A KEPT RELEASE IS NO PLUGIN TO 0.1.23 (rollback rule 1). A failing 0.2.0
-// rolls back to 0.1.23 with whatever stands in plugins/: an update in its
-// slot and the release it replaced kept beside the slots. 0.1.23's scan
-// finds the update alone and refuses nothing; this release's scan finds
-// the same. The kept file is no table, column or event type: a file in
-// plugins/ that is not a directory, as 0.1.23's own downloads are.
 func TestAKeptReleaseIsNoPluginToTheScanARollbackRuns(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -434,13 +387,6 @@ func TestAKeptReleaseIsNoPluginToTheScanARollbackRuns(t *testing.T) {
 	}
 }
 
-// WHAT A KEPT RELEASE BECOMES WITH NOTHING SERVING, judged alone. A slot
-// that holds no package is a put-back, or an install's setting aside,
-// that a stop interrupted: the kept release goes back. A slot that is
-// gone is a plugin uninstalled, by 0.1.23 after a rollback too (its
-// Uninstall removes plugins/<id> and knows nothing of the kept file): the
-// kept release goes, and nothing is put back. A slot whose package has no
-// answer yet is left as it is.
 func TestAKeptReleaseGoesBackToAnEmptySlotAndGoesWithAnUninstalledOne(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -485,10 +431,6 @@ func TestAKeptReleaseGoesBackToAnEmptySlotAndGoesWithAnUninstalledOne(t *testing
 	}
 }
 
-// AN UNINSTALL TAKES THE KEPT RELEASE WITH THE SLOT, at once and not at
-// the next judgment: an install of the same id that follows starts
-// afresh, and its refusal must not bring back a release the operator
-// removed.
 func TestAnUninstallTakesTheKeptReleaseWithTheSlot(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -508,5 +450,160 @@ func TestAnUninstallTakesTheKeptReleaseWithTheSlot(t *testing.T) {
 	}
 	if got := keptNames(t, dir); len(got) != 0 {
 		t.Fatalf("the uninstall left the release kept for the plugin: %v", got)
+	}
+}
+
+func TestAnUninstallOfAPatternNamedSlotKeepsOtherPluginsReleases(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const id = "org.example.a[bc]"
+	slot := filepath.Join("plugins", id)
+	folder := keptPath(id, id+"-3.aiiospkg")
+	for _, d := range []string{slot, folder} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := keptPath(id, id+"-1.aiiospkg")
+	others := []string{keptPath("org.example.ab", "org.example.ab-1.aiiospkg"), keptPath("org.example.ac", "org.example.ac-1.aiiospkg")}
+	for _, p := range append([]string{filepath.Join(slot, id+"-2.aiiospkg"), own}, others...) {
+		if err := os.WriteFile(p, []byte("package"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m, err := filepath.Glob(keptPath(id, "*")); err != nil || len(m) != 2 || m[0] != others[0] || m[1] != others[1] {
+		t.Fatalf("rig: the id as a pattern must match exactly the two other plugins' kept releases; it matched %v (%v)", m, err)
+	}
+	if err := (&App{}).UninstallPlugin(id); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range others {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("the uninstall of %q removed another plugin's kept release %s: %v", id, filepath.Base(p), err)
+		}
+	}
+	if _, err := os.Lstat(own); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the uninstall left the release kept for the plugin itself: %v", err)
+	}
+	if st, err := os.Lstat(folder); err != nil || !st.IsDir() {
+		t.Errorf("the uninstall removed a folder named as a kept release: %v", err)
+	}
+}
+
+func TestAJudgmentLeavesAFolderNamedAsAKeptRelease(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const id = "org.example.gone"
+	folder := keptPath(id, id+"-2.aiiospkg")
+	orphan := keptPath(id, id+"-1.aiiospkg")
+	if err := os.MkdirAll(folder, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphan, []byte("package"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{}
+	for _, k := range []string{folder, orphan} {
+		a.judgeKept(k, pluginfacility.Snapshot{})
+	}
+	if st, err := os.Lstat(folder); err != nil || !st.IsDir() {
+		t.Errorf("the judgment removed a folder named as a kept release: %v", err)
+	}
+	if _, err := os.Lstat(orphan); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the judgment left a kept release whose slot is gone: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join("plugins", id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the judgment made a slot for a plugin that is gone: %v", err)
+	}
+}
+
+func TestADropInWhoseNameHoldsAPlusIsKeptAndPutBackUnderItsOwnName(t *testing.T) {
+	dir := catalogInstallDir(t)
+	const id = "org.example.kept"
+	strict := []byte(`{"type":"object","properties":{"id":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false}`)
+	v1 := buildContractVer(t, dir, id, "0.1.0", strict)
+	bad := buildContractVer(t, dir, id, "0.2.0", nil)
+	v1Bytes, err := os.ReadFile(v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const dropName = "drop+in.aiiospkg"
+	dropIn := filepath.Join(t.TempDir(), dropName)
+	if err := os.WriteFile(dropIn, v1Bytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installPluginDir(t, dir, id, dropIn)
+	cfg := keptCatalogConfig(t, dir, plugincatalog.Index{Version: 1, Plugins: []plugincatalog.CatalogEntry{catalogEntryFor(t, id, "0.2.0", bad)}})
+	t.Chdir(dir)
+	slot := filepath.Join(dir, "plugins", id)
+
+	app := bootKept(t, cfg)
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			stopApp(t, app)
+		}
+	})
+	awaitPluginVersion(t, app, id, "0.1.0")
+	app.pkgFetch = loopbackFetcher()
+	if err := app.InstallFromCatalog(context.Background(), id); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	wantKept := keptPrefix + id + keptSep + dropName
+	if got := keptNames(t, dir); strings.Join(got, ",") != wantKept {
+		t.Fatalf("the drop-in that serves is kept under its own name: kept %v, want %v", got, wantKept)
+	}
+
+	other := id + keptSep + "drop"
+	if err := os.Mkdir(filepath.Join(dir, "plugins", other), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.UninstallPlugin(other); err != nil {
+		t.Fatal(err)
+	}
+	if got := keptNames(t, dir); strings.Join(got, ",") != wantKept {
+		t.Fatalf("an uninstall of %q took the release kept for %q: kept %v, want %v", other, id, got, wantKept)
+	}
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var final bool
+		for _, v := range app.pluginFacility().Snapshot().Instances {
+			if v.ID == id && v.Refusal != nil && v.Refusal.Version == "0.2.0" && v.RefusedForGood {
+				final = true
+			}
+		}
+		if final {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the update's refusal")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	app.applyFacilitySnapshot()
+	if got := keptNames(t, dir); strings.Join(got, ",") != wantKept {
+		t.Fatalf("the kept drop-in was moved while it serves: kept %v, want %v", got, wantKept)
+	}
+
+	stopApp(t, app)
+	stopped = true
+	again := bootKept(t, cfg)
+	t.Cleanup(func() { stopApp(t, again) })
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		if v, _ := activeRelease(again, id); v == "0.1.0" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after a restart the drop-in was not put back: slot holds %v, kept %v", slotNames(t, slot), keptNames(t, dir))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := slotNames(t, slot); strings.Join(got, ",") != dropName {
+		t.Fatalf("the drop-in is put back under its own name and alone: slot holds %v, want %v", got, dropName)
+	}
+	if got := keptNames(t, dir); len(got) != 0 {
+		t.Fatalf("once put back nothing is kept: %v", got)
 	}
 }

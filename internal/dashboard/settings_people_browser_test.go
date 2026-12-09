@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -29,7 +27,7 @@ const type = (el, value) => { el.value = value; el.dispatchEvent(new Event('inpu
 
 run(async () => {
   S.identityExists = true; S.providersLoaded = true; S.providers = []; S.view = 'settings'; S.connected = true;
-  S.stats = { name: 'Unnamed', notices: { on: false, lines: [] } };
+  S.stats = { name: '', notices: { on: false, lines: [] } };
   S.config = { llm: { provider: 'p', model: 'm', resolved_provider: 'p', resolved_model: 'm' }, contacts: [
     { name: 'Robin', channel: 'signal', address: '1', wake: true, operator: false },
     { name: 'Robin', channel: 'mail', address: 's@example.test', wake: false, operator: false } ] };

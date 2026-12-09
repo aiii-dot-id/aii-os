@@ -472,9 +472,14 @@ func newSessionChannel(p *audioPair, ctx context.Context) *sessionChannel {
 	return p.channel(p.attach(ctx), ctx)
 }
 
+var errClaimOver = errors.New("voicesession: the session's claim on the audio pair is over; its input is not written to the engine")
+
 func (c *sessionChannel) WriteInput(fr audio.Frame) error {
 	c.pair.wmu.Lock()
 	defer c.pair.wmu.Unlock()
+	if c.taker != nil && c.taker.over() {
+		return errClaimOver
+	}
 	return audio.WriteFrame(c.pair.in, fr)
 }
 
@@ -572,7 +577,7 @@ func (v *VoiceSession) openWithAudio(ctx context.Context, sessionID string, b *a
 		}
 		if ferr != nil {
 
-			v.markFaultLocked(ferr.Error())
+			v.markFaultLocked(FaultFormat, ferr.Error())
 			go func() {
 				actx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -581,6 +586,10 @@ func (v *VoiceSession) openWithAudio(ctx context.Context, sessionID string, b *a
 			return &FormatRefusedError{Err: ferr}
 		}
 		v.engineIn, v.engineOut = in, out
+		if v.faulted {
+
+			return err
+		}
 
 		pctx, cancel := context.WithCancel(v.audioCtx)
 		p := audio.NewPump(b, v.pair.channel(v.owner, pctx))
@@ -603,7 +612,7 @@ func (v *VoiceSession) openWithAudio(ctx context.Context, sessionID string, b *a
 			if why == nil {
 				return
 			}
-			v.apply(inst, func() { v.markFaultLocked("audio transport: " + why.Error()) })
+			v.apply(inst, func() { v.markFaultLocked(FaultAudio, "audio transport: "+why.Error()) })
 		}()
 	case "unknown":
 

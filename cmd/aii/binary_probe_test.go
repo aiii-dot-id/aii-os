@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/helpertest"
 	"github.com/aiii-dot-id/aii-os/internal/version"
 )
 
@@ -31,24 +32,25 @@ var probe struct {
 }
 
 // probeBinary builds this command once per test run with go build —
-// which stamps the VCS data the -version probe reports — and answers its
-// path.
 func probeBinary(t *testing.T) string {
 	t.Helper()
 	probe.once.Do(func() {
 		if probe.dir, probe.err = os.MkdirTemp("", "aii-probe-"); probe.err != nil {
 			return
 		}
-		probe.bin = filepath.Join(probe.dir, "aii")
-		if runtime.GOOS == "windows" {
-			// Windows will not execute a file without a recognised
-			// extension, so the probe binary is unreachable without it.
-			probe.bin += ".exe"
-		}
-		if probe.out, probe.err = exec.Command("go", "build", "-o", probe.bin, ".").CombinedOutput(); probe.err != nil {
+		var prebuilt bool
+		if probe.bin, prebuilt, probe.err = helpertest.Copy("aii", probe.dir); probe.err != nil {
 			return
 		}
-
+		if !prebuilt {
+			probe.bin = filepath.Join(probe.dir, "aii")
+			if runtime.GOOS == "windows" {
+				probe.bin += ".exe"
+			}
+			if probe.out, probe.err = exec.Command("go", "build", "-o", probe.bin, ".").CombinedOutput(); probe.err != nil {
+				return
+			}
+		}
 		probe.out, probe.err = exec.Command(probe.bin, "-version").CombinedOutput()
 	})
 	if probe.err != nil {

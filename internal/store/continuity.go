@@ -19,12 +19,14 @@ const (
 )
 
 const (
-	UnencryptedNoKey           = "no_snapshot_key"
-	UnencryptedKeyUnusable     = "snapshot_key_unusable"
-	UnencryptedNoEscrow        = "no_escrow_checked"
-	UnencryptedReceiptUnread   = "escrow_receipt_unreadable"
-	UnencryptedReceiptMismatch = "escrow_receipt_mismatch"
-	UnencryptedIdentityClosed  = "identity_key_not_open"
+	UnencryptedOriginalKeyMissing = "original_snapshot_key_missing"
+	UnencryptedKeyHistoryUnknown  = "snapshot_key_history_unknown"
+	UnencryptedNoKey              = "no_snapshot_key"
+	UnencryptedKeyUnusable        = "snapshot_key_unusable"
+	UnencryptedNoEscrow           = "no_escrow_checked"
+	UnencryptedReceiptUnread      = "escrow_receipt_unreadable"
+	UnencryptedReceiptMismatch    = "escrow_receipt_mismatch"
+	UnencryptedIdentityClosed     = "identity_key_not_open"
 )
 
 type ContinuityStatus struct {
@@ -101,6 +103,10 @@ func ReadContinuityStatus(ctx context.Context, db Reader) (ContinuityStatus, boo
 
 func UnencryptedForIdentity(reason string) string {
 	switch reason {
+	case UnencryptedOriginalKeyMissing:
+		return "your original snapshot key is missing; your operator can restore it from the escrow that holds it, or start a new key; snapshots made with the original open only with it"
+	case UnencryptedKeyHistoryUnknown:
+		return "your snapshot key history could not be established; your operator needs to check the backups and escrow receipt"
 	case UnencryptedNoKey:
 		return "you have no snapshot key yet; one is made at the next normal boot"
 	case UnencryptedKeyUnusable:

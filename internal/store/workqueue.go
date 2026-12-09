@@ -8,14 +8,51 @@ import (
 	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/interaction"
+	"github.com/aiii-dot-id/aii-os/internal/store/rows"
 	"strings"
 	"time"
 )
+
+var ErrWorkExhausted = rows.ErrWorkExhausted
 
 func (s *Store) EnqueueWork(item *WorkItem) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.enqueueWorkLocked(s.w(), item)
+}
+
+func (s *Store) EnqueueWorkBounded(item *WorkItem) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if item.Kind == "" {
+		return "", fmt.Errorf("work item requires kind")
+	}
+	h := s.w()
+	if item.DedupKey != "" {
+		var existing string
+		err := h.QueryRow(
+			`SELECT id FROM work_queue WHERE kind = ? AND dedup_key = ? AND state IN ('PENDING','CLAIMED') LIMIT 1`,
+			item.Kind, item.DedupKey,
+		).Scan(&existing)
+		if err == nil {
+			return existing, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("check active work (%s, %s): %w", item.Kind, item.DedupKey, err)
+		}
+		var failed int
+		err = h.QueryRow(
+			`SELECT 1 FROM work_queue WHERE kind = ? AND dedup_key = ? AND state = 'FAILED' LIMIT 1`,
+			item.Kind, item.DedupKey,
+		).Scan(&failed)
+		if err == nil {
+			return "", ErrWorkExhausted
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("check exhausted work (%s, %s): %w", item.Kind, item.DedupKey, err)
+		}
+	}
+	return s.enqueueWorkLocked(h, item)
 }
 
 func (s *Store) enqueueWorkLocked(h dbi, item *WorkItem) (string, error) {
@@ -64,8 +101,8 @@ func (s *Store) enqueueWorkLocked(h dbi, item *WorkItem) (string, error) {
 }
 
 func (s *Store) SetClaimLimit(kind string, limit int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.claimLimitMu.Lock()
+	defer s.claimLimitMu.Unlock()
 	if s.claimLimits == nil {
 		s.claimLimits = map[string]int{}
 	}
@@ -77,6 +114,8 @@ func (s *Store) SetClaimLimit(kind string, limit int) {
 }
 
 func (s *Store) claimExclusionLocked() (string, []any) {
+	s.claimLimitMu.RLock()
+	defer s.claimLimitMu.RUnlock()
 	clause := ""
 	var args []any
 	for kind, limit := range s.claimLimits {
@@ -207,18 +246,40 @@ const (
 	retryBackoffMaxShift = 6
 )
 
+const (
+	WorkDispositionSuperseded = "superseded"
+	WorkDispositionCancelled  = "cancelled"
+)
+
+func (s *Store) WorkTerminalDisposition(id string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var disp sql.NullString
+	err := s.db.QueryRow(`SELECT terminal_disposition FROM work_queue WHERE id = ?`, id).Scan(&disp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return disp.String, err
+}
+
 func (s *Store) FailWork(id string, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now().UTC().UnixMilli()
 	_, err := s.w().Exec(
 		`UPDATE work_queue
-		   SET state = CASE WHEN retry_count + 1 >= max_retries THEN 'FAILED' ELSE 'PENDING' END,
-		       retry_count = retry_count + 1,
+		   SET state = CASE
+		                 WHEN terminal_disposition IS NOT NULL THEN 'DONE'
+		                 WHEN retry_count + 1 >= max_retries THEN 'FAILED'
+		                 ELSE 'PENDING'
+		               END,
+		       done_at = CASE WHEN terminal_disposition IS NOT NULL THEN ? ELSE done_at END,
+		       retry_count = CASE WHEN terminal_disposition IS NOT NULL THEN retry_count ELSE retry_count + 1 END,
 		       claimed_at = 0,
-		       scheduled_ms = ? + (? << MIN(retry_count, ?)),
+		       scheduled_ms = CASE WHEN terminal_disposition IS NOT NULL THEN scheduled_ms ELSE ? + (? << MIN(retry_count, ?)) END,
 		       error_msg = ?
 		 WHERE id = ? AND state = 'CLAIMED'`,
-		time.Now().UTC().UnixMilli(), retryBackoffBaseMs, retryBackoffMaxShift, errMsg, id,
+		now, now, retryBackoffBaseMs, retryBackoffMaxShift, errMsg, id,
 	)
 	return withheld("failure", id, err)
 }
@@ -228,17 +289,22 @@ func (s *Store) SweepExpiredLeases(nowMs int64, running ...string) (int, error) 
 	defer s.mu.Unlock()
 
 	exclude := ""
-	args := []any{nowMs, retryBackoffBaseMs, retryBackoffMaxShift, nowMs}
+	args := []any{nowMs, nowMs, retryBackoffBaseMs, retryBackoffMaxShift, nowMs}
 	for _, id := range running {
 		exclude += " AND id != ?"
 		args = append(args, id)
 	}
 	res, err := s.w().Exec(
 		`UPDATE work_queue
-		   SET state = CASE WHEN retry_count + 1 >= max_retries THEN 'FAILED' ELSE 'PENDING' END,
-		       retry_count = retry_count + 1,
+		   SET state = CASE
+		                 WHEN terminal_disposition IS NOT NULL THEN 'DONE'
+		                 WHEN retry_count + 1 >= max_retries THEN 'FAILED'
+		                 ELSE 'PENDING'
+		               END,
+		       done_at = CASE WHEN terminal_disposition IS NOT NULL THEN ? ELSE done_at END,
+		       retry_count = CASE WHEN terminal_disposition IS NOT NULL THEN retry_count ELSE retry_count + 1 END,
 		       claimed_at = 0,
-		       scheduled_ms = ? + (? << MIN(retry_count, ?)),
+		       scheduled_ms = CASE WHEN terminal_disposition IS NOT NULL THEN scheduled_ms ELSE ? + (? << MIN(retry_count, ?)) END,
 		       error_msg = COALESCE(NULLIF(error_msg,''), 'lease expired')
 		 WHERE state = 'CLAIMED' AND claimed_at + lease_ms < ?`+exclude,
 		args...,
@@ -251,6 +317,50 @@ func (s *Store) SweepExpiredLeases(nowMs int64, running ...string) (int, error) 
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+func (s *Store) SweepAbandonedClaims(nowMs int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.w().Exec(
+		`UPDATE work_queue
+		   SET state = CASE WHEN retry_count + 1 >= max_retries THEN 'FAILED' ELSE 'PENDING' END,
+		       retry_count = retry_count + 1,
+		       claimed_at = 0,
+		       scheduled_ms = CASE
+		           WHEN retry_count = 0 THEN ?
+		           ELSE ? + (? << MIN(retry_count, ?))
+		       END,
+		       error_msg = COALESCE(NULLIF(error_msg,''), 'claim abandoned by prior process')
+		 WHERE state = 'CLAIMED'`,
+		nowMs, nowMs, retryBackoffBaseMs, retryBackoffMaxShift,
+	)
+	if errors.As(err, new(*FrozenError)) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+func (s *Store) NextPendingScheduledMs() (int64, bool, error) {
+	if _, frozen := s.Frozen(); frozen {
+		return 0, false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	excl, exclArgs := s.claimExclusionLocked()
+	q := `SELECT MIN(scheduled_ms) FROM work_queue WHERE state = 'PENDING'` + excl
+	var next sql.NullInt64
+	if err := s.db.QueryRow(q, exclArgs...).Scan(&next); err != nil {
+		return 0, false, err
+	}
+	if !next.Valid {
+		return 0, false, nil
+	}
+	return next.Int64, true, nil
 }
 
 func (s *Store) PendingWorkCount() (int, error) {

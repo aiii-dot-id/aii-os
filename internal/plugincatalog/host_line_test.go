@@ -153,7 +153,7 @@ func TestAHostOfALineFetchesAndKeepsOnlyItsLinesFile(t *testing.T) {
 	if c.Current() != nil {
 		t.Fatal("a 0.2 program holds the 0.1 program's kept copy")
 	}
-	if err := c.Refresh(context.Background()); !errors.As(err, new(*NotPublishedError)) || !strings.Contains(err.Error(), "no catalog for AII OS 0.2 is published at "+url+" yet") {
+	if err := c.Refresh(context.Background()); !errors.As(err, new(*NotPublishedError)) || !strings.Contains(err.Error(), "no catalog for AII OS 0.2 is published at "+Destination(url)+" yet") || strings.Contains(err.Error(), "aiios-plugins") {
 		t.Fatalf("an address with no 0.2 file is said as %v", err)
 	}
 	served[url], served[url+".sig"] = lineIndex(t, plat, "2026-10-22T00:00:00Z", "0.2", []string{"compat", "host_line"}, entry("org.example.a", "1.0.0", "0.2.0"))

@@ -19,11 +19,6 @@ func modelCall(app *App, ordinal int, name, args string) (text string, failed, r
 	return o.Text, o.Failed, o.Refused, o.ReasonCode
 }
 
-// A START WHOSE DECISION THE CARD CANNOT CARRY STARTS NOTHING. The card's
-// ceiling of open questions was met only after the session was committed,
-// so the identity was told the start failed while its session stood, and
-// started another. The card's limits are asked first now, and nothing is
-// written when they refuse.
 func TestAStartWhoseDecisionTheCardCannotCarryStartsNothing(t *testing.T) {
 	app, _ := dispatchApp(t)
 	defer stopApp(t, app)
@@ -68,9 +63,6 @@ func TestANoteWithTheOldPrivateArgumentIsSaidThroughTheSeam(t *testing.T) {
 	}
 }
 
-// A START'S FORECAST IS RECORDED ON THE SESSION IT STARTED, by the id the
-// verb made: the newest active session, read after the start, is another
-// start's when two run at once.
 func TestAStartsForecastNamesTheSessionItStarted(t *testing.T) {
 	app, _ := dispatchApp(t)
 	defer stopApp(t, app)
@@ -101,8 +93,6 @@ func TestAStartsForecastNamesTheSessionItStarted(t *testing.T) {
 	}
 }
 
-// A START IGNORES WHAT IS EMPTY: standing="" at start leaves the standing
-// state as it was; an update's empty standing still clears it.
 func TestAStartsEmptyStandingKeepsTheStandingState(t *testing.T) {
 	app, _ := dispatchApp(t)
 	defer stopApp(t, app)
@@ -124,9 +114,6 @@ func TestAStartsEmptyStandingKeepsTheStandingState(t *testing.T) {
 	}
 }
 
-// A SHELL COMMAND SENT TO WORK IS REFUSED AT THE SEAM, typed, naming what
-// work takes, and nothing runs or is written: the organ's own pre-emption
-// of it, which the seam made unreachable, is gone.
 func TestAShellCommandSentToWorkIsRefusedAtTheSeam(t *testing.T) {
 	app, dir := dispatchApp(t)
 	defer stopApp(t, app)
@@ -136,7 +123,7 @@ func TestAShellCommandSentToWorkIsRefusedAtTheSeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, _, refused, code := modelCall(app, 1, "work", fmt.Sprintf(`{"command":%q,"cwd":%q}`, "touch "+marker, dir))
-	if !refused || code != "UNKNOWN_ARGUMENT" || !strings.Contains(text, "work does not take command, cwd;") {
+	if !refused || code != "UNKNOWN_ARGUMENT" || !strings.Contains(text, "work does not take an argument this call gave it; nothing ran.") {
 		t.Fatalf("a command sent to work was not refused at the seam: %s %s", code, text)
 	}
 	var after int

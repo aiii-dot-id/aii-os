@@ -60,6 +60,7 @@ const (
 type Settings struct {
 	TLS    bool
 	Host   string
+	Port   int
 	Origin string
 
 	Certificate CertificateConfig
@@ -462,6 +463,9 @@ func (r *Runtime) startRelay(cfg Settings, name string, endpoint certs.RelayEndp
 }
 
 func (r *Runtime) LearnServiceZone() {
+	if r.w.Settings != nil && r.w.Settings().Certificate.serverURL() == "" {
+		return
+	}
 	r.mu.Lock()
 	pub, prepared := r.publisher, r.status == StatusPrepared
 	r.mu.Unlock()
@@ -684,10 +688,28 @@ func (r *Runtime) State() dashboard.PublicNameState {
 		st.CanClaim, st.ServiceDeclined = false, true
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.name == nil {
+		r.mu.Unlock()
+
+		if r.w.Store == nil {
+			st.CanClaim = false
+			return st
+		}
+		db := r.w.Store()
+		if db == nil {
+			st.CanClaim = false
+			return st
+		}
+		pn, ok, err := db.PublicName()
+		if err != nil {
+			st.CanClaim = false
+		} else if ok {
+			st.CanClaim = false
+			st.Name = pn.Name
+		}
 		return st
 	}
+	defer r.mu.Unlock()
 	st.CanClaim = false
 	st.Name = r.name.Name
 	if r.relay != nil {
@@ -868,10 +890,15 @@ func (r *Runtime) AutoClaim(cfg Settings) {
 }
 
 func dashboardAdvice(tlsOn bool, host string, st dashboard.PublicNameState, mat *dashboard.TLSMaterial, serviceDeclined bool) []string {
+	return dashboardAdviceWithPort(tlsOn, host, 0, st, mat, serviceDeclined)
+}
+
+func dashboardAdviceWithPort(tlsOn bool, host string, port int, st dashboard.PublicNameState, mat *dashboard.TLSMaterial, serviceDeclined bool) []string {
 
 	if !tlsOn && st.RouteMode != RouteRelay {
 		return nil
 	}
+	var lines []string
 	switch st.Status {
 	case StatusIssued:
 		line := "Public name: " + st.Origin + " — trusted certificate, nothing to install"
@@ -884,33 +911,140 @@ func dashboardAdvice(tlsOn bool, host string, st dashboard.PublicNameState, mat 
 		case st.RouteError != "":
 			line += "; route not confirmed (see the log)"
 		}
-		return []string{line}
+		lines = append(lines, line)
 	case StatusHeld:
-		return []string{"Public name: " + st.Origin + " — serving the certificate it holds; " + heldWhy}
+		lines = append(lines, "Public name: "+st.Origin+" — serving the certificate it holds; "+heldWhy)
 	case StatusClaiming, StatusFailing:
-		return []string{"Public name: " + st.Origin + " — certificate being issued; the URL is trusted once it is (Settings → Access)"}
-	}
-	var lines []string
-	switch {
-	case serviceDeclined:
-		lines = append(lines, "Public name: declined by configuration (certificate.server_url = none) — the dashboard serves a local certificate")
-	case dashboard.IsLoopback(host):
-		lines = append(lines, "TLS on loopback serves a local certificate; plain HTTP on loopback is already a secure context and needs nothing installed (dashboard.tls false)")
+		lines = append(lines, "Public name: "+st.Origin+" — certificate being issued; the URL is trusted once it is (Settings → Access)")
 	default:
-		lines = append(lines, "Public name: not claimed yet (see the log) — the dashboard serves a local certificate until it is")
+		switch {
+		case serviceDeclined:
+			lines = append(lines, "Public name: declined by configuration (certificate.server_url = none) — the dashboard serves a local certificate")
+		case dashboard.IsLoopback(localHostOf(host, mat)):
+			lines = append(lines, "TLS on loopback serves a local certificate; plain HTTP on loopback is already a secure context and needs nothing installed (dashboard.tls false)")
+		default:
+			lines = append(lines, "Public name: not claimed yet (see the log) — the dashboard serves a local certificate until it is")
+		}
+		if mat != nil && mat.Unnamed != "" {
+			lines = append(lines, dashboard.UnnamedLine(mat.Unnamed))
+		}
 	}
-	if mat != nil && mat.Regenerated {
-		lines = append(lines,
-			"Install this root ONCE for a browser with no warnings: "+mat.CACertPath,
-			"  Linux (Chrome/Firefox keep their own store; needs libnss3-tools): certutil -d sql:$HOME/.pki/nssdb -A -t \"C,,\" -n \"AII OS "+host+"\" -i "+mat.CACertPath,
-			"  macOS: sudo security add-trusted-cert -d -k /Library/Keychains/System.keychain "+mat.CACertPath,
-			"  Windows: certutil -addstore -f Root "+mat.CACertPath)
+	if tlsOn && mat != nil && (mat.RootMinted || mat.RootReplaced) {
+		actualHost, actualPort := localAddressFrom(host, port, mat)
+		lines = append(lines, localRootInstallLines(actualHost, actualPort, mat)...)
 	}
 	return lines
 }
 
+func localHostOf(cfgHost string, mat *dashboard.TLSMaterial) string {
+	h, _ := localAddressFrom(cfgHost, 0, mat)
+	return h
+}
+
+func localAddressFrom(cfgHost string, cfgPort int, mat *dashboard.TLSMaterial) (string, int) {
+	if mat != nil && mat.BoundAddr != "" {
+		if bh, bpStr, err := net.SplitHostPort(mat.BoundAddr); err == nil {
+			if bp, perr := strconv.Atoi(bpStr); perr == nil && bp > 0 {
+				if isWildcardOrEmptyHost(bh) || isWildcardOrEmptyHost(cfgHost) {
+					return bh, bp
+				}
+				return cfgHost, bp
+			}
+		}
+	}
+	return cfgHost, cfgPort
+}
+
+func isWildcardOrEmptyHost(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if h == "" || h == "*" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsUnspecified() {
+		return true
+	}
+	return false
+}
+
+func localHTTPSURL(host string, port int) string {
+	if isWildcardOrEmptyHost(host) || port <= 0 {
+		return ""
+	}
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if port != 443 {
+		return "https://" + net.JoinHostPort(h, strconv.Itoa(port))
+	}
+	if strings.Contains(h, ":") {
+		h = "[" + h + "]"
+	}
+	return "https://" + h
+}
+
+func posixShellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '/' || c == '@' || c == ':' || c == '+' || c == '-') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func powershellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func localRootInstallLines(host string, port int, mat *dashboard.TLSMaterial) []string {
+	header := "If you open the dashboard at its local HTTPS address, install this local root once. (" + mat.CACertPath + ")"
+	unnamed := mat != nil && mat.Unnamed != ""
+	url := ""
+	if !unnamed {
+		url = localHTTPSURL(host, port)
+	}
+	if mat.RootReplaced {
+		switch {
+		case url != "":
+			header = "The local root for " + url + " was replaced; install this replacement root on each device that connects: " + mat.CACertPath
+		case (isWildcardOrEmptyHost(host) || unnamed) && port > 0:
+			header = fmt.Sprintf("The local dashboard root (local HTTPS port %d) was replaced; if you open the dashboard at its local HTTPS address, install this replacement root on each device that connects: %s", port, mat.CACertPath)
+		case isWildcardOrEmptyHost(host) || unnamed:
+			header = "The local dashboard root was replaced; if you open the dashboard at its local HTTPS address, install this replacement root on each device that connects: " + mat.CACertPath
+		default:
+			header = "The local dashboard root (host " + strings.TrimSpace(host) + ") was replaced; if you open the dashboard at its local HTTPS address, install this replacement root on each device that connects: " + mat.CACertPath
+		}
+	}
+	nick := "AII OS local"
+	if !unnamed && !isWildcardOrEmptyHost(host) {
+		nick = "AII OS " + strings.TrimSpace(host)
+	}
+	return []string{
+		header,
+		"  Linux (sh; Chrome/Firefox keep their own store; needs libnss3-tools): certutil -d \"sql:$HOME/.pki/nssdb\" -A -t \"C,,\" -n " + posixShellQuote(nick) + " -i " + posixShellQuote(mat.CACertPath),
+		"  macOS (sh): sudo security add-trusted-cert -d -k /Library/Keychains/System.keychain " + posixShellQuote(mat.CACertPath),
+		"  Windows (PowerShell, as administrator): certutil.exe -addstore -f Root " + powershellSingleQuote(mat.CACertPath),
+	}
+}
+
 func (r *Runtime) Advice(cfg Settings, mat *dashboard.TLSMaterial) []string {
-	return dashboardAdvice(cfg.TLS, cfg.Host, r.State(), mat, cfg.Certificate.serverURL() == "")
+	port := cfg.Port
+	if port <= 0 {
+		r.mu.Lock()
+		bound := r.bound
+		r.mu.Unlock()
+		if p, err := strconv.Atoi(bound); err == nil && p > 0 {
+			port = p
+		}
+	}
+	return dashboardAdviceWithPort(cfg.TLS, cfg.Host, port, r.State(), mat, cfg.Certificate.serverURL() == "")
 }
 
 func (r *Runtime) WireHooks(h *dashboard.WSHandler) {

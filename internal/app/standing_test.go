@@ -40,7 +40,7 @@ func TestStandingFixtureStopsItsSafeBeacon(t *testing.T) {
 	t.Cleanup(func() {
 		if a != nil {
 			a.stopSafeBeacon()
-			a.bgCancel()
+			stopAppBackground(t, a)
 		}
 	})
 	t.Run("safe fixture", func(t *testing.T) {
@@ -52,9 +52,7 @@ func TestStandingFixtureStopsItsSafeBeacon(t *testing.T) {
 		if beacon == nil {
 			t.Fatal("SAFE did not start its beacon")
 		}
-		// Do not leak the negative-control beacon when this regression fails.
-		// The enclosing test's cleanup runs after the assertion below.
-		// The fixture must close it when this subtest ends, before that cleanup.
+
 	})
 	select {
 	case <-beacon:
@@ -73,19 +71,13 @@ func workCall(t *testing.T, a *App, args string) (string, bool) {
 	return obs.Text, obs.Failed
 }
 
-// THE POINT OF THE WHOLE CHANGE: standing state needs no work session.
-// Requiring one would rebuild the trap it exists to remove — an identity
-// with nothing to do but wait had to open a session to say so.
 func TestStandingStateNeedsNoWorkSession(t *testing.T) {
 	a := standingApp(t)
 
-	// No session exists. `state=` alone must still refuse — the session
-	// discipline is unchanged for everything except standing.
 	if txt, failed := workCall(t, a, `{"action":"update","state":"x"}`); !failed {
 		t.Fatalf("state= without a session should refuse, got %q", txt)
 	}
 
-	// standing= alone succeeds anyway.
 	txt, failed := workCall(t, a, `{"action":"update","standing":"holding for the telemetry fire; nothing is blocked on my seat"}`)
 	if failed {
 		t.Fatalf("standing= must not require a session: %s", txt)
@@ -110,13 +102,9 @@ func TestStandingStateNeedsNoWorkSession(t *testing.T) {
 	}
 }
 
-// The compose block: standing state renders, and OUTRANKS the
-// session-derived fallback. Two answers to "what am I doing" is how the
-// resident learns to distrust both.
 func TestComposeRendersStandingStateAndSuppressesTheGuess(t *testing.T) {
 	a := standingApp(t)
 
-	// A dead session carrying a plan is exactly what RecentPlan surfaces.
 	if err := a.store.StartWorkSession(t.Context(), "ws_old", "an earlier arc"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +116,6 @@ func TestComposeRendersStandingStateAndSuppressesTheGuess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Without standing state, the fallback speaks.
 	ws, err := a.buildWorkState(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +124,6 @@ func TestComposeRendersStandingStateAndSuppressesTheGuess(t *testing.T) {
 		t.Fatalf("the session-derived fallback should render when nothing stands:\n%s", ws)
 	}
 
-	// With standing state, it speaks INSTEAD.
 	if err := a.store.SetStandingState("waiting on the operator's restart word"); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +145,6 @@ func TestUnreadableStandingStateSaysSoRatherThanReadingAsAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// CONTROL: it renders when it can be read.
 	ws, err := a.buildWorkState(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +153,6 @@ func TestUnreadableStandingStateSaysSoRatherThanReadingAsAbsent(t *testing.T) {
 		t.Fatalf("control: standing state should render:\n%s", ws)
 	}
 
-	// Now make the read fail outright.
 	if _, err := a.store.DB().Exec(`DROP TABLE standing_state`); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +184,6 @@ func TestUnreadableRecentPlanSaysSoRatherThanReadingAsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// CONTROL: while it reads, the fallback renders.
 	ws, err := a.buildWorkState(t.Context())
 	if err != nil {
 		t.Fatal(err)

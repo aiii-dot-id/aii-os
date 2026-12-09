@@ -1,4 +1,5 @@
 import { $, esc, composing } from '../../util.js';
+import { morphHTML } from '../../dom.js';
 import W from '../../strings/chat.js';
 
 const SEND_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
@@ -53,7 +54,7 @@ export function update({ name = '', named = '', state = 'idle', answering = stat
     sendBtn.classList.toggle('stopping', stop);
     sendBtn.title = stop ? W.stop : W.send;
     sendBtn.setAttribute('aria-label', sendBtn.title);
-    sendBtn.innerHTML = stop ? STOP_ICON : SEND_ICON;
+    morphHTML(sendBtn, stop ? STOP_ICON : SEND_ICON);
   }
   if (line) {
     const waits = waitsLine(waitsOn, named || 'They');
@@ -89,7 +90,8 @@ function mountPlus() {
   const said = (id, text) => { const el = $(id); if (el) el.textContent = text; };
   said('plus-files', W.plusFiles);
   said('effort-words', W.plusThinking.split('{level}')[0]);
-  document.querySelector('#plus-model .c-reply__change')?.replaceChildren(' · ' + W.plusModelChange);
+  const changeEl = document.querySelector('#plus-model .c-reply__change');
+  if (changeEl) changeEl.textContent = ' · ' + W.plusModelChange;
   btn.setAttribute('aria-haspopup', 'menu');
   btn.setAttribute('aria-expanded', 'false');
   btn.onclick = e => {
@@ -130,10 +132,10 @@ function drawEffort(levels, inForce, checked) {
   const key = levels.join('\n') + '\n=' + inForce + '\n?' + checked.join(',');
   if (menu.dataset.key === key) return;
   menu.dataset.key = key;
-  menu.innerHTML = [''].concat(levels).map(l =>
+  morphHTML(menu, [''].concat(levels).map(l =>
     '<button type="button" role="menuitemradio" aria-checked="' + (l === inForce) + '" data-level="' + esc(l) + '"' +
     (checked.includes(l) ? ' data-checked title="Checked with the provider before it applies"' : '') + '>' +
-    '<span>' + esc(effortName(l)) + '</span><span class="check" aria-hidden="true">✓</span></button>').join('');
+    '<span>' + esc(effortName(l)) + '</span><span class="check" aria-hidden="true">✓</span></button>').join(''));
 }
 function mountEffort() {
   const btn = $('effort-btn'), menu = $('effort-menu');

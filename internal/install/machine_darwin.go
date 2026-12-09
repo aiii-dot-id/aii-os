@@ -146,7 +146,7 @@ func MachineRegistration() (program string, registered bool, err error) {
 		return "", false, fmt.Errorf("read %s: %w", path, err)
 	}
 	args, _ := v["ProgramArguments"].([]string)
-	if len(args) == 0 {
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
 		return "", false, fmt.Errorf("%s names no program", path)
 	}
 	return args[0], true, nil
@@ -218,6 +218,8 @@ func machineAgentPlist(label, program, link string) string {
 	<true/>
 	<key>ProcessType</key>
 	<string>` + agentProcessType + `</string>
+	<key>StandardErrorPath</key>
+	<string>` + xmlText(filepath.Join(filepath.Dir(link), "stderr.log")) + `</string>
 	<key>Sockets</key>
 	<dict>
 		<key>Link</key>

@@ -3,6 +3,7 @@ package cognitive
 import (
 	"context"
 	"fmt"
+	"math"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -29,6 +30,14 @@ type QueueWork interface {
 	PendingWorkCount() (int, error)
 }
 
+type boundedQueueWork interface {
+	EnqueueWorkBounded(item *rows.WorkItem) (string, error)
+}
+
+type scheduledWorkReader interface {
+	NextPendingScheduledMs() (int64, bool, error)
+}
+
 type Executor struct {
 	q        QueueWork
 	handlers map[string]WorkHandler
@@ -50,6 +59,12 @@ type Executor struct {
 
 	claimMu sync.Mutex
 	running map[string]bool
+
+	schedMu     sync.Mutex
+	schedTimer  *time.Timer
+	schedTarget int64
+	started     bool
+	stopped     bool
 }
 
 func NewExecutor(q QueueWork) *Executor {
@@ -79,6 +94,9 @@ func (e *Executor) Start(ctx context.Context) {
 	if n < 1 {
 		n = 1
 	}
+	e.schedMu.Lock()
+	e.started = true
+	e.schedMu.Unlock()
 	e.ticker = quiesce.NewTicker(e.gate, e.poll)
 	for i := 0; i < n; i++ {
 		e.wg.Add(1)
@@ -117,11 +135,94 @@ func (e *Executor) Wake() {
 }
 
 func (e *Executor) Stop() {
-	e.stopOnce.Do(func() { close(e.stop) })
+	e.stopOnce.Do(func() {
+		e.schedMu.Lock()
+		e.stopped = true
+		if e.schedTimer != nil {
+			e.schedTimer.Stop()
+			e.schedTimer = nil
+			e.schedTarget = 0
+		}
+		e.schedMu.Unlock()
+		close(e.stop)
+	})
 	e.wg.Wait()
 	if e.ticker != nil {
 		e.ticker.Stop()
 	}
+}
+
+func (e *Executor) armScheduledWake(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	e.schedMu.Lock()
+	active := e.started && !e.stopped
+	e.schedMu.Unlock()
+	if !active {
+		return
+	}
+	reader, ok := e.q.(scheduledWorkReader)
+	if !ok {
+		return
+	}
+	if e.gate != nil && e.gate.Paused() {
+		return
+	}
+	nextMs, has, err := reader.NextPendingScheduledMs()
+	if err != nil {
+		logsink.Warn("workq.error", "next scheduled wake lookup failed: %v", err)
+		return
+	}
+	if !has {
+		return
+	}
+
+	nowMs := e.nowMs()
+	if nextMs <= nowMs {
+		e.Wake()
+		return
+	}
+	if nowMs < 0 && nextMs > math.MaxInt64+nowMs {
+		return
+	}
+	deltaMs := nextMs - nowMs
+	const maxTimerMs = math.MaxInt64 / int64(time.Millisecond)
+	pollMs := e.poll.Milliseconds()
+	if (pollMs > 0 && deltaMs >= pollMs) || deltaMs >= maxTimerMs {
+		return
+	}
+	delay := time.Duration(deltaMs) * time.Millisecond
+	e.schedMu.Lock()
+	defer e.schedMu.Unlock()
+	if !e.started || e.stopped || ctx.Err() != nil {
+		return
+	}
+	if e.schedTimer != nil && e.schedTarget <= nextMs && e.schedTarget > nowMs {
+		return
+	}
+	if e.schedTimer != nil {
+		e.schedTimer.Stop()
+	}
+	e.schedTarget = nextMs
+	e.schedTimer = time.AfterFunc(delay, func() { e.fireScheduledWake(ctx, nextMs) })
+}
+
+func (e *Executor) fireScheduledWake(ctx context.Context, target int64) {
+	e.schedMu.Lock()
+	if !e.started || e.stopped {
+		e.schedMu.Unlock()
+		return
+	}
+	if e.schedTarget == target {
+		e.schedTarget = 0
+		e.schedTimer = nil
+	}
+	e.schedMu.Unlock()
+	if ctx.Err() != nil || (e.gate != nil && e.gate.Paused()) {
+		return
+	}
+	e.Wake()
 }
 
 func (e *Executor) pass(ctx context.Context) {
@@ -156,6 +257,7 @@ func (e *Executor) pass(ctx context.Context) {
 			return
 		}
 		if w == nil {
+			e.armScheduledWake(ctx)
 			return
 		}
 
@@ -237,6 +339,27 @@ func (e *Executor) Enqueue(kind, payload, dedupKey, source string, priority int,
 		return "", err
 	}
 
+	e.Wake()
+	return id, nil
+}
+
+func (e *Executor) EnqueueBounded(kind, payload, dedupKey, source string, priority int, scheduledMs, leaseMs int64) (string, error) {
+	item := &rows.WorkItem{
+		Kind: kind, Payload: payload, DedupKey: dedupKey, Source: source,
+		Priority: priority, Scheduled: scheduledMs, LeaseMs: leaseMs,
+	}
+	var (
+		id  string
+		err error
+	)
+	if bq, ok := e.q.(boundedQueueWork); ok {
+		id, err = bq.EnqueueWorkBounded(item)
+	} else {
+		id, err = e.q.EnqueueWork(item)
+	}
+	if err != nil {
+		return "", err
+	}
 	e.Wake()
 	return id, nil
 }

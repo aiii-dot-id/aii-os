@@ -22,7 +22,7 @@ func (v *VoiceSession) queueReconciledAttributionsLocked(snap Snapshot) error {
 		return fmt.Errorf("voicesession: attribution snapshot exceeds 128 rows")
 	}
 	if len(snap.Attributions) != 0 && v.binding != nil && !v.binding.HasInput() {
-		v.markFaultLocked("the engine's status carries speaker observations on an output-only session")
+		v.markFaultLocked(FaultUnattributable, "the engine's status carries speaker observations on an output-only session")
 		return fmt.Errorf("voicesession: attribution without input")
 	}
 	var batch [][]byte
@@ -62,7 +62,7 @@ func (v *VoiceSession) queueReconciledAttributionsLocked(snap Snapshot) error {
 		select {
 		case v.reconciled <- batch:
 		default:
-			v.markFaultLocked("the reconciled speaker observations could not be queued for the observer")
+			v.markFaultLocked(FaultRecord, "the reconciled speaker observations could not be queued for the observer")
 			return fmt.Errorf("voicesession: attribution observer queue full")
 		}
 	}

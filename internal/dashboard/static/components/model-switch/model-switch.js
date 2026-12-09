@@ -1,6 +1,7 @@
 import { S } from '../../state.js';
 import { $, h, fill } from '../../util.js';
 import { later } from '../../shell/later.js';
+import { morphHTML, patchChildren, afterMorph } from '../../dom.js';
 import { fillModelPicker, providerModels } from '../../views/model-picker.js';
 import W from '../../strings/shell.js';
 
@@ -69,14 +70,18 @@ export function render(force) {
   if (draft && !list.some(p => p.name === draft.provider)) { draft = null; force = true; }
   const shown = draft || now;
   const provider = $('chat-provider'), model = $('chat-model'), apply = $('chat-substrate-apply');
-  if (force || document.activeElement !== provider) {
-    provider.replaceChildren(...(shown.provider && !list.some(p => p.name === shown.provider) ? [h('option', { value: shown.provider }, shown.provider)] : []),
-      ...list.map(p => h('option', { value: p.name }, named(p))));
-    provider.value = shown.provider;
-  }
+  const provOpts = [
+    ...(shown.provider && !list.some(p => p.name === shown.provider) ? [h('option', { value: shown.provider }, shown.provider)] : []),
+    ...list.map(p => h('option', { value: p.name }, named(p))),
+  ];
+  for (const o of provOpts) if (o.value === shown.provider) o.setAttribute('selected', '');
+  patchChildren(provider, ...provOpts);
   if (force || document.activeElement !== model) fillModels(shown.provider, shown.model);
-  const busy = !!later('configBusy')();
-  provider.disabled = model.disabled = busy;
-  apply.disabled = busy || !model.value || (provider.value === now.provider && model.value === now.model);
-  $('chat-substrate-status').innerHTML = later('modelSaidHTML')() || '';
+  afterMorph([provider, model], () => {
+    if (force || document.activeElement !== provider) provider.value = shown.provider;
+    const busy = !!later('configBusy')();
+    provider.disabled = model.disabled = busy;
+    apply.disabled = busy || !model.value || (provider.value === now.provider && model.value === now.model);
+  });
+  morphHTML($('chat-substrate-status'), later('modelSaidHTML')() || '');
 }

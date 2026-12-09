@@ -99,3 +99,78 @@ func TestAnInstalledAppsVersionIsItsBundles(t *testing.T) {
 		t.Fatalf("installed programs = %+v; the account's own copy first", got)
 	}
 }
+
+// THE MACHINE AGENT CAPTURES STDERR IN ITS OWN DIRECTORY (H11-sev-ops-07).
+func TestTheMachineAgentCapturesStandardError(t *testing.T) {
+	link := "/Users/a/.aii/machine & <test>/link"
+	wantErr := filepath.Join(filepath.Dir(link), "stderr.log")
+	p := machineAgentPlist(MachineLabel, "/Users/a/Applications/AII OS.app/Contents/MacOS/aii", link)
+	path := filepath.Join(t.TempDir(), "machine.plist")
+	if err := os.WriteFile(path, []byte(p), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v, err := readPlist(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v["StandardErrorPath"] != wantErr {
+		t.Fatalf("machine plist StandardErrorPath = %q, want %q", v["StandardErrorPath"], wantErr)
+	}
+}
+
+// MachineRegistration refuses a plist whose first ProgramArguments entry is
+// empty or whitespace-only, reports unregistered when the plist is absent, and
+// round-trips a valid program path containing spaces without registering or
+// starting any service.
+func TestMachineRegistrationDarwinRefusesWhitespaceProgram(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SUDO_USER", "")
+	agents := filepath.Join(home, agentDirRel)
+	plistPath := filepath.Join(agents, MachineLabel+".plist")
+
+	t.Run("missing plist reports unregistered", func(t *testing.T) {
+		program, registered, err := MachineRegistration()
+		if err != nil || registered || program != "" {
+			t.Fatalf("MachineRegistration() = (%q, %v, %v), want (\"\", false, nil)", program, registered, err)
+		}
+	})
+
+	if err := os.MkdirAll(agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("empty program refuses", func(t *testing.T) {
+		body := machineAgentPlist(MachineLabel, "", filepath.Join(home, Dir, MachineDirName, "link"))
+		if err := os.WriteFile(plistPath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		program, registered, err := MachineRegistration()
+		if err == nil || registered || program != "" {
+			t.Fatalf("MachineRegistration() = (%q, %v, %v), want error with unregistered empty program", program, registered, err)
+		}
+	})
+
+	t.Run("whitespace-only program refuses", func(t *testing.T) {
+		body := machineAgentPlist(MachineLabel, "   \t ", filepath.Join(home, Dir, MachineDirName, "link"))
+		if err := os.WriteFile(plistPath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		program, registered, err := MachineRegistration()
+		if err == nil || registered || program != "" {
+			t.Fatalf("MachineRegistration() = (%q, %v, %v), want error with unregistered empty program", program, registered, err)
+		}
+	})
+
+	t.Run("valid spaced program round-trips", func(t *testing.T) {
+		want := "/Applications/AII OS.app/Contents/MacOS/aii"
+		body := machineAgentPlist(MachineLabel, want, filepath.Join(home, Dir, MachineDirName, "link"))
+		if err := os.WriteFile(plistPath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		program, registered, err := MachineRegistration()
+		if err != nil || !registered || program != want {
+			t.Fatalf("MachineRegistration() = (%q, %v, %v), want (%q, true, nil)", program, registered, err, want)
+		}
+	})
+}

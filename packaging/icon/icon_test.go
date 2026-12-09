@@ -135,7 +135,26 @@ func TestResourcesLinkIntoAWindowsExecutable(t *testing.T) {
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run(arch, func(t *testing.T) {
-			dir := t.TempDir()
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			binDir := filepath.Join(root, "bin")
+			if err := os.Mkdir(binDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for name, body := range map[string]string{
+				"git":     "#!/bin/sh\nexit 128\n",
+				"git.bat": "@exit /b 128\r\n",
+			} {
+				if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(root, "mod")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			obj, err := syso(arch, icoData, versionInfo{"1.2.3", "probe.exe", "Resource probe"})
 			if err != nil {
 				t.Fatal(err)
@@ -150,9 +169,11 @@ func TestResourcesLinkIntoAWindowsExecutable(t *testing.T) {
 				}
 			}
 			exe := filepath.Join(dir, "probe.exe")
-			cmd := exec.Command("go", "build", "-o", exe, ".")
+			cmd := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".")
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+arch, "CGO_ENABLED=0", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local")
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GOOS=windows", "GOARCH="+arch, "CGO_ENABLED=0", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("go build with the resource object: %v\n%s", err, out)
 			}
@@ -211,12 +232,45 @@ func TestResourcesLinkIntoAWindowsExecutable(t *testing.T) {
 }
 
 func TestVersionNumbers(t *testing.T) {
+	// Prereleases (-label.N and -label.N.M) intentionally tie
+	// with their release on the fixed 4xuint16 fields [Major, Minor, Patch, 0].
 	for in, want := range map[string][4]uint32{
-		"0.1.8": {0, 1, 8, 0}, "0.1.8-dev": {0, 1, 8, 0}, "1.2.3.4": {1, 2, 3, 4}, "0.0.0-dev": {}, "x": {},
+		"0.1.8":           {0, 1, 8, 0},
+		"0.1.8-m.1":       {0, 1, 8, 0},
+		"0.1.0-beta.12.1": {0, 1, 0, 0},
+		"0.1.0":           {0, 1, 0, 0},
+		"0.0.0-m.0":       {0, 0, 0, 0},
+		"65535.65535.0":   {65535, 65535, 0, 0},
 	} {
-		if got := versionNumbers(in); got != want {
+		got, err := versionNumbers(in)
+		if err != nil {
+			t.Errorf("versionNumbers(%q) unexpected error: %v", in, err)
+			continue
+		}
+		if got != want {
 			t.Errorf("versionNumbers(%q) = %v, want %v", in, got, want)
 		}
+	}
+	// Overflow (> 65535), non-3-part cores, leading zeros, and malformed inputs
+	// must fail the build instead of silently zeroing.
+	for _, bad := range []string{
+		"65536.0.0", "0.65536.0", "0.0.65536",
+		"1.2.3.4", "1.2", "x", "", "01.2.3", "-1.2.3",
+	} {
+		if _, err := versionNumbers(bad); err == nil {
+			t.Errorf("versionNumbers(%q) accepted invalid/overflowing version", bad)
+		}
+		if _, err := (versionInfo{bad, "probe.exe", "probe"}).resource(); err == nil {
+			t.Errorf("versionInfo.resource(%q) accepted invalid/overflowing version", bad)
+		}
+	}
+	// StringFileInfo preserves the full canonical prerelease string including .M.
+	res, err := (versionInfo{"0.1.0-beta.12.1", "aii.exe", "AII OS"}).resource()
+	if err != nil {
+		t.Fatalf("resource for 0.1.0-beta.12.1: %v", err)
+	}
+	if !bytes.Contains(res.data, utf16le("0.1.0-beta.12.1")) {
+		t.Errorf("VS_VERSIONINFO string table did not preserve 0.1.0-beta.12.1")
 	}
 }
 

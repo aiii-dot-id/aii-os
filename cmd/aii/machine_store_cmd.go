@@ -97,13 +97,16 @@ func runMachineStore(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "machine store:", err)
 			return 1
 		}
-		image, _, _ = install.MachineRegistration()
+		if image, err = install.RegisteredMachineImage(); err != nil {
+			fmt.Fprintln(stderr, "machine store:", err)
+			return 1
+		}
 	case !filepath.IsAbs(mdir):
 		mdir = filepath.Join(slot, mdir)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	res, err := machine.Place(ctx, mdir, slot, kp, image, store)
+	res, err := machinePlace(ctx, mdir, slot, kp, image, store)
 	var ref *machine.Refusal
 	switch {
 	case errors.As(err, &ref):

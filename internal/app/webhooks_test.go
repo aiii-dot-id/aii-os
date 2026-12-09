@@ -21,6 +21,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/googleoidc"
+	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 )
 
@@ -48,7 +49,7 @@ func installWebhookPlugin(t *testing.T, a *App, pluginID string, decl pluginhost
 	if err := a.toolReg.RegisterDynamic(op, pluginID); err != nil {
 		t.Fatal(err)
 	}
-	ap := &pluginhost.ActivePlugin{ID: pluginID, Webhooks: []pluginhost.WebhookDecl{decl}}
+	ap := &pluginhost.ActivePlugin{ID: pluginID, Tier: packagefmt.TierT1, PublisherID: "webhook.test", Webhooks: []pluginhost.WebhookDecl{decl}}
 	if channel != "" {
 		desc := "pl_" + pluginID + "_describe"
 		if err := a.toolReg.RegisterHostOp(&fakeOp{name: desc, out: `{"channel":"` + channel + `"}`}, pluginID); err != nil {
@@ -79,6 +80,9 @@ func grantSecret(t *testing.T, a *App, pluginID, setting, handle, env, value str
 	}
 	a.cfg.Plugins.AuthProfiles[handle] = broker.AuthProfile{SecretEnv: env, Host: "api.example.test", Port: 443}
 	a.cfgMu.Unlock()
+	if a.store != nil {
+		bindTestAppGrant(t, a, pluginID, packagefmt.TierT1, "webhook.test", "")
+	}
 }
 
 func post(a *App, pluginID, path, body string, headers map[string]string) *httptest.ResponseRecorder {

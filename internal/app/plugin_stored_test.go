@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,19 +12,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
-// THE OPERATOR'S REMOVAL OF WHAT A PLUGIN STORED, as the Plugins page's
-// act reaches it. Nothing removed a plugin's memories or keys before, at
-// uninstall or anywhere. What each plugin holds is listed whether or not
-// its package is installed; the act takes one plugin's record and says
-// what it took, in the sentence the page then shows; an uninstalled
-// plugin's record is still there to remove; another plugin's is not
-// touched.
-//
-// Installed is the page's one definition of it, the verified active set
-// the catalog rows use, with their pending mark: a directory named for a
-// plugin's id says nothing (here "org.example.gone" has one and is not
-// installed, and "org.example.here" runs from a directory of another
-// name).
 func TestTheOperatorRemovesWhatAPluginStoredAndIsToldWhatWent(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"org.example.gone", "notes-dev"} {
@@ -57,12 +45,10 @@ func TestTheOperatorRemovesWhatAPluginStoredAndIsToldWhatWent(t *testing.T) {
 		{ID: "org.example.held", Pending: "refused", Memories: 1},
 		{ID: "org.example.here", Installed: true, Memories: 1},
 	}
-	if failure != "" || len(views) != 3 || views[0] != want[0] || views[1] != want[1] || views[2] != want[2] {
+	if failure != "" || !reflect.DeepEqual(views, want) {
 		t.Fatalf("what the page is told the plugins hold = %+v (%q), want %+v", views, failure, want)
 	}
 
-	// THE OPERATOR READS IT BEFORE ANYTHING IS ASKED OF THEM: the
-	// same hooks that carry the removal carry the read, every row whole.
 	h := &dashboard.WSHandler{}
 	a.wirePluginHooks(h)
 	memories, err := h.PluginStored(dashboard.PluginStoredRequest{Plugin: "org.example.gone", Kind: "memories"})
@@ -94,11 +80,10 @@ func TestTheOperatorRemovesWhatAPluginStoredAndIsToldWhatWent(t *testing.T) {
 	}
 	views, failure = a.pluginStoredViews()
 	a.markStoredInstalled(views, pending)
-	if failure != "" || len(views) != 2 || views[0] != want[1] || views[1] != want[2] {
+	if failure != "" || !reflect.DeepEqual(views, want[1:]) {
 		t.Fatalf("after the removal the page is told %+v (%q), want the other plugins' records alone", views, failure)
 	}
 
-	// A plugin that holds nothing is answered so, and nothing is refused.
 	if err := a.RemovePluginStored("org.example.gone"); err != nil {
 		t.Fatal(err)
 	}
@@ -113,8 +98,6 @@ func TestTheOperatorRemovesWhatAPluginStoredAndIsToldWhatWent(t *testing.T) {
 	}
 }
 
-// AN UNINSTALL REMOVES A PACKAGE AND NOTHING THE PLUGIN STORED. What it
-// stored is the operator's to remove or keep, by an act of its own.
 func TestAnUninstallLeavesWhatThePluginStored(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "plugins", "org.example.rm"), 0o700); err != nil {
@@ -131,7 +114,7 @@ func TestAnUninstallLeavesWhatThePluginStored(t *testing.T) {
 	}
 	views, failure := a.pluginStoredViews()
 	a.markStoredInstalled(views, nil)
-	if failure != "" || len(views) != 1 || views[0] != (dashboard.PluginStoredView{ID: "org.example.rm", Memories: 1}) {
+	if failure != "" || !reflect.DeepEqual(views, []dashboard.PluginStoredView{{ID: "org.example.rm", Memories: 1}}) {
 		t.Fatalf("after the uninstall the page is told %+v (%q), want the record kept and the plugin not installed", views, failure)
 	}
 }

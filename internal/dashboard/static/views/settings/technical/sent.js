@@ -30,7 +30,7 @@ export function drawSent(pre, text) {
     pre.append(text.slice(at, start));
     const run = text.slice(start, end);
     const show = h('button', { type: 'button', class: 'btn ghost sm sent-image' }, fill(W.image, { type, bytes: base64Bytes(run) }));
-    show.onclick = () => show.replaceWith(run);
+    show.onclick = () => { if (show.parentNode) { show.after(run); show.remove(); } };
     pre.appendChild(show);
     at = end;
   }

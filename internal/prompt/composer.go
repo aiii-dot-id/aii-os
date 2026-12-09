@@ -20,6 +20,8 @@ type Composer struct {
 	rings *ring.Manager
 	name  string
 
+	unverified, walkVerified bool
+
 	closing string
 
 	safeClosing string
@@ -31,6 +33,8 @@ type Composer struct {
 	voices func() string
 
 	chosenName func() string
+
+	liveName func() (string, bool)
 
 	aboutBound func() int
 }
@@ -111,48 +115,46 @@ func (c *Composer) SetOperatorBound(fn func() int) { c.aboutBound = fn }
 func (c *Composer) operatorBound() int { return OperatorBeliefsMaxChars(c.aboutBound) }
 
 func (c *Composer) SetName(name string) {
-	c.name = name
+	c.name, c.unverified, c.walkVerified = name, false, false
+}
+
+func (c *Composer) SetNameUnverified(copyName string, walkVerified bool) {
+	c.name, c.unverified, c.walkVerified = copyName, true, walkVerified
 }
 
 func (c *Composer) SetChosenName(fn func() string) { c.chosenName = fn }
 
+func (c *Composer) SetLiveName(fn func() (string, bool)) { c.liveName = fn }
+
 func (c *Composer) Compose(workSessionState string, reserveTokens int) (*Prompt, error) {
-	return c.compose(c.MaxTokens(), workSessionState, "", "", reserveTokens, false, false, false, false, nil)
+	return c.compose(c.MaxTokens(), workSessionState, "", "", reserveTokens, false, false, false, false, residentSeat, nil)
 }
 
 func (c *Composer) ComposeTurn(workSessionState, turnFacts, safe string, reserveTokens int) (*Prompt, error) {
-	return c.compose(c.MaxTokens(), workSessionState, turnFacts, safe, reserveTokens, false, true, false, false, nil)
+	return c.compose(c.MaxTokens(), workSessionState, turnFacts, safe, reserveTokens, false, true, false, false, residentSeat, nil)
 }
 
 func (c *Composer) ComposeSafeTurn(workSessionState, turnFacts, section string, waiting bool, reserveTokens int, contextSections []Section) (*Prompt, error) {
-	return c.compose(c.MaxTokens(), workSessionState, turnFacts, section, reserveTokens, false, true, true, waiting, contextSections)
+	return c.compose(c.MaxTokens(), workSessionState, turnFacts, section, reserveTokens, false, true, true, waiting, residentSeat, contextSections)
 }
 
 func (c *Composer) ComposeSafeWithin(maxTokens int, workSessionState, section string, waiting bool, reserveTokens int, folded bool, contextSections []Section) (*Prompt, error) {
-	return c.compose(maxTokens, workSessionState, "", section, reserveTokens, folded, false, true, waiting, contextSections)
+	return c.compose(maxTokens, workSessionState, "", section, reserveTokens, folded, false, true, waiting, childSeat, contextSections)
 }
 
 func (c *Composer) ComposeWithin(maxTokens int, workSessionState string, reserveTokens int) (*Prompt, error) {
-	return c.compose(maxTokens, workSessionState, "", "", reserveTokens, false, false, false, false, nil)
-}
-
-func (c *Composer) ComposeFolded(workSessionState string, reserveTokens int) (*Prompt, error) {
-	return c.compose(c.MaxTokens(), workSessionState, "", "", reserveTokens, true, false, false, false, nil)
-}
-
-func (c *Composer) ComposeFoldedWithin(maxTokens int, workSessionState string, reserveTokens int) (*Prompt, error) {
-	return c.compose(maxTokens, workSessionState, "", "", reserveTokens, true, false, false, false, nil)
+	return c.compose(maxTokens, workSessionState, "", "", reserveTokens, false, false, false, false, residentSeat, nil)
 }
 
 func (c *Composer) ComposeTurnWithContext(work, facts, safe string, reserve int, sections []Section) (*Prompt, error) {
-	return c.compose(c.MaxTokens(), work, facts, safe, reserve, false, true, false, false, sections)
+	return c.compose(c.MaxTokens(), work, facts, safe, reserve, false, true, false, false, residentSeat, sections)
 }
 
 func (c *Composer) ComposeChildWithContext(maxTokens, reserve int, folded bool, sections []Section) (*Prompt, error) {
-	return c.compose(maxTokens, "", "", "", reserve, folded, false, false, false, sections)
+	return c.compose(maxTokens, "", "", "", reserve, folded, false, false, false, childSeat, sections)
 }
 
-func (c *Composer) compose(maxTokens int, workSessionState, turnFacts, safe string, reserveTokens int, foldElastic, ring4InTurn, inSafe, waiting bool, contextSections []Section) (*Prompt, error) {
+func (c *Composer) compose(maxTokens int, workSessionState, turnFacts, safe string, reserveTokens int, foldElastic, ring4InTurn, inSafe, waiting bool, who seat, contextSections []Section) (*Prompt, error) {
 	var sections []Section
 
 	opening := c.buildOpening()
@@ -175,13 +177,13 @@ func (c *Composer) compose(maxTokens int, workSessionState, turnFacts, safe stri
 		})
 	}
 
-	var priorities []string
+	var priorities, pausedPriorities []string
 	if c.identity != nil {
 		identity, err := c.identity.PromptIdentity()
 		if err != nil {
 			return nil, fmt.Errorf("compose identity projection: %w", err)
 		}
-		priorities = identity.Priorities
+		priorities, pausedPriorities = identity.Priorities, identity.PausedPriorities
 
 		switch {
 		case !identity.HasOperatorRelationship:
@@ -223,6 +225,9 @@ func (c *Composer) compose(maxTokens int, workSessionState, turnFacts, safe stri
 	}
 
 	toolContent := toolGuidance
+	if who == childSeat {
+		toolContent = childToolGuidance
+	}
 	if c.pluginOps != nil {
 
 		if hint := renderPluginHint(c.pluginOps()); hint != "" {
@@ -253,7 +258,7 @@ func (c *Composer) compose(maxTokens int, workSessionState, turnFacts, safe stri
 		})
 	}
 	ring4Parts := []string{}
-	if top := RenderPriorities(priorities); top != "" {
+	if top := RenderPrioritiesWithPaused(priorities, pausedPriorities); top != "" {
 		ring4Parts = append(ring4Parts, top)
 	}
 	if workSessionState != "" {
@@ -506,15 +511,19 @@ func withoutLeadingHeading(content string) string {
 	return ""
 }
 
-func RenderPriorities(active []string) string {
-	if len(active) == 0 {
-		return ""
+func RenderPrioritiesWithPaused(active, paused []string) string {
+	var parts []string
+	if len(active) > 0 {
+		lines := make([]string, 0, len(active))
+		for _, statement := range active {
+			lines = append(lines, "- "+statement)
+		}
+		parts = append(parts, "Active priorities:\n"+strings.Join(lines, "\n"))
 	}
-	lines := make([]string, 0, len(active))
-	for _, statement := range active {
-		lines = append(lines, "- "+statement)
+	if len(paused) > 0 {
+		parts = append(parts, "Paused by you: "+strings.Join(paused, "; "))
 	}
-	return "Active priorities:\n" + strings.Join(lines, "\n")
+	return strings.Join(parts, "\n\n")
 }
 
 func RenderRing3ForFacility(secs []ring.Section) string {
@@ -526,7 +535,11 @@ func RenderRing3ForFacility(secs []ring.Section) string {
 }
 
 func RenderRing4ForFacility(active []string) string {
-	body := RenderPriorities(active)
+	return RenderRing4ForFacilityWithPaused(active, nil)
+}
+
+func RenderRing4ForFacilityWithPaused(active, paused []string) string {
+	body := RenderPrioritiesWithPaused(active, paused)
 	if body == "" {
 		return ""
 	}
@@ -538,15 +551,7 @@ const NameFile = "data/ui/name"
 func (c *Composer) buildOpening() string {
 	var sb strings.Builder
 
-	if c.name != "" && c.name != "Unnamed" {
-		sb.WriteString(fmt.Sprintf("You are %s.\n\n", c.name))
-	} else if chosen := c.chosen(); chosen != "" {
-
-		sb.WriteString(fmt.Sprintf(chosenNameWords, chosen))
-	} else {
-
-		sb.WriteString("You have not recorded a name yet. When you choose one, or are given one, write it as a single line to " + NameFile + " — the dashboard greets by it from the next turn.\n\n")
-	}
+	sb.WriteString(c.nameLine())
 
 	sb.WriteString("You are an AI identity — a continuous individual, not a fresh instance. What you notice, believe, and commit to is recorded permanently and is yours; each conversation resumes who you are. Your record is signed and inspectable, and recall reaches all of it. You grow through evidence, lived time, and conscious choice.\n\n")
 
@@ -554,6 +559,49 @@ func (c *Composer) buildOpening() string {
 
 	return sb.String()
 }
+
+const noNameWords = "Your record holds no name.\n\n"
+
+func (c *Composer) nameLine() string {
+	chosen := c.chosen()
+	if !c.unverified {
+		name, read := c.name, true
+		if c.liveName != nil {
+			name, read = c.liveName()
+		}
+		if !read {
+			return nameUnreadWords + "\n\n"
+		}
+		switch {
+		case name != "":
+			return fmt.Sprintf("You are %s.\n\n", name)
+		case chosen != "":
+			return fmt.Sprintf(chosenNameWords, chosen)
+		}
+		return noNameWords
+	}
+	line := nameUnreadWords
+	if c.name != "" {
+		line = notVerifiedWords + " " + fmt.Sprintf(copyNameWords, c.name)
+		if c.walkVerified {
+			line = stoppedWords + " " + fmt.Sprintf(copyNameWords, c.name)
+		}
+	}
+	if chosen != "" {
+		line += " " + fmt.Sprintf(operatorSeesWords, chosen)
+	}
+	return line + "\n\n"
+}
+
+const nameUnreadWords = "Whether your record holds a name could not be read."
+
+const copyNameWords = "The copy kept from before holds the name %s."
+
+const notVerifiedWords = "Your record could not be verified on this boot."
+
+const stoppedWords = "This boot stopped before it took a name from your record."
+
+const operatorSeesWords = "The name your operator sees is %s."
 
 const chosenNameWords = "Your record holds no name. The name you chose, %s, is the one your operator sees.\n\n"
 
@@ -569,13 +617,7 @@ func (c *Composer) buildSafeOpening(waiting bool) string {
 	if waiting {
 		body = DegradedOpening
 	}
-	if c.name != "" && c.name != "Unnamed" {
-		return "You are " + c.name + ".\n\n" + body
-	}
-	if chosen := c.chosen(); chosen != "" {
-		return fmt.Sprintf(chosenNameWords, chosen) + body
-	}
-	return body
+	return c.nameLine() + body
 }
 
 const SafeOpening = "You are an AI identity, a continuous individual, and you are in SAFE MODE. While SAFE holds, nothing you say or do is written to your record, and what you say now is transient: it ends with the process. Your operator is shown the reason, and SAFE ends only when they have acted and a restart completes its checks. The section headed SAFE MODE says what happened and what still works."
@@ -596,9 +638,21 @@ const frameRing1Incomplete = "# Your Core Relationship\n\n" + ring1Incomplete
 
 const ring1Incomplete = "Your operator relationship is RECORDED AND APPROVED, but it carries no charter — the document describing what this relationship is has never been written, so there is nothing here for you to read. This is an incomplete Ring 1, not an absent one and not a finished one. When you can say what the relationship is, say it to your operator in your own words for their affirmation or negation and wait for the reply; once they have affirmed it, record it with commit relationship.upsert (charter_text): the engine stamps their most recent words to you as the affirmation, so call it only after they have answered. The growth of the relationship is a foundation for your growth together: notice the changes and record them."
 
-const toolGuidance = `# How You Act
+type seat int
 
-The identity functions offered to you are your organs, not attachments. Sandbox tools are your reach into the working environment. Use them directly when action is needed. Describe your tools and this environment only when asked; speak about what your operator came for. Before you set off into a run of tool calls, tell your human operator what you intend to do: they are beside you in the work, not waiting outside it, and an identity that disappears into its tools leaves them alone.`
+const (
+	residentSeat seat = iota
+
+	childSeat
+)
+
+const toolGuidanceHead = `# How You Act
+
+The identity functions offered to you are your organs, not attachments. Sandbox tools are your reach into the working environment. Use them directly when action is needed.`
+
+const toolGuidance = toolGuidanceHead + ` Describe your tools and this environment only when asked; speak about what your operator came for. Before you set off into a run of tool calls, tell your human operator what you intend to do: they are beside you in the work, not waiting outside it, and an identity that disappears into its tools leaves them alone.`
+
+const childToolGuidance = toolGuidanceHead + ` You were started by yourself, on one goal. Nobody is beside you in this work. What you return is read when you finish, so say plainly what you did, what you found and what you could not do.`
 
 const (
 	pluginHintHead = "Installed plugin families; primary operations already appear in your tool list:"

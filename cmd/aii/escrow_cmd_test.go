@@ -375,7 +375,7 @@ func TestACheckComparesTheSnapshotKeyOnThisHost(t *testing.T) {
 	// The host has none at all.
 	os.Remove(filepath.Join(home, "data", "snapshot.key"))
 	code, said = escrowRun(typed(testPass), "check", "-in", escrowFile, "-fingerprint", fp, "-dir", home)
-	if code != 1 || !strings.Contains(said, "NOT COVERED") || !strings.Contains(said, "aii escrow restore") {
+	if code != 1 || !strings.Contains(said, "NOT COVERED") || !strings.Contains(said, "aii escrow restore") || strings.Contains(said, "it makes one") {
 		t.Fatalf("check with no snapshot key on the host: %d %s", code, said)
 	}
 	if _, err := os.Stat(receipt); !os.IsNotExist(err) {
@@ -421,5 +421,38 @@ func TestWithTheKeyElsewhereTheReceiptGoesBesideIt(t *testing.T) {
 	}
 	if ok, err := fileperm.IsRestrictedToOwner(escrow.ReceiptPath(key)); err != nil || !ok {
 		t.Fatalf("the receipt kept the older file's permissions: %v", err)
+	}
+}
+
+// A CHECK HERE SETS NO SUCCESSOR ASIDE. The page is the one writer,
+// under the minter's own hold; a successor already waiting is left byte for
+// byte, and the check says where its successor goes.
+func TestACheckHereLeavesTheSuccessorToThePage(t *testing.T) {
+	home := t.TempDir()
+	_, ledgerPath := bornIdentity(t, home, "EscrowSuccessor")
+	out := filepath.Join(t.TempDir(), "escrow.age")
+	const pass = "a passphrase for the successor check"
+	if code, said := escrowRun(typed(pass, pass), "create", "-dir", home, "-out", out); code != 0 {
+		t.Fatalf("create: %d %s", code, said)
+	}
+	keyPath := filepath.Join(home, "data", "identity.sec")
+	waiting, err := escrow.NewSuccessorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := escrow.SetSuccessorAside(waiting, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(escrow.SuccessorPendingPath(keyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, said := escrowRun(typed(pass), "check", "-in", out, "-ledger", ledgerPath, "-dir", home)
+	if code != 0 || !strings.Contains(said, "Receipt written") || !strings.Contains(said, "This check sets no successor key aside. To set it aside for the identity's record, check this escrow file in the dashboard, under Settings → Backups.\n") {
+		t.Fatalf("check: %d %s", code, said)
+	}
+	after, err := os.ReadFile(escrow.SuccessorPendingPath(keyPath))
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("THE CHECK HERE TOUCHED THE SUCCESSOR WAITING (%v)", err)
 	}
 }

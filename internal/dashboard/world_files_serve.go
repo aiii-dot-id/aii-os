@@ -144,19 +144,24 @@ func (s *Server) handleWorldFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := s.currentHandler()
-	if h == nil || h.AdmitFile == nil {
+	if h == nil || h.OpenFile == nil {
 		http.NotFound(w, r)
 		return
 	}
-	root, rel, ok := h.AdmitFile(r.URL.Query().Get("p"))
-	if !ok || root == "" || rel == "" {
+	if refusedFromAnotherSite(w, r) {
+		return
+	}
+	f, st, root, rel := h.OpenFile(r.URL.Query().Get("p"))
+	if f == nil {
 		http.NotFound(w, r)
 		return
 	}
+	defer f.Close()
+	name := filepath.Base(filepath.FromSlash(rel))
 	policy := s.filePolicy()
 	if r.URL.Query().Get("download") == "1" {
 
-		if ext := strings.ToLower(filepath.Ext(rel)); !policy.taken(ext) && fromThisSite(r) && regularIn(root, rel) {
+		if ext := strings.ToLower(filepath.Ext(name)); !policy.taken(ext) {
 			kind := ext
 			if kind == "" {
 				kind = "a file with no extension"
@@ -165,8 +170,8 @@ func (s *Server) handleWorldFile(w http.ResponseWriter, r *http.Request) {
 				kind, h.toldPath(root, rel), policy.typesSentence()), http.StatusUnsupportedMediaType)
 			return
 		}
-		s.serveFileIn(w, r, root, rel, policy.downloadTypes(), policy.MaxBytes, true)
+		s.serveOpen(w, r, f, st, name, policy.downloadTypes(), policy.MaxBytes, true)
 		return
 	}
-	s.serveFileIn(w, r, root, rel, drawnTypes, policy.MaxBytes, false)
+	s.serveOpen(w, r, f, st, name, drawnTypes, policy.MaxBytes, false)
 }

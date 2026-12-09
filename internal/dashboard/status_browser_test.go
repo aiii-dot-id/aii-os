@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -9,9 +7,6 @@ import (
 	"testing"
 )
 
-// SETTINGS → STATUS (spec step 5; the board SettingsStatus). The shipped
-// views/settings/status.js on a page of its own, the frames set as the
-// socket sets them, the reads it asks for recorded.
 const statusPage = `<!doctype html>
 <link rel="stylesheet" href="/tokens/tokens.css"><link rel="stylesheet" href="/views/settings/status.css">
 <div id="status-stack" style="width:%WIDTH%"></div>
@@ -48,11 +43,6 @@ func runStatusPage(t *testing.T, width, script string) {
 	})
 }
 
-// THE HEADING IS THE ANSWER (spec step 5): "Everything is working" only
-// while every surface the page-wide note reads is normal; otherwise that
-// note's words, each other note under it. Nothing is claimed before both
-// frames have been read since the connection was made, and without a
-// connection only that is said.
 func TestStatusHeadingIsTheAnswer(t *testing.T) {
 	runStatusPage(t, "800px", `
   S.connected = false; S.pageFrames = { status: false, continuity: false }; renderStatus();
@@ -83,9 +73,6 @@ func TestStatusHeadingIsTheAnswer(t *testing.T) {
   assert(head() === W.allWell && !document.querySelector('.status__note'), 'cleared, the heading did not come back: ' + head());`)
 }
 
-// THE FIVE BLOCKS SAY ONLY WHAT HAS A SOURCE (ruled 2026-10-31): each
-// sentence from the frames, and nothing for a value no frame carries. Its
-// reads are the frames it draws and the month's spend.
 func TestStatusSaysOnlyWhatItHasASourceFor(t *testing.T) {
 	runStatusPage(t, "800px", `
   readStatus();
@@ -101,7 +88,7 @@ func TestStatusSaysOnlyWhatItHasASourceFor(t *testing.T) {
   assert(line('tools') === fill(W.toolsCountOnePlugin, { tools: 2 }) + ' ' + fill(W.toolsOff, { off: 1 }), 'tools: ' + line('tools'));
   assert(line('modelCost') === '', 'a month\'s spend was said with no read of the month: ' + line('modelCost'));
   assert(line('flow') === fill(W.flowLineNow, { name: 'Mira', state: W.stateWaiting, asks: 'Nothing' }), 'flow: ' + line('flow'));
-  S.stats.name = 'Unnamed'; renderStatus();
+  S.stats.name = ''; renderStatus();
   assert(line('trust').startsWith('Your identity thinks with ') && line('flow').startsWith('Your identity is '), 'before they have a name Status calls them otherwise: ' + line('trust') + ' | ' + line('flow'));
   S.stats.name = 'Mira'; renderStatus();
   // The month's spend: Status's own read, this month in the identity's zone.
@@ -131,10 +118,6 @@ func TestStatusSaysOnlyWhatItHasASourceFor(t *testing.T) {
   assert(!document.getElementById('status').textContent.replace(W.flowRunSoonerHint, '').match(/typical reply|failover|next reflection|left out/i), 'Status said a value no frame carries');`)
 }
 
-// STATUS CHANGES WHILE IT IS OPEN (spec step 5), on the real page through
-// its own socket: a credential warning appears and clears, a disconnection
-// shows, work and spend read back, and the page is never left: the same
-// Status, its Details still open.
 func TestStatusChangesWhileOpen(t *testing.T) {
 	runStatusMeasurement(t, statusFakeSocketJS, `import { report, until } from '/__harness.js';
 import { S } from '/state.js';
@@ -146,7 +129,7 @@ const head = () => (document.getElementById('status-heading') || {}).textContent
 const line = id => (document.querySelector('[data-block="' + id + '"] .status__line') || {}).textContent || '';
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
-const stats = { name: 'Mira', version: 'test', build: 'test', ledger_seq: 3, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const stats = { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 3, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
 const frames = () => { say({ type: 'status', stats }); say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 3 } }); };
 async function run() {
   await until(() => sockets.length > 0);
@@ -253,15 +236,6 @@ run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e)));
 `)
 }
 
-// "RUN THEIR NEXT PASS NOW" ASKS THE DOOR AND SAYS ITS ANSWER BESIDE ITSELF
-// (F-COG-110, ruled 2026-10-31): the press sends pass_now; moved, it says
-// "Asked at {time}" and never that a pass ran, and that confirmed ask stands
-// through every later press, refusal, loss and redraw; refused, it says why
-// in words for each typed reason, beside the confirmed ask; a lost
-// connection ends the attempt unconfirmed and frees the press. An answer is
-// this ask's only by its exact request id and its own pass_now member; any
-// other frame is ignored and takes nothing away. The line it says it in is
-// in the page before.
 func TestStatusPressAsksTheDoor(t *testing.T) {
 	runStatusPage(t, "800px", `
   normal(); renderStatus();
@@ -300,15 +274,12 @@ func TestStatusPressAsksTheDoor(t *testing.T) {
   assert(answer() === asked + ' ' + W.passUnconfirmed, 'a redraw lost the answer: ' + answer());`)
 }
 
-// A COUNT OF ONE IS ONE, AND A DURATION IS SAID IN WORDS: the Details rows
-// say "1 belief", not "1 beliefs", and how long AII OS has run in this
-// browser's words for its largest whole unit, not the daemon's "3h12m5s".
 func TestStatusSaysCountsAndTimeAsWords(t *testing.T) {
 	runStatusPage(t, "800px", `
-  normal(); Object.assign(S.stats, { belief_count: 1, experience_count: 1, intention_count: 1, reflection_count: 1, malformed_calls: 1, foreground_holds: 1, lifetime_ticks: 60, uptime: '3h12m5s' }); renderStatus();
+  normal(); Object.assign(S.stats, { belief_count: 1, experience_count: 1, intention_count: 1, reflection_count: 1, malformed_calls: 1, lifetime_ticks: 60, uptime: '3h12m5s' }); renderStatus();
   const said = rows('continuity').concat(rows('tools'), rows('flow'));
   for (const one of [fill(W.beliefOne, { n: 1 }), fill(W.experienceOne, { n: 1 }), fill(W.intentionOne, { n: 1 }), fill(W.reflectionOne, { n: 1 }),
-    fill(W.oddCallOne, { n: 1 }), fill(W.foregroundHoldOne, { n: 1 }), fill(W.lifetimeOne, { hours: 1 })]) {
+    fill(W.oddCallOne, { n: 1 }), fill(W.lifetimeOne, { hours: 1 })]) {
     assert(said.includes(one), 'a count of one is not said as one: wanted "' + one + '" in ' + said.join(' | '));
   }
   const hours = new Intl.NumberFormat([], { style: 'unit', unit: 'hour', unitDisplay: 'long' }).format(3);
@@ -319,9 +290,6 @@ func TestStatusSaysCountsAndTimeAsWords(t *testing.T) {
   assert(!document.getElementById('status').textContent.match(/\d+h\d+m|call\(s\)/), 'a machine\'s form reached the page');`)
 }
 
-// A REDRAW WITH NOTHING NEW WRITES NOTHING (the panel's old law, now
-// Status's): the same facts again do not touch the page, a changed fact
-// does, and an open Details stays open through it.
 func TestStatusIsQuietWhenNothingChanged(t *testing.T) {
 	runStatusPage(t, "800px", `
   normal(); renderStatus();
@@ -340,8 +308,6 @@ func TestStatusIsQuietWhenNothingChanged(t *testing.T) {
   assert(details.isConnected && details.open, 'an open Details closed when a fact changed');`)
 }
 
-// THE BUILD REACHES A SCREEN (the panel's old row, now Status's Trust):
-// the version, the commit and a dirty flag, as the daemon says them.
 func TestTheBuildReachesStatus(t *testing.T) {
 	runStatusPage(t, "800px", `
   normal(); S.stats.version = '0.1.0'; S.stats.build = 'ee418ce4ff77 (dirty)'; renderStatus();
@@ -349,13 +315,12 @@ func TestTheBuildReachesStatus(t *testing.T) {
   assert(row.includes('ee418ce4ff77') && row.includes('dirty'), 'the build is not in Status\'s Trust as the daemon says it: ' + rows('trust').join(' | '));`)
 }
 
-// THREE STATES OF VERIFICATION, NEVER ONE (the panel's old law): no witness
-// set says nothing of it; a witness not yet reached says so; a verified
-// record says through which entry, so entries since read as not yet.
 func TestStatusSaysTheRecordsState(t *testing.T) {
 	runStatusPage(t, "800px", `
   normal(); S.cont.witness_url = ''; S.cont.witnessed_at = ''; renderStatus();
-  assert(!rows('continuity').some(r => /verif/i.test(r)) && line('continuity') === fill(W.continuityEntries, { entries: (1320).toLocaleString() }), 'no witness: ' + line('continuity') + ' / ' + rows('continuity').join(' | '));
+  assert(rows('continuity').includes(W.noVerificationServer) && line('continuity') === fill(W.continuityEntries, { entries: (1320).toLocaleString() }), 'no witness: ' + line('continuity') + ' / ' + rows('continuity').join(' | '));
+  normal(); delete S.cont.witness_url; S.cont.witnessed_at = ''; renderStatus();
+  assert(rows('continuity').includes(W.noVerificationServer), 'omitted witness_url: ' + rows('continuity').join(' | '));
   normal(); S.cont.witnessed_at = ''; renderStatus();
   assert(rows('continuity').includes(W.notYetVerified), 'a witness not yet reached is not said: ' + rows('continuity').join(' | '));
   normal(); renderStatus();
@@ -365,9 +330,6 @@ func TestStatusSaysTheRecordsState(t *testing.T) {
   assert(rows('tools').includes(fill(W.oddCalls, { n: 3 })), 'tool calls that did not go as expected are not counted: ' + rows('tools').join(' | '));`)
 }
 
-// WHERE THEY WORK AND WHAT THEY ARE DOING are two facts, and Status says
-// both (the operator's report of 2026-08-27, kept from the panel):
-// Continuity names the project they work in, Flow the session running.
 func TestStatusSaysWhereAndWhatTheyWorkOn(t *testing.T) {
 	runStatusPage(t, "800px", `
   normal(); S.activeProject = { id: 'p1', name: 'project-menu' }; S.work = { live: [{ id: 'w1', description: 'the grant letter' }], queued: 0, delivered: [] }; renderStatus();
@@ -384,9 +346,6 @@ func TestStatusSaysWhereAndWhatTheyWorkOn(t *testing.T) {
   assert(ask && !ask.closest('[aria-live], [role="status"], [role="alert"], [role="log"]'), 'a waiting question is not listed, or sits in a live region');`)
 }
 
-// WHAT THEIR PAGE CHANGES CAME TO is said in Tools' Details, each change's
-// file and AII OS's sentence whole (the worst case is the fork warning),
-// wrapped inside its block; with none, nothing.
 func TestStatusSaysWhatTheirPageChangesCameTo(t *testing.T) {
 	runStatusPage(t, "360px", `
   normal(); renderStatus();
@@ -406,9 +365,6 @@ func TestStatusSaysWhatTheirPageChangesCameTo(t *testing.T) {
   assert(rows('tools').length === 0, 'a change no longer there is still said');`)
 }
 
-// A LONG READING WRAPS INSIDE ITS BLOCK (the panel's credential row law):
-// a whole sentence in a Details row and a line stays within the block's
-// width, grows downward, and overlaps nothing, at a phone's width too.
 func TestStatusHoldsALongReading(t *testing.T) {
 	runStatusPage(t, "320px", `
   normal(); S.stats.credential_warning = 'the adopted credential for Example AI expires in 2 hours and cannot be renewed here: sign in again from Settings → Model, or the identity stops thinking when it lapses'; renderStatus();
@@ -425,11 +381,6 @@ func TestStatusHoldsALongReading(t *testing.T) {
   for (let i = 1; i < lis.length; i++) assert(lis[i].getBoundingClientRect().top >= lis[i - 1].getBoundingClientRect().bottom - 0.5, 'two rows overlap');`)
 }
 
-// EVERY FIELD HAS A PLACE (spec 1f, step 5): each field of the status and
-// continuity frames, and the identity's (step 10), as wire.go sends them,
-// names in registry.js the place that shows it, and each frame names its
-// row of 1f's table; a place for a field the wire does not send is stale
-// and fails too.
 func TestEveryFieldHasAPlace(t *testing.T) {
 	frames := map[string][]string{}
 	rows := map[string]string{}
@@ -468,8 +419,6 @@ run(assert => {
 	runPageInEngines(t, page, nil)
 }
 
-// jsonFieldNames are a struct's fields by their wire names, embedded
-// structs' among them.
 func jsonFieldNames(ty reflect.Type) []string {
 	var names []string
 	for i := 0; i < ty.NumField(); i++ {
@@ -485,4 +434,42 @@ func jsonFieldNames(ty reflect.Type) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+func TestTheFlowSaysWhatKeepsItRunningNow(t *testing.T) {
+	runStatusPage(t, "800px", `
+  const held = () => rows('flow').filter(r => r.startsWith('Kept running'));
+  for (const [what, holds, want] of [
+    ['no member', undefined, []],
+    ['an empty list', [], []],
+    ['a turn, or the gate held for a change of model', ['turn'], ['Kept running while this finishes: a turn or a change of model']],
+    ['a turn and a helper', ['turn', 'work: subagent.run'], ['Kept running while these finish: a turn or a change of model, a helper']],
+    ['an alarm and a timer, both named', ['work: alarm.dream', 'work: wake.timer'], ['Kept running while these finish: an alarm, a timer']],
+    ['two helpers', ['work: subagent.run', 'work: subagent.run'], ['Kept running while these finish: 2 helpers']],
+    ['a kind the page does not know', ['work: something.new'], ['Kept running while this finishes: background work']],
+    ['a near match of an exact kind is not that kind', ['work: wake.timer.extra'], ['Kept running while this finishes: background work']],
+  ]) {
+    normal(); delete S.stats.foreground_holds;
+    if (holds !== undefined) S.stats.foreground_holds = holds;
+    renderStatus();
+    assert(JSON.stringify(held()) === JSON.stringify(want), what + ': the flow says ' + JSON.stringify(held()) + ', want ' + JSON.stringify(want));
+  }`)
+}
+
+func TestTheFlowSaysWhatThePhoneDidForTheNeed(t *testing.T) {
+	runStatusPage(t, "800px", `
+  const phone = () => rows('flow').filter(r => r.startsWith('Your phone'));
+  for (const [what, holds, os, want] of [
+    ['granted while a turn holds', ['turn'], 'granted', ['Your phone agreed to keep it running']],
+    ['refused while a turn holds', ['turn'], 'refused', ['Your phone refused to keep it running']],
+    ['timed out while an alarm holds', ['work: alarm.dream'], 'timeout', ['Your phone stopped keeping it running when its time limit ran out']],
+    ['a release says nothing', ['turn'], 'released', []],
+    ['no answer says nothing', ['turn'], undefined, []],
+    ['no hold says nothing', [], 'refused', []],
+  ]) {
+    normal(); S.stats.foreground_holds = holds;
+    if (os !== undefined) S.stats.foreground_os = os;
+    renderStatus();
+    assert(JSON.stringify(phone()) === JSON.stringify(want), what + ': the flow says ' + JSON.stringify(phone()) + ', want ' + JSON.stringify(want));
+  }`)
 }

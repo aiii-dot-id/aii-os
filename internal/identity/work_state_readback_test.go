@@ -26,7 +26,10 @@ func TestWorkStatusReadsAuthoredStateBeforeTheWorkerRendezvous(t *testing.T) {
 	called := 0
 	ports := Ports{WorkState: func(got context.Context) (string, error) {
 		called++
-		if got != ctx || got.Value(contextMarker{}) != "calling-turn" || got.Value(SubagentWorkSession{}) != "bound-child" {
+		// The caller's context, or one derived from it that keeps its cancellation and its values:
+		// a verb call carries its own collector of what the secret screen removed, so the handler's context is the caller's with one value
+		// added. A detached context (context.WithoutCancel, Background) has another Done.
+		if got.Done() != ctx.Done() || got.Value(contextMarker{}) != "calling-turn" || got.Value(SubagentWorkSession{}) != "bound-child" {
 			t.Fatal("work-state readback lost the caller's authenticated context")
 		}
 		return state, nil

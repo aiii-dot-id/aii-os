@@ -91,6 +91,9 @@ export default Object.freeze({
 
   providerFailed: "AII OS couldn't get an answer from {provider}: {reason}. {name} is unchanged; try again, or change the model in Settings.",
   providerTimeout: "{provider} did not answer in time. {name} is unchanged.",
+  providerRateLimited: "{provider} asked AII OS to slow down ({reason}). {name} is unchanged; try again shortly.",
+  providerQuotaSignIn: "{provider} reached its usage limit ({reason}). {name} is unchanged; wait for the limit to reset, or open Settings → Providers and choose “{action}”.",
+  providerQuotaLimit: "{provider} reached its usage limit ({reason}). {name} is unchanged; check your account quota or change the model in Settings.",
 
   thinking: "Thinking",
   thinkingSummary: "Thinking · may be a summary",

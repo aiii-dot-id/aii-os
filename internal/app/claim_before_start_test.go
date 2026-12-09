@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
@@ -75,11 +76,30 @@ func TestARefusedSecondStartLeavesTheLogAndTheDocumentsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		third.releaseCrashOutput()
 		third.logSink.Close()
 		release()
 	})
-	if len(logFiles()) != 2 {
-		t.Fatalf("the start that holds the claim did not set the earlier log aside: %v", logFiles())
+	var rotated []string
+	var sawLive, sawCrash bool
+	for _, name := range logFiles() {
+		switch name {
+		case logsink.LiveName:
+			sawLive = true
+		case logsink.CrashName:
+			sawCrash = true
+		default:
+			rotated = append(rotated, name)
+		}
+	}
+	if !sawLive || !sawCrash || len(rotated) != 1 {
+		t.Fatalf("the start that holds the claim did not set the earlier log aside beside a fresh %s and %s: %v", logsink.LiveName, logsink.CrashName, logFiles())
+	}
+	if got, err := os.ReadFile(filepath.Join(cfg.Logs.Dir, rotated[0])); err != nil || string(got) != running {
+		t.Fatalf("the rotated log %s does not preserve the earlier live log: %q (%v)", rotated[0], got, err)
+	}
+	if got, err := os.ReadFile(live); err != nil || len(got) == 0 || strings.Contains(string(got), running) {
+		t.Fatalf("the fresh %s was not initialized cleanly: %q (%v)", logsink.LiveName, got, err)
 	}
 	for _, doc := range []string{third.skillsPath(), third.seededDocPath(methodFileName)} {
 		if _, err := os.Stat(doc); !errors.Is(err, os.ErrNotExist) {

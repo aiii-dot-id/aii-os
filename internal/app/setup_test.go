@@ -20,12 +20,8 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
 
-// The Setup surface on a REAL app: config persists to disk, the LLM client
-// swaps live (same adapter the conversation loop holds), secrets stay
-// masked, and substrate-owned paths are rejected.
 func TestSetupAppliesAndSwaps(t *testing.T) {
-	// The use-door: a substrate change applies only if the candidate can
-	// complete a real inference request.
+
 	var inferenceRequests atomic.Int32
 	fakeLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/models") {
@@ -38,8 +34,7 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 	defer fakeLLM.Close()
 
 	dir := t.TempDir()
-	// config home for saveConfig (writes ./config.json relative to CWD —
-	// chdir into the temp dir so the test doesn't touch the repo)
+
 	wd, _ := filepath.Abs(".")
 	t.Chdir(dir)
 	defer t.Chdir(wd)
@@ -66,8 +61,6 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 	}
 	defer stopApp(t, app)
 
-	// 1. Read: the pointer RESOLVES for display — provider data comes
-	// from the providers.json entry, key masked, never the key.
 	st := app.configState()
 	if st.LLM.Provider != "old" || st.LLM.Endpoint != "https://old.example" {
 		t.Fatalf("config state must show the resolved pointer, got %+v", st.LLM)
@@ -79,9 +72,6 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatal("mask must not leak the key prefix")
 	}
 
-	// 2. Switch substrate: register the target provider (data lives in
-	// providers.json — the one place), then move the POINTER. Applies
-	// live — the adapter the loop holds swaps.
 	if err := app.setProviderInfo(dashboard.ProviderEdit{ProviderInfo: dashboard.ProviderInfo{
 		Name: "new", Endpoint: fakeLLM.URL, DefaultModel: "m-v2",
 	}, APIKey: "sk-new-key-abcd"}); err != nil {
@@ -117,10 +107,6 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatalf("catalogue-only edit made %d inference probes, want 0", got-probes)
 	}
 
-	// 2b. A catalogue is not a functioning substrate. This is the exact
-	// live regression: /models listed the requested model, then every chat
-	// request returned an account/quota 429. The switch must be refused
-	// before config, provenance, or the live client moves.
 	listedDead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/models") {
 			w.Write([]byte(`{"data":[{"id":"listed-dead"}]}`))
@@ -136,7 +122,7 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.cfgMu.Lock()
-	app.cfg.LLM.Retries = -1 // this test exercises refusal, not retry timing
+	app.cfg.LLM.Retries = -1
 	app.cfgMu.Unlock()
 	seqBefore := app.ledger.LastSeq()
 	_, err = app.applyConfigChange(map[string]any{
@@ -153,9 +139,6 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatalf("substrate probe must never mint: seq %d -> %d", seqBefore, app.ledger.LastSeq())
 	}
 
-	// A retryable subscription throttle is still not a completed inference.
-	// The typed retry guidance survives in the refusal, but a working client
-	// is never replaced by a route that has not produced an answer.
 	throttled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`))
@@ -165,11 +148,12 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 	if err := os.WriteFile(subscriptionToken, []byte(`{"access_token":"oauth-token"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// An entry of the file: a token file of the operator's own is named on
-	// its entry in providers.json, never attached from the card (row 4.4).
+
 	if err := app.setProvider(providerEntry{
 		Name: "subscription", APIType: "anthropic", URL: throttled.URL,
 		Credential: "file:" + subscriptionToken, DefaultModel: "claude-opus-5",
+
+		CredentialOptions: map[string]string{"header_anthropic-version": configuredHeaders("anthropic")["anthropic-version"]},
 	}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -186,9 +170,6 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatalf("retryable substrate refusal minted: seq %d -> %d", seqBefore, app.ledger.LastSeq())
 	}
 
-	// 2c. Editing the selected provider changes the resolved substrate
-	// even though the pointer text stays the same. The same use-door must
-	// refuse a dead endpoint before providers.json or the client moves.
 	if err := app.setProviderInfo(dashboard.ProviderEdit{ProviderInfo: dashboard.ProviderInfo{
 		Name: "new", Endpoint: listedDead.URL, DefaultModel: "m-v2",
 	}, APIKey: "sk-new-key-abcd"}); err == nil || !strings.Contains(err.Error(), "cannot complete a minimal inference") {
@@ -219,7 +200,6 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatalf("dead file reload replaced the working substrate: cfg=%+v client=%s", current.LLM, app.llmSwap.Current().ModelName())
 	}
 
-	// 3. Witness change: saved, restart-required, honestly reported
 	st3, err := app.applyConfigChange(map[string]any{"witness.url": "https://witness.example"})
 	if err != nil {
 		t.Fatal(err)
@@ -228,16 +208,12 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatalf("witness change must be reported restart-required, got %v", st3.RestartRequired)
 	}
 
-	// 4. Substrate-owned paths: rejected
 	for _, path := range []string{"identity.ledger_path", "identity.key_path", "tools.cwd", "evil.unknown"} {
 		if _, err := app.applyConfigChange(map[string]any{path: "/tmp/x"}); err == nil {
 			t.Fatalf("%s must be rejected", path)
 		}
 	}
 
-	// 4b. Dashboard bind AND the HTTPS choice are operator-editable,
-	// restart-required. The socket serving this UI cannot rebind under
-	// itself, and it cannot change scheme under itself either.
 	stD, err := app.applyConfigChange(map[string]any{"dashboard.host": "0.0.0.0", "dashboard.port": 9090, "dashboard.tls": true})
 	if err != nil {
 		t.Fatalf("dashboard.host/port/tls are operator-settable: %v", err)
@@ -248,14 +224,11 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 	if dashboardCfg := app.configSnapshot().Dashboard; dashboardCfg.Host != "0.0.0.0" || dashboardCfg.Port != 9090 || !dashboardCfg.TLS {
 		t.Fatalf("dashboard bind/scheme not applied to config: %+v", dashboardCfg)
 	}
-	// A checkbox is a boolean. Anything else is a crafted message, and
-	// coercing it would turn a typo into a silent downgrade to plaintext.
+
 	if _, err := app.applyConfigChange(map[string]any{"dashboard.tls": "true"}); err == nil {
 		t.Fatal("dashboard.tls accepted a string; a non-boolean must be refused, not coerced")
 	}
 
-	// 5. Persisted: the saved config carries the POINTER — never
-	// provider data (that stays in providers.json).
 	saved, err := LoadConfig(filepath.Join(dir, "config.json"))
 	if err != nil {
 		t.Fatalf("saved config: %v", err)
@@ -271,18 +244,12 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 		t.Fatalf("saved config must carry applied changes: %+v %+v", saved.LLM, saved.Witness)
 	}
 
-	// 6. The DELETED config fields are gone from the whitelist too —
-	// provider data travels through provider_set, and a crafted
-	// config_set naming the old keys is rejected, never silently
-	// absorbed.
 	for _, gone := range []string{"llm.endpoint", "llm.api_key", "llm.thinking_budget", "llm.max_output_tokens", "llm.context_length", "llm.reasoning_effort"} {
 		if _, err := app.applyConfigChange(map[string]any{gone: "x"}); err == nil {
 			t.Fatalf("%s is provider data now — config_set must reject it", gone)
 		}
 	}
 
-	// 7. Bad values rejected: dangling pointer (refused BEFORE persist —
-	// the file must keep the working substrate), bad timeout, bad tz.
 	if _, err := app.applyConfigChange(map[string]any{"llm.provider": "ghost"}); err == nil {
 		t.Fatal("a pointer at no entry must be rejected")
 	}
@@ -300,9 +267,6 @@ func TestSetupAppliesAndSwaps(t *testing.T) {
 	}
 }
 
-// Auth-required discovery: 401-without-key is GUIDANCE (the form says
-// "enter a key"), 401-with-key says the key was rejected — never a raw
-// status in the birth form.
 func TestDiscoverAuthRequiredIsGuidance(t *testing.T) {
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
@@ -344,9 +308,6 @@ func TestConfigStateImagePolicyBelongsToItsResolvedProviderAndModel(t *testing.T
 	a.llmSwap = newSwappableLLM(client)
 	a.adoptRuntime(running, client)
 
-	// Desired configuration may precede activation. The Settings frame still
-	// describes its resolved pointer, not the active turn, so its image facts
-	// must come from that same provider/model rather than a second runtime read.
 	st := a.configState()
 	if st.LLM.Error != "" || st.LLM.ResolvedProvider != desired.Name || st.LLM.ResolvedModel != desired.DefaultModel {
 		t.Fatalf("the frame must retain its desired/resolved Settings semantics: %+v", st.LLM)
@@ -362,10 +323,6 @@ func TestConfigStateImagePolicyBelongsToItsResolvedProviderAndModel(t *testing.T
 	}
 }
 
-// THE SETTINGS PAGE SAYS WHERE THE PROMPT CEILING CAME FROM. An entry that
-// declares no window and whose provider discovered none runs on a fallback,
-// and the operator has to be able to see that on the page rather than in a
-// log line printed once at boot.
 func TestConfigStateNamesWhereThePromptBudgetCameFrom(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -482,11 +439,19 @@ func TestSubstrateChangeWorksBeforeLiveModeSelection(t *testing.T) {
 
 func TestPublishedConfigFollowsDiskWhenDirectorySyncFails(t *testing.T) {
 	cfg := defaultConfig()
+	cfg.Updates.Automatic = true
 	cfg.SourcePath = filepath.Join(t.TempDir(), "config.json")
 	if _, err := saveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 	a := New(cfg)
+	onDisk, err := LoadConfig(cfg.SourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.configSnapshot().Updates.Automatic || !onDisk.Updates.Automatic {
+		t.Fatal("fixture must start with automatic updates enabled both live and on disk")
+	}
 	syncErr := errors.New("injected directory sync failure")
 	persist := func(candidate *Config) (bool, error) {
 		published, err := saveConfig(candidate)
@@ -496,19 +461,46 @@ func TestPublishedConfigFollowsDiskWhenDirectorySyncFails(t *testing.T) {
 		return true, syncErr
 	}
 
-	_, err := a.applyConfigChangeWith(map[string]any{"updates.automatic": true}, persist)
+	_, err = a.applyConfigChangeWith(map[string]any{"updates.automatic": false}, persist)
 	if err == nil || !strings.Contains(err.Error(), "published and applied live") || !errors.Is(err, syncErr) {
 		t.Fatalf("got %v, want honest post-publication durability error", err)
 	}
-	if !a.configSnapshot().Updates.Automatic {
-		t.Fatal("live config did not follow the published file")
+	if a.configSnapshot().Updates.Automatic {
+		t.Fatal("automatic updates still enabled live after publication")
 	}
-	onDisk, err := LoadConfig(cfg.SourcePath)
+	onDisk, err = LoadConfig(cfg.SourcePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !onDisk.Updates.Automatic {
-		t.Fatal("candidate was not published to disk")
+	if onDisk.Updates.Automatic {
+		t.Fatal("automatic updates still enabled in the reloaded file")
+	}
+}
+
+func TestLoadConfigUpdatesAutomaticDefaultAndExplicitValues(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"absent_updates_object", "{}\n", true},
+		{"absent_automatic_field", `{"updates":{"check_interval_minutes":30}}` + "\n", true},
+		{"explicit_false", `{"updates":{"automatic":false}}` + "\n", false},
+		{"explicit_true", `{"updates":{"automatic":true}}` + "\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatalf("LoadConfig(%s): %v", tc.name, err)
+			}
+			if cfg.Updates.Automatic != tc.want {
+				t.Fatalf("%s: Updates.Automatic = %v, want %v", tc.name, cfg.Updates.Automatic, tc.want)
+			}
+		})
 	}
 }
 
@@ -528,14 +520,6 @@ func TestConfigPersistenceFailureLeavesMemoryUnchanged(t *testing.T) {
 	}
 }
 
-// The visible-output floor now lives in the resolver (the budgets are
-// provider-entry data): see TestResolveLLMVisibleFloorClamp.
-
-// The checkbox has to actually reach the listener, and it reaches it as
-// ONE value: tlsDirFor returns "" when HTTPS is unchecked, which Start
-// reads as "serve plaintext". A tlsDirFor that ignores the flag is the
-// worst shape this bug can take — the box saves, redisplays checked, and
-// changes nothing, so the operator believes they have TLS and does not.
 func TestTLSDirectoryFollowsTheHTTPSChoice(t *testing.T) {
 	var cfg Config
 	cfg.Identity.LedgerPath = filepath.Join(t.TempDir(), "ledger.db")

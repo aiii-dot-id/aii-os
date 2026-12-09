@@ -524,13 +524,16 @@ func (s *Store) StartWorkSessionWith(ctx context.Context, id, description string
 			return err
 		}
 	}
-	err = tx.Commit()
-	changed = true
-	if err == nil {
-		_, child := s.workRow(id)
-		ev = &WorkEvent{Kind: WorkStarted, ID: id, Project: s.activeProject, Actor: workActor(child)}
+	_, child, err := workRow(tx, id)
+	if err != nil {
+		return err
 	}
-	return err
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	changed = true
+	ev = &WorkEvent{Kind: WorkStarted, ID: id, Project: s.activeProject, Actor: workActor(child)}
+	return nil
 }
 
 func (s *Store) RecentPlan() (*WorkSession, bool, error) {
@@ -717,12 +720,14 @@ func (s *Store) DeliverWorkSession(ctx context.Context, id, result, evidence, re
 	if err = s.recordWorkChangeTx(ctx, tx, interaction.WorkChange{Session: id, Result: &result, Evidence: &evidence, EvidenceReadback: &readback}, interaction.TurnID(ctx), "Work result delivered"); err != nil {
 		return err
 	}
+	project, child, err := workRow(tx, id)
+	if err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
-		changed = true
 		return err
 	}
 	changed = true
-	project, child := s.workRow(id)
 	ev = &WorkEvent{Kind: WorkDelivered, ID: id, Project: project, Actor: workActor(child), Outcome: outcomeClass(result), Evidence: evidence}
 	return nil
 }
@@ -861,7 +866,11 @@ func (s *Store) TakeInDelivery(ctx context.Context, id string, ms int64, reason 
 	if err != nil {
 		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
 		return nil, nil
 	}
 	met := "delivery:" + id
@@ -899,11 +908,14 @@ func (s *Store) TakeInDelivery(ctx context.Context, id string, ms int64, reason 
 		}
 		ids = append(ids, w.id)
 	}
+	project, child, err := workRow(tx, id)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	changed = len(ids) > 0
-	project, child := s.workRow(id)
 	ev = &WorkEvent{Kind: WorkHarvested, ID: id, Project: project, Actor: workActor(child)}
 	return ids, nil
 }
@@ -1057,11 +1069,12 @@ func (s *Store) RecentWorkSessions(limit int) ([]WorkSession, error) {
 }
 
 func (s *Store) WorkSessionLastActivity(sessionID string) (time.Time, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var created sql.NullString
 
-	if err := s.db.QueryRow(`SELECT MAX(created_at) FROM conversations WHERE json_extract(details,'$.work.session') = ? OR json_extract(details,'$.work_session_id') = ?`, sessionID, sessionID).Scan(&created); err != nil {
+	ctx := context.Background()
+	if err := s.ReadWith(ctx, func(r Reader) error {
+		return r.QueryRowContext(ctx, `SELECT MAX(created_at) FROM conversations WHERE json_extract(details,'$.work.session') = ? OR json_extract(details,'$.work_session_id') = ?`, sessionID, sessionID).Scan(&created)
+	}); err != nil {
 		return time.Time{}, false, err
 	}
 	if !created.Valid || created.String == "" {

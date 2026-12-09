@@ -283,3 +283,72 @@ func (s *Store) withSchemaReport(t *testing.T, schema string) (ReconcileReport, 
 	})
 	return rep, err
 }
+
+// WHAT THE OPEN DROPPED IS KEPT AS FACTS FOR THE BOOT (B17). A store a later
+// version wrote, with a successor table holding two rows, an empty one, a
+// column holding one value and a view over the table, opened by this binary:
+// DroppedSuccessors names each, with what it held. An open that drops
+// nothing returns none, and nothing of it is written anywhere.
+func TestWhatAnOpenDroppedIsKeptForTheBoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aii.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.DroppedSuccessors(); len(got) != 0 {
+		t.Fatalf("a first open dropped something: %+v", got)
+	}
+	raw, err := schemaFS.ReadFile("schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := string(raw)
+	const emptyTally = "CREATE TABLE IF NOT EXISTS untallied (\n    -- provenance: ephemeral\n    -- successor-table: 0.2.1\n    id TEXT PRIMARY KEY\n);"
+	successor := strings.Replace(ours, "    prompt_tokens ", "    cache_hint TEXT, -- successor-column: 0.2.1\n    prompt_tokens ", 1) +
+		"\n" + successorTally + "\n" + emptyTally + "\nCREATE VIEW IF NOT EXISTS tallied AS SELECT n FROM tallies;\n"
+	if err := s.withSchema(t.Context(), successor, func() error { _, e := s.reconcileSchema(successor); return e }); err != nil {
+		t.Fatalf("the successor's reconcile: %v", err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO turn_metrics (ts_ms, calls, read_only, spawned, harvested, cache_hint) VALUES (1, 2, 0, 0, 0, 'warm')`,
+		`INSERT INTO turn_metrics (ts_ms, calls, read_only, spawned, harvested) VALUES (2, 1, 0, 0, 0)`,
+		`INSERT INTO tallies VALUES ('x', 1)`,
+		`INSERT INTO tallies VALUES ('y', 2)`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	back, err := New(path)
+	if err != nil {
+		t.Fatalf("this binary refused a store its successor wrote with marks: %v", err)
+	}
+	got := map[string]SuccessorDrop{}
+	for _, d := range back.DroppedSuccessors() {
+		got[d.Kind+" "+d.Name] = d
+	}
+	for key, want := range map[string]int64{"table tallies": 2, "table untallied": 0, "column turn_metrics.cache_hint": 1, "view tallied": 0} {
+		d, ok := got[key]
+		if !ok || d.Count != want {
+			t.Errorf("WHAT THE OPEN DROPPED IS NOT KEPT AS IT WAS: %s (want %d): %+v in %+v", key, want, d, back.DroppedSuccessors())
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("the open kept %d drops, want 4: %+v", len(got), back.DroppedSuccessors())
+	}
+	if err := back.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if d := again.DroppedSuccessors(); len(d) != 0 {
+		t.Errorf("an open that dropped nothing kept drops: %+v", d)
+	}
+}

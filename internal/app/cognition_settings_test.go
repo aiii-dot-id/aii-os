@@ -18,9 +18,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/identity"
 )
 
-// readBack is a configuration state read at a dotted key, as the Settings
-// page reads a save back (configValue in views/settings.js): the JSON the
-// page receives, walked by the key's parts. Absent is nil.
 func readBack(t *testing.T, st *dashboard.ConfigState, key string) any {
 	t.Helper()
 	raw, err := json.Marshal(st)
@@ -46,6 +43,7 @@ var cognitionDefaults = map[string]int{
 	"cognition.consolidate_spacing_seconds":   1800,
 	"cognition.consolidate_batch":             30,
 	"cognition.consolidate_max_ops":           32,
+	"cognition.facility_max_output_tokens":    8192,
 	"agency.outcome_window":                   512,
 	"agency.tool_outcome_min":                 3,
 	"agency.tool_outcome_window":              48,
@@ -76,27 +74,27 @@ var cognitionDefaults = map[string]int{
 	"agency.continuation_wall_seconds":        2700,
 	"agency.alarm_wall_seconds":               900,
 	"agency.harvest_wall_seconds":             900,
-	// Bounds as settings: the numbers the code carried, and the standing
-	// state's, which had none (provisional; its one place is the constant).
+
 	"agency.work_line_max_chars": 1000,
 	"prompt.standing_max_chars":  identity.DefaultStandingMaxChars,
 	"prompt.playbook_max_bytes":  2000,
 	"record.tool_result_runes":   4000,
 	"plugins.context_providers":  2,
 	"plugins.context_timeout_ms": 250,
-	// How a plugin's child is kept: the numbers the plugin host carried.
+
 	"plugins.runtime.stop_ms":            5000,
 	"plugins.runtime.hand_over_ms":       30000,
 	"plugins.runtime.session_control_ms": 5000,
 	"plugins.runtime.restart_attempts":   5,
+
+	"plugins.runtime.disk_floor_percent": 15,
+	"plugins.runtime.disk_floor_cap_mb":  2048,
 }
 
 func TestEachCognitionSettingRoundTripsFromTheFileThroughTheDoorAndIsRefusedOutsideItsBounds(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 
-	// Defaults: nothing written but the cadence, at sixty seconds and at
-	// the seeded six hundred.
 	if seeded := defaultConfig().Agency.RhythmSeconds; seeded != 600 {
 		t.Fatalf("rig: the seeded cadence is %d", seeded)
 	}
@@ -108,7 +106,7 @@ func TestEachCognitionSettingRoundTripsFromTheFileThroughTheDoorAndIsRefusedOuts
 		seen := map[string]bool{}
 		for _, s := range state.Cognition.Settings {
 			if s.Card != "" {
-				continue // drawn by its own card (limits.go), not the Cognition card
+				continue
 			}
 			seen[s.Key] = true
 			want, ok := cognitionDefaults[s.Key]
@@ -144,13 +142,12 @@ func TestEachCognitionSettingRoundTripsFromTheFileThroughTheDoorAndIsRefusedOuts
 		}
 	}
 
-	// config.json → read-back: a value of each, as an operator writes it.
 	written := map[string]int{}
 	file := map[string]any{"prompt": map[string]any{"recent_turns": 20}, "cognition": map[string]any{"morning_brief_at": "06:45"}}
 	for key, def := range cognitionDefaults {
 		v := def + 1
 		if key == "cognition.consolidate_spacing_seconds" {
-			v = 2400 // longer than the cadence written beside it
+			v = 2400
 		}
 		written[key] = v
 		setDotted(file, key, v)
@@ -174,10 +171,9 @@ func TestEachCognitionSettingRoundTripsFromTheFileThroughTheDoorAndIsRefusedOuts
 		t.Errorf("the brief's hour written 06:45 reads back %v", got)
 	}
 
-	// door → file → read-back, live.
 	change := map[string]any{briefAtKey: "off"}
 	for key, def := range cognitionDefaults {
-		change[key] = float64(def + 2) // as JSON numbers arrive from the page
+		change[key] = float64(def + 2)
 	}
 	change["cognition.consolidate_spacing_seconds"] = float64(3000)
 	st, err = a.applyConfigChange(change)
@@ -207,16 +203,15 @@ func TestEachCognitionSettingRoundTripsFromTheFileThroughTheDoorAndIsRefusedOuts
 		}
 	}
 
-	// Out of bounds: refused with the bounds, nothing changed.
 	before := a.configSnapshot()
 	for _, s := range cognitionSettings {
 		bads := []int{s.min - 1, s.max + 1}
 		if s.floor != "" {
-			bads = append(bads, max(1, s.def(before).N/100)) // the default with two digits dropped
+			bads = append(bads, max(1, s.def(before).N/100))
 		}
 		for _, bad := range bads {
 			if bad == 0 && s.zero {
-				continue // zero is the default, not out of bounds
+				continue
 			}
 			_, err := a.applyConfigChange(map[string]any{s.key: float64(bad)})
 			bounds := fmt.Sprintf("between %d and %d", s.min, s.max)
@@ -250,8 +245,6 @@ func TestEachCognitionSettingRoundTripsFromTheFileThroughTheDoorAndIsRefusedOuts
 		t.Errorf("the brief's hour moved across refused changes: %q", after.Cognition.MorningBriefAt)
 	}
 
-	// Null clears a setting whose zero is the default, and the spacing then
-	// follows the cadence again.
 	st, err = a.applyConfigChange(map[string]any{"cognition.consolidate_spacing_seconds": nil, "agency.rhythm_seconds": float64(1800)})
 	if err != nil {
 		t.Fatal(err)
@@ -359,11 +352,7 @@ func TestTheRhythmsSettingsApplyAtOnceOnALiveIdentity(t *testing.T) {
 	if _, every, _ := alarm("life", cognitive.ReflectSelfModelAlarm); every != 20 {
 		t.Errorf("the portrait's alarm repeats every %d pulses; 100 lived minutes at a 300-second pulse is 20", every)
 	}
-	// Off, the brief's alarm stands, held out of the clock's reach: its row
-	// is what holds the name "morning_brief" against a timer of the
-	// identity's own, and a firing that was already under way is accepted
-	// and holds it again. (That such a firing writes no brief is held where
-	// a model answers: internal/cognitive, and brief_alarm_owed_test.go.)
+
 	if deadline, _, ok := alarm("wall", "morning_brief"); !ok || time.Until(time.UnixMilli(deadline)) < 50*365*24*time.Hour {
 		t.Errorf("the brief was turned off: its alarm's row there %v, due %s; want it there and out of the clock's reach", ok, time.UnixMilli(deadline).UTC().Format("2006-01-02"))
 	}
@@ -383,8 +372,100 @@ func TestTheRhythmsSettingsApplyAtOnceOnALiveIdentity(t *testing.T) {
 	}
 }
 
-// EVERY NUMBER THE HOST HOLDS HAS A PLACE ON TECHNICAL, in words: a setting
-// the table gains and no panel lists would be settable nowhere on the page.
+func extractJSExportArray(src, constName string) (string, bool) {
+	marker := "export const " + constName + " = ["
+	start := strings.Index(src, marker)
+	if start < 0 {
+		return "", false
+	}
+	pos := start + len(marker) - 1
+	depth := 0
+	var quote byte
+	for i := pos; i < len(src); i++ {
+		c := src[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(src) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return src[pos : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func checkTechnicalSettingPlaces(reflectionJS, limitsJS, settingNamesJS, wordsJS string, settings []cognitionSetting) []string {
+	var errs []string
+	var rendered strings.Builder
+
+	reflMapMatch := regexp.MustCompile(`REFLECTION_GROUPS\.slice\(1\)\.map\(\(\[[^,\]]+,\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\]\)\s*=>\s*groupHTML\([^,]+,\s*fields\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\)\)`).FindStringSubmatch(reflectionJS)
+	reflImported := strings.Contains(reflectionJS, "import { REFLECTION_GROUPS } from './setting-names.js';")
+	reflRendered := strings.Contains(reflectionJS, "settingHTML(") &&
+		strings.Contains(reflectionJS, "fields(REFLECTION_GROUPS[0][1])") &&
+		reflMapMatch != nil && reflMapMatch[1] == reflMapMatch[2]
+	if !reflImported || !reflRendered {
+		errs = append(errs, "reflection.js does not import and render REFLECTION_GROUPS from ./setting-names.js")
+	} else if body, ok := extractJSExportArray(settingNamesJS, "REFLECTION_GROUPS"); !ok {
+		errs = append(errs, "setting-names.js does not export REFLECTION_GROUPS")
+	} else {
+		rendered.WriteString(body)
+		rendered.WriteByte('\n')
+	}
+
+	limMapMatch := regexp.MustCompile(`LIMIT_GROUPS\.map\(\(\[[^,\]]+,\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\],\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\)\s*=>\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*===\s*2\s*\?\s*kept\s*:\s*groupHTML\([^,]+,\s*fields\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)`).FindStringSubmatch(limitsJS)
+	limImported := strings.Contains(limitsJS, "import { LIMIT_GROUPS } from './setting-names.js';")
+	limRendered := strings.Contains(limitsJS, "settingHTML(") &&
+		strings.Contains(limitsJS, "fields(LIMIT_GROUPS[2][1])") &&
+		limMapMatch != nil && limMapMatch[1] == limMapMatch[4] && limMapMatch[2] == limMapMatch[3]
+	if !limImported || !limRendered {
+		errs = append(errs, "limits.js does not import and render LIMIT_GROUPS from ./setting-names.js")
+	} else if body, ok := extractJSExportArray(settingNamesJS, "LIMIT_GROUPS"); !ok {
+		errs = append(errs, "setting-names.js does not export LIMIT_GROUPS")
+	} else {
+		rendered.WriteString(body)
+		rendered.WriteByte('\n')
+	}
+
+	groups := rendered.String()
+	for _, set := range settings {
+		if set.key == "prompt.max_tokens" {
+			if !strings.Contains(limitsJS, "'"+set.key+"'") {
+				errs = append(errs, set.key+" is not on the limits panel")
+			}
+			continue
+		}
+		m := regexp.MustCompile(`\['` + regexp.QuoteMeta(set.key) + `', '([a-zA-Z]+)'\]`).FindStringSubmatch(groups)
+		if m == nil {
+			errs = append(errs, set.key+" has no place on Technical")
+			continue
+		}
+		if !strings.Contains(wordsJS, m[1]+": \"") {
+			errs = append(errs, fmt.Sprintf("%s names words %q that do not exist", set.key, m[1]))
+		}
+	}
+	return errs
+}
+
 func TestEverySettingHasAPlaceOnTechnical(t *testing.T) {
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join("..", "dashboard", "static", name))
@@ -393,22 +474,56 @@ func TestEverySettingHasAPlaceOnTechnical(t *testing.T) {
 		}
 		return string(data)
 	}
-	panels := read("views/settings/technical/reflection.js") + read("views/settings/technical/limits.js")
-	words := read("strings/settings-technical-forms.js")
-	for _, set := range cognitionSettings {
-		if set.key == "prompt.max_tokens" { // the request budget, drawn with its own field
-			if !strings.Contains(read("views/settings/technical/limits.js"), "'"+set.key+"'") {
-				t.Errorf("%s is not on the limits panel", set.key)
-			}
-			continue
-		}
-		m := regexp.MustCompile(`\['` + regexp.QuoteMeta(set.key) + `', '([a-zA-Z]+)'\]`).FindStringSubmatch(panels)
-		if m == nil {
-			t.Errorf("%s has no place on Technical", set.key)
-			continue
-		}
-		if !strings.Contains(words, m[1]+": \"") {
-			t.Errorf("%s names words %q that do not exist", set.key, m[1])
-		}
+	reflectionJS := read("views/settings/technical/reflection.js")
+	limitsJS := read("views/settings/technical/limits.js")
+	settingNamesJS := read("views/settings/technical/setting-names.js")
+	wordsJS := read("strings/settings-technical-forms.js")
+
+	for _, msg := range checkTechnicalSettingPlaces(reflectionJS, limitsJS, settingNamesJS, wordsJS, cognitionSettings) {
+		t.Error(msg)
 	}
+
+	t.Run("control_removed_setting_or_unrendered_group_fails", func(t *testing.T) {
+		withoutRefl := strings.Replace(settingNamesJS, "['agency.rhythm_seconds', 'cadence']", "", 1)
+		if withoutRefl == settingNamesJS {
+			t.Fatal("rig: could not remove agency.rhythm_seconds from setting-names.js")
+		}
+		errs := checkTechnicalSettingPlaces(reflectionJS, limitsJS, withoutRefl, wordsJS, cognitionSettings)
+		if !strings.Contains(strings.Join(errs, "\n"), "agency.rhythm_seconds has no place on Technical") {
+			t.Fatalf("removing agency.rhythm_seconds did not fail as expected: %v", errs)
+		}
+
+		withoutLim := strings.Replace(settingNamesJS, "['agency.turn_token_budget', 'turnTokens']", "", 1)
+		if withoutLim == settingNamesJS {
+			t.Fatal("rig: could not remove agency.turn_token_budget from setting-names.js")
+		}
+		errs = checkTechnicalSettingPlaces(reflectionJS, limitsJS, withoutLim, wordsJS, cognitionSettings)
+		if !strings.Contains(strings.Join(errs, "\n"), "agency.turn_token_budget has no place on Technical") {
+			t.Fatalf("removing agency.turn_token_budget did not fail as expected: %v", errs)
+		}
+
+		brokenRefl := strings.Replace(reflectionJS, "import { REFLECTION_GROUPS } from './setting-names.js';", "", 1)
+		errs = checkTechnicalSettingPlaces(brokenRefl, limitsJS, settingNamesJS, wordsJS, cognitionSettings)
+		if !strings.Contains(strings.Join(errs, "\n"), "reflection.js does not import and render REFLECTION_GROUPS") {
+			t.Fatalf("dropping REFLECTION_GROUPS import did not fail as expected: %v", errs)
+		}
+
+		omittedReflFields := strings.Replace(reflectionJS, "groupHTML(title, fields(rows))", "groupHTML(title, '')", 1)
+		if omittedReflFields == reflectionJS {
+			t.Fatal("rig: could not remove fields(rows) from reflection.js map")
+		}
+		errs = checkTechnicalSettingPlaces(omittedReflFields, limitsJS, settingNamesJS, wordsJS, cognitionSettings)
+		if !strings.Contains(strings.Join(errs, "\n"), "reflection.js does not import and render REFLECTION_GROUPS") {
+			t.Fatalf("omitting fields(rows) in reflection.js did not fail as expected: %v", errs)
+		}
+
+		omittedLimFields := strings.Replace(limitsJS, "groupHTML(title, fields(rows) +", "groupHTML(title, '' +", 1)
+		if omittedLimFields == limitsJS {
+			t.Fatal("rig: could not remove fields(rows) from limits.js map")
+		}
+		errs = checkTechnicalSettingPlaces(reflectionJS, omittedLimFields, settingNamesJS, wordsJS, cognitionSettings)
+		if !strings.Contains(strings.Join(errs, "\n"), "limits.js does not import and render LIMIT_GROUPS") {
+			t.Fatalf("omitting fields(rows) in limits.js did not fail as expected: %v", errs)
+		}
+	})
 }

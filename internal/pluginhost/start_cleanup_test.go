@@ -373,7 +373,7 @@ func TestANativeCallPastItsDeadlineLeavesItsActivationRetirable(t *testing.T) {
 	if err := st.PluginKVPut(store.PluginScope{PluginID: id}, "probe", strings.Repeat("x", 600<<10), false, 4, 1<<20); err != nil {
 		t.Fatal(err)
 	}
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindTestGrant(t, pkg, roots, broker.Grant{KV: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}

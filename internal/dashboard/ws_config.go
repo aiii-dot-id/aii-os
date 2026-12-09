@@ -45,7 +45,7 @@ func (s *Server) wsConfigSet(ctx context.Context, conn carrier, cl *wsClient, ms
 				s.broadcastAsksIfNaming(want)
 				return
 			}
-			s.sendMsg(ctx, conn, ServerMessage{RequestID: reqID, Type: "config", Config: state})
+			s.sendConfig(ctx, conn, reqID, savedReading(h, state))
 			s.BroadcastConfig()
 			s.BroadcastStatus()
 			s.broadcastAsksIfNaming(want)
@@ -58,7 +58,7 @@ func (s *Server) wsConfigSet(ctx context.Context, conn carrier, cl *wsClient, ms
 		s.broadcastAsksIfNaming(msg.Config)
 		return
 	}
-	s.sendMsg(ctx, conn, ServerMessage{RequestID: msg.RequestID, Type: "config", Config: state})
+	s.sendConfig(ctx, conn, msg.RequestID, savedReading(h, state))
 
 	s.BroadcastConfig()
 	s.BroadcastStatus()
@@ -163,4 +163,19 @@ func (s *Server) wsThemeSet(ctx context.Context, conn carrier, msg ClientMessage
 	s.sendMsg(ctx, conn, ServerMessage{RequestID: msg.RequestID, Type: "theme", Theme: s.themeBytes()})
 	others := s.conns(func(c carrier, _ *wsClient) bool { return c != conn })
 	s.fanOut(ctx, others, s.themeMessage())
+}
+
+func savedReading(h *WSHandler, saved *ConfigState) func() *ConfigState {
+	return func() *ConfigState {
+		if h.GetConfig == nil || saved == nil {
+			return saved
+		}
+		st := h.GetConfig()
+		if st == nil {
+			return saved
+		}
+		st.RestartRequired = saved.RestartRequired
+		st.LLM.Answered = saved.LLM.Answered
+		return st
+	}
 }

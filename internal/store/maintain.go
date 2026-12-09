@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
+
+var ErrIncompleteCheck = errors.New("check incomplete")
 
 func (s *Store) QuickCheck() error {
 	s.mu.RLock()
@@ -38,6 +41,9 @@ func (s *Store) QuickCheck() error {
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("quick_check found damage: %s", strings.Join(problems, "; "))
+	}
+	if s.readOnly {
+		return fmt.Errorf("%w: quick_check found no damage in what it ran, but a read-only handle does not evaluate CHECK constraints; check a writable copy of the file to evaluate them, leaving the original as it is", ErrIncompleteCheck)
 	}
 	return nil
 }
@@ -124,10 +130,8 @@ func (s *Store) HousekeepOptimized(ctx context.Context, optimization Compression
 		return "", fmt.Errorf("optimize: %w", err)
 	}
 
-	var busy, logPages, checkpointed int
-	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").
-		Scan(&busy, &logPages, &checkpointed); err != nil {
-
+	busy, checkpointed, err := tryWALCheckpoint(ctx, conn)
+	if err != nil {
 		return "", fmt.Errorf("wal checkpoint: %w", err)
 	}
 
@@ -169,6 +173,27 @@ func (s *Store) HousekeepOptimized(ctx context.Context, optimization Compression
 }
 
 const pluginReceiptRetention = 90 * 24 * time.Hour
+
+func tryWALCheckpoint(ctx context.Context, conn *sql.Conn) (busy, checkpointed int, err error) {
+	var previous, logPages int
+	if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&previous); err != nil {
+		return 0, 0, err
+	}
+	if previous != 0 {
+		defer func() {
+			_, restoreErr := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA busy_timeout="+strconv.Itoa(previous))
+			if restoreErr != nil {
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+				err = errors.Join(err, fmt.Errorf("restore busy_timeout: %w", restoreErr))
+			}
+		}()
+		if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+			return 0, 0, err
+		}
+	}
+	err = conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+	return busy, checkpointed, err
+}
 
 func prunePluginReceipts(ctx context.Context, conn *sql.Conn, now time.Time) (int64, error) {
 	res, err := conn.ExecContext(ctx, `DELETE FROM plugin_receipts WHERE julianday(created_at) < julianday(?)`,

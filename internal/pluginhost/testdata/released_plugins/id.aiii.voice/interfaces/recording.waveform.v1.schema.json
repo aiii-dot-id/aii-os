@@ -1,0 +1,98 @@
+[{
+    "id": "recording.delete",
+    "summary": "Delete one private WAV by an exact recording_id from its save receipt or list, even when the listing is truncated; operator confirmation required.",
+    "input": "schemas/recording-delete.input.json",
+    "output": "schemas/recording-delete.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "recording",
+    "keywords": [
+      "voice",
+      "private waveform",
+      "speaker diagnostics"
+    ],
+    "examples": [
+      "{\"recording_id\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "recording.list",
+    "summary": "List bounded private WAV identifiers and sizes, with truncated=true for an incomplete inventory; never returns audio.",
+    "input": "schemas/recording-list.input.json",
+    "output": "schemas/recording-list.output.json",
+    "effects": "read.internal",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 131072,
+    "family": "recording",
+    "keywords": [
+      "voice",
+      "private waveform",
+      "speaker diagnostics"
+    ],
+    "examples": [
+      "{}"
+    ]
+  },{
+    "id": "recording.prune",
+    "summary": "After operator confirmation, remove only expired interrupted private recording and speaker-store uploads; active or unrecognized files are retained.",
+    "input": "schemas/recording-prune.input.json",
+    "output": "schemas/recording-prune.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "recording",
+    "keywords": [
+      "voice",
+      "private waveform",
+      "speaker diagnostics"
+    ],
+    "examples": [
+      "{}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "recording.record",
+    "summary": "Save the last buffered microphone recording to a private WAV file now and return its receipt. No STT final, pre-arming, or separate confirmation required.",
+    "input": "schemas/recording-record.input.json",
+    "output": "schemas/recording.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "recording",
+    "keywords": [
+      "voice",
+      "private waveform",
+      "speaker diagnostics"
+    ],
+    "examples": [
+      "{}"
+    ]
+  },{
+    "id": "recording.status",
+    "summary": "Read the state and private receipt of the most recent waveform recording; never returns audio.",
+    "input": "schemas/recording-status.input.json",
+    "output": "schemas/recording.output.json",
+    "effects": "read.internal",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "recording",
+    "keywords": [
+      "voice",
+      "private waveform",
+      "speaker diagnostics"
+    ],
+    "examples": [
+      "{}"
+    ]
+  }]

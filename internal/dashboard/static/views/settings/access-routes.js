@@ -4,11 +4,12 @@ import { configResult, savebarHTML, sendConfigChanges } from './save.js';
 import { pendingSlot } from '../../pending.js';
 import { S } from '../../state.js';
 import { esc, fill } from '../../util.js';
+import { morphElement, afterMorph } from '../../dom.js';
 import { query, send } from '../../ws.js';
 import W from '../../strings/settings-access.js';
 import WP from '../../strings/settings-phone.js';
 
-const nameOf = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+const nameOf = () => (S.stats && S.stats.name) || '';
 export const say = (text, slots) => {
   const out = fill(text, { name: nameOf() || W.unnamed, ...slots });
   return out.charAt(0).toUpperCase() + out.slice(1);
@@ -57,7 +58,7 @@ export function routeHTML(p, c) {
   else note = W.routeRelayPort;
   if (short && mode === 'relay') html += '<p class="settings-access__bad" data-route-token-short data-announce>' + esc(W.routeSignInShort) + '</p>';
   return html + '<div class="settings-access__part" data-route-controls data-edit-form><select class="settings-access__select" id="cfg-route">' + options + '</select>' +
-    '<p class="settings-access__hint" data-route-note>' + esc(note) + '</p>' + (relays && relays.length ? '<p class="settings-access__hint">' + esc(W.routeRelayHint) + '</p>' : '') + ask +
+    '<p class="settings-access__hint" data-route-note>' + esc(note) + '</p><p class="settings-access__hint" data-route-public-log>' + esc(W.publishedNamePublic) + '</p>' + (relays && relays.length ? '<p class="settings-access__hint">' + esc(W.routeRelayHint) + '</p>' : '') + ask +
     '<p class="settings-access__warn" data-route-move data-announce hidden></p>' +
     directAddressesHTML(p) +
     savebarHTML('route', '', { label: W.useRoute }) + '</div></div>';
@@ -216,36 +217,39 @@ export function openElsewhereEnd() {
 }
 
 export function wireOpenElsewhere(root) {
+  let was = null;
   if (offAsked && configResult && configResult.section === 'route' && configResult.kind) {
     offAsked = false;
     offSaid = configResult.kind === 'bad' ? { bad: true, text: fill(W.routeNotChanged, { reason: stripEnd(configResult.text) }) } : { bad: false, text: W.offRelay };
-    const was = root.querySelector('[data-open-how]');
-    if (was && S.config) was.outerHTML = howItWorksHTML(S.config.public_name || {}, S.config);
+    was = root.querySelector('[data-open-how]');
+    if (was && S.config) morphElement(was, howItWorksHTML(S.config.public_name || {}, S.config));
   }
   const told = () => JSON.stringify(openFlow && [openFlow.said, openFlow.bad, openFlow.running, openFlow.needsMove, openFlow.code && openFlow.code.id]);
   const before = told();
   openElsewhereAdvance();
   const box = root.querySelector('[data-open-elsewhere]');
-  if (box && told() !== before && S.config) box.outerHTML = openElsewhereHTML(S.config.public_name || {}, S.config);
-  root.querySelectorAll('[data-open-own]').forEach(d => { d.ontoggle = () => { ownOpen = d.open; }; });
-  root.querySelectorAll('[data-open-how]').forEach(d => { d.ontoggle = () => { howOpen = d.open; }; });
-  root.querySelectorAll('[data-open-elsewhere-act]').forEach(btn => {
-    btn.onclick = () => {
-      const act = btn.dataset.openElsewhereAct;
-      if (act === 'done') { ownOpen = false; openElsewhereEnd(); renderSettings(); return; }
-      if (act === 'off') {
-        openElsewhereEnd();
-        offSaid = { bad: false, text: W.goingOffRelay }; offAsked = true;
-        sendConfigChanges('route', { 'certificate.route_mode': 'direct' });
+  if (box && told() !== before && S.config) morphElement(box, openElsewhereHTML(S.config.public_name || {}, S.config));
+  afterMorph([was, box], () => {
+    root.querySelectorAll('[data-open-own]').forEach(d => { d.ontoggle = () => { ownOpen = d.open; }; });
+    root.querySelectorAll('[data-open-how]').forEach(d => { d.ontoggle = () => { howOpen = d.open; }; });
+    root.querySelectorAll('[data-open-elsewhere-act]').forEach(btn => {
+      btn.onclick = () => {
+        const act = btn.dataset.openElsewhereAct;
+        if (act === 'done') { ownOpen = false; openElsewhereEnd(); renderSettings(); return; }
+        if (act === 'off') {
+          openElsewhereEnd();
+          offSaid = { bad: false, text: W.goingOffRelay }; offAsked = true;
+          sendConfigChanges('route', { 'certificate.route_mode': 'direct' });
+          renderSettings();
+          return;
+        }
+        if (claimDeclined(S.config && S.config.public_name)) return;
+        const own = act === 'own' ? ((document.getElementById('cfg-open-own') || {}).value || '').trim() : '';
+        if (act === 'own' && !own) return;
+        startOpenElsewhere(act, own);
         renderSettings();
-        return;
-      }
-      if (claimDeclined(S.config && S.config.public_name)) return;
-      const own = act === 'own' ? ((document.getElementById('cfg-open-own') || {}).value || '').trim() : '';
-      if (act === 'own' && !own) return;
-      startOpenElsewhere(act, own);
-      renderSettings();
-    };
+      };
+    });
   });
 }
 

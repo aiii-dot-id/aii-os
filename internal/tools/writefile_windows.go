@@ -3,7 +3,7 @@
 package tools
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"syscall"
 )
@@ -19,7 +19,7 @@ func openToWrite(path string, perm os.FileMode, create bool) (*os.File, os.FileI
 	}
 	st, err := f.Stat()
 	if err == nil && !st.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file — write refused", path)
+		err = errors.New("the path is not a regular file — write refused")
 	}
 	if err != nil {
 		f.Close()

@@ -1,4 +1,5 @@
 import { S } from '../../state.js';
+import { morphHTML, patchChildren } from '../../dom.js';
 import { setWords } from '../../components/in-words/in-words.js';
 import { locationKey } from '../../interaction-display.js';
 import { appendThread, scrollThread, currentPages, workOfTurn } from './thread.js';
@@ -14,7 +15,7 @@ const notes = new Map();
 const SETTLED_KEPT = 32;
 
 const refKey = r => JSON.stringify([r.identity || '', r.source || '', r.incarnation || '', r.id || '']);
-const theirs = () => { const n = S.stats?.name || ''; return n && n !== 'Unnamed' ? n : CHAT.yourIdentity; };
+const theirs = () => { const n = S.stats?.name || ''; return n || CHAT.yourIdentity; };
 const named = s => s.replace('{name}', theirs());
 
 export function receiveDraft(d) {
@@ -47,7 +48,7 @@ function draw() {
     el = document.createElement('div');
     el.className = 'msg identity reply-draft';
     el.dataset.replyDraft = '';
-    el.innerHTML = '<div class="who"></div><div class="body"></div><div class="reply-draft__more"></div><div class="reply-draft__withdrawn"></div>';
+    morphHTML(el, '<div class="who"></div><div class="body"></div><div class="reply-draft__more"></div><div class="reply-draft__withdrawn"></div>');
   }
   el.querySelector('.who').textContent = theirs();
   const text = draft.kept + (draft.kept && draft.current ? '\n\n' : '') + draft.current;
@@ -71,7 +72,7 @@ function withdrawnInto(box, withdrawals) {
     p.textContent = named(W.why[why] || W.why.provider);
     parts.push(del, p);
   }
-  box.replaceChildren(...parts);
+  patchChildren(box, ...parts);
 }
 
 function clear() {

@@ -7,6 +7,6 @@ import (
 	"runtime"
 )
 
-func freeDiskAt(string) (int64, error) {
-	return 0, fmt.Errorf("free disk is not measured on %s", runtime.GOOS)
+func freeDiskAt(string) (free, total int64, err error) {
+	return 0, 0, fmt.Errorf("free disk is not measured on %s", runtime.GOOS)
 }

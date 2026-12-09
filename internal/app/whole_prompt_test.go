@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -79,6 +80,9 @@ func renderShape(t *testing.T, s requestShape, sent sentRequest) renderedShape {
 	fmt.Fprintf(&b, "# %s: %s\n\n", s.name, s.about)
 	for _, p := range parts {
 		p.text = pin(p.text)
+		if p.role == "tool" {
+			p.text = pinToolElapsed(p.text)
+		}
 		for i := range p.calls {
 			p.calls[i] = pin(p.calls[i])
 		}
@@ -104,6 +108,24 @@ func renderShape(t *testing.T, s requestShape, sent sentRequest) renderedShape {
 	}
 	r.golden = b.String()
 	return r
+}
+
+// The last status line in a tool result is appended by the host. Pin only
+// its elapsed clock to the fixture's 0s; counters, token and time budgets,
+// tool output and any reflection following the line remain in the golden.
+var goldenToolElapsed = regexp.MustCompile(`^(\[status · calls [^\]\n]+ · tokens [0-9]+(?: of [0-9]+)? · )((?:[0-9]+h)?(?:[0-9]+m)?[0-9]+s)(?: of (?:[0-9]+h)?(?:[0-9]+m)?[0-9]+s)?\]`)
+
+func pinToolElapsed(text string) string {
+	start := strings.LastIndex(text, "\n[status · calls ")
+	if start < 0 {
+		return text
+	}
+	start++
+	pos := goldenToolElapsed.FindStringSubmatchIndex(text[start:])
+	if pos == nil {
+		return text
+	}
+	return text[:start+pos[4]] + "0s" + text[start+pos[5]:]
 }
 
 // chatParts reads a chat-completions body: each message whole, with its
@@ -451,4 +473,21 @@ func promptDiff(want, got string) string {
 		b.WriteString("  " + l + "\n")
 	}
 	return b.String()
+}
+
+func TestGoldenPinsOnlyTheHostToolStatusElapsed(t *testing.T) {
+	const line = "[status · calls 2: 1 ok, 1 failed · declared 3, 2 spent since, 1 remain · tokens 15 of 600000 · "
+	const output = "A file says 8s.\n" + line + "7s]\nSecond line of the file."
+	const after = " of 5m0s]\nReflect (METHOD.md, step 3): take 7s."
+	for _, duration := range []string{"0s", "9s", "1m14s", "1h2m3s"} {
+		got := pinToolElapsed(output + "\n" + line + duration + after)
+		if want := output + "\n" + line + "0s" + after; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	for _, text := range []string{"A file says 17s.", "result\n" + line + "today]", "result\n[status · calls 2 · 3s]"} {
+		if got := pinToolElapsed(text); got != text {
+			t.Fatalf("unexpected rewrite: %q", got)
+		}
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/filelock"
+	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 	"github.com/aiii-dot-id/aii-os/internal/plugstore"
 )
 
@@ -187,7 +188,7 @@ func removeSteps(dir string, step func() bool) (Removal, error) {
 
 func isTempOf(name string, names []string) bool {
 	for _, n := range names {
-		if strings.HasPrefix(name, "."+n+".tmp-") {
+		if strings.HasPrefix(name, fileperm.StagingPrefix(n)) {
 			return true
 		}
 	}

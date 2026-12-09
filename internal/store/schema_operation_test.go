@@ -384,7 +384,7 @@ func TestSchemaUpgradeRestoreValidatesDeclaredConversion(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, captured, err := InspectCopy(t.Context(), path)
+	_, captured, err := InspectCopy(t.Context(), path, filepath.Join(t.TempDir(), "integrity"))
 	if err != nil {
 		t.Fatal(err)
 	}

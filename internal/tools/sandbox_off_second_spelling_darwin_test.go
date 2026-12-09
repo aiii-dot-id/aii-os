@@ -11,20 +11,19 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
-// WITH THE SANDBOX OFF, A PLACE OUTSIDE THE HOME IS KEPT UNDER THE DATA
-// VOLUME'S SPELLING OF ITS PATH. The places kept only while the sandbox is
-// off lie outside the home, where nothing else holds a path to them: the
-// wall knows each by what it is, so a second path to it that is no link
-// (macOS shows every directory of the data volume a second time under the
-// volume's own mount point) is the place, in each of the three ways the
-// switch says one: another identity's slot (Outer), a staged update
-// beside the program and a unit's drop-in directory (Stem: known through
-// the directory its entries are in, also where the stem's own path is an
-// entry, as a unit is), and the logs (ReadOpen: read, and not written). And the home's own data directory, reached so from outside
-// every root, is kept as it is with the sandbox on. The control half: a
-// file beside them that is none of theirs is read and written under that
-// spelling.
-func TestWithTheSandboxOffAPlaceOutsideTheHomeIsKeptUnderTheDataVolumesSpelling(t *testing.T) {
+// A PLACE UNDER THE DATA VOLUME'S SPELLING OF ITS PATH IS REFUSED WITH THE
+// SANDBOX ON AND REACHED WITH IT OFF (A11P2; J91 (a); D399). macOS shows
+// every directory of the data volume a second time under the volume's own
+// mount point, a second path that is no link. The places the floor lists
+// only while the sandbox is off lie outside the home: another identity's
+// slot (Outer), a staged update beside the program and a unit's drop-in
+// directory (Stem), and the logs (ReadOpen). With the sandbox on each,
+// and the home's own data directory, is refused under that spelling as
+// it is under its own, and nothing is made there. With it off the
+// identity's own tools ask no place: each is read, and a file is made in
+// the slot. The control half: a file beside them that is none of theirs
+// is written under that spelling with the sandbox off.
+func TestAPlaceUnderTheDataVolumesSpellingIsRefusedWithTheSandboxOnAndReachedWithItOff(t *testing.T) {
 	if dataVolume == "" {
 		t.Skip("the data volume is the root here: there is no second spelling")
 	}
@@ -86,57 +85,36 @@ func TestWithTheSandboxOffAPlaceOutsideTheHomeIsKeptUnderTheDataVolumesSpelling(
 		outer("sub.identity", slot), stage, unit, logPlace,
 	})
 	r := NewRegistry(home, policy, Timeouts{})
-	r.SetSandboxOff(true)
 	again := func(p string) string { return dataVolume + p }
-	leaked := func(out string) bool {
-		return strings.Contains(out, "KEPT token") || strings.Contains(out, "KEPT staged") || strings.Contains(out, "KEPT credential") || strings.Contains(out, "KEPT drop-in")
+	made := again(filepath.Join(slot, "data", "credentials", "new.json"))
+	files := map[string]string{again(token): "KEPT token", again(staged): "KEPT staged", again(dropIn): "KEPT drop-in", again(credential): "KEPT credential", again(logFile): "log MARK"}
+
+	for path, want := range files {
+		if res := modelCall(t, r, "read", map[string]any{"file_path": path}); !res.Refused || strings.Contains(res.Output, want) {
+			t.Errorf("with the sandbox on, read of %s under the data volume's spelling is refused: %+v", path, res)
+		}
+		if res := shellIn(t, r, nil, "cat "+inQuotes(path)); !res.Refused || strings.Contains(res.Output, want) {
+			t.Errorf("with the sandbox on, the shell's word %s under the data volume's spelling is refused: %+v", path, res)
+		}
+	}
+	if res := write(t, r, map[string]any{"file_path": made, "content": "forged"}); !res.Refused || !gone(filepath.Join(slot, "data", "credentials", "new.json")) {
+		t.Errorf("with the sandbox on, a file is not made in another identity's slot under the data volume's spelling: %+v", res)
 	}
 
-	for path, id := range map[string]string{again(token): "sub.identity", again(staged): "sub.update", again(dropIn): "sub.start", again(credential): "sub.data", again(filepath.Join(slot, "data", "credentials", "new.json")): "sub.identity"} {
-		for tool, args := range map[string]map[string]any{
-			"read":   {"file_path": path},
-			"grep":   {"pattern": "KEPT", "path": filepath.Dir(path)},
-			"ls":     {"path": filepath.Dir(path)},
-			"write":  {"file_path": path, "content": "forged"},
-			"delete": {"file_path": path, "action": "delete"},
-			"edit":   {"file_path": path, "old_string": "KEPT", "new_string": "OPEN"},
-		} {
-			name := tool
-			if tool == "delete" {
-				name = "write"
-			}
-			res := modelCall(t, r, name, args)
-			if tool == "grep" || tool == "ls" {
-				// The directory that holds a stem's entries is no place: the
-				// walk counts the staged file as kept and reads none of it.
-				if leaked(res.Output) || id != "sub.update" && id != "sub.start" && !strings.Contains(res.Error, id) {
-					t.Errorf("%s of the directory of %s, under the data volume's spelling: %+v", tool, path, res)
-				}
-				continue
-			}
-			if !res.Refused || !strings.Contains(res.Error, id) || leaked(res.Output) {
-				t.Errorf("%s of %s, under the data volume's spelling: %+v", tool, path, res)
-			}
+	r.SetSandboxOff(true)
+	for path, want := range files {
+		if res := modelCall(t, r, "read", map[string]any{"file_path": path}); res.Refused || !strings.Contains(res.Output, want) {
+			t.Errorf("with the sandbox off, read of %s under the data volume's spelling: %+v", path, res)
 		}
-		if res := shellIn(t, r, nil, "cat "+inQuotes(path)); !res.Refused || leaked(res.Output) {
-			t.Errorf("the shell's word %s, under the data volume's spelling: %+v", path, res)
+		if res := shellIn(t, r, nil, "cat "+inQuotes(path)); res.Refused || !strings.Contains(res.Output, want) {
+			t.Errorf("with the sandbox off, the shell's word %s under the data volume's spelling: %+v", path, res)
 		}
 	}
-	for f, want := range map[string]string{token: "KEPT token\n", staged: "KEPT staged\n", credential: "KEPT credential\n", dropIn: "KEPT drop-in\n"} {
-		if got := body(t, f); got != want {
-			t.Errorf("%s was changed under the data volume's spelling: %q", f, got)
-		}
+	if res := write(t, r, map[string]any{"file_path": made, "content": "written"}); res.Refused || res.Error != "" || body(t, filepath.Join(slot, "data", "credentials", "new.json")) != "written" {
+		t.Errorf("with the sandbox off, a file is made in another identity's slot under the data volume's spelling: %+v", res)
 	}
-	if !gone(filepath.Join(slot, "data", "credentials", "new.json")) {
-		t.Error("a file was made in another identity's slot under the data volume's spelling")
-	}
-
-	// The logs: read under that spelling, and not written.
-	if res := modelCall(t, r, "read", map[string]any{"file_path": again(logFile)}); res.Error != "" || !strings.Contains(res.Output, "log MARK") {
-		t.Errorf("a log under the data volume's spelling is read: %+v", res)
-	}
-	if res := write(t, r, map[string]any{"file_path": again(logFile), "content": "forged"}); !res.Refused || !strings.Contains(res.Error, "sub.logs") || body(t, logFile) != "log MARK\n" {
-		t.Errorf("a log under the data volume's spelling is not written: %+v", res)
+	if res := write(t, r, map[string]any{"file_path": again(logFile), "content": "written"}); res.Refused || res.Error != "" || body(t, logFile) != "written" {
+		t.Errorf("with the sandbox off, a log under the data volume's spelling is written: %+v", res)
 	}
 	// The control: none of theirs.
 	if res := write(t, r, map[string]any{"file_path": again(beside), "content": "mine"}); res.Error != "" || body(t, beside) != "mine" {

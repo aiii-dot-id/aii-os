@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -17,7 +15,7 @@ const asked = () => sent.filter(m => m.type === 'ask');
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   sockets[0].say({ type: 'asks', asks: [{ id: 'ask-1', kind: 'voice', from: 'identity', text: 'I heard someone just now, and I do not know that voice yet. Was that you?', heard: 'Can you finish the grant letter today?', proposed: '2026-09-12T16:00:07Z' }, { id: 'ask-2', kind: 'voice', from: 'identity', text: 'And that one?', heard: '', proposed: '2026-09-12T16:00:08Z' }] });
   await until(() => document.querySelector('.c-ask__input'), 8000);
   check(document.querySelectorAll('.c-ask__hint').length === 1, 'a card with nothing it can prove still quotes: ' + document.querySelectorAll('.c-ask__hint').length);

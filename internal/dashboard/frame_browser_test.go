@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -42,7 +40,7 @@ const at = (what, b, want) => check(b && near(b.left, want.left) && near(b.width
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 1, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 1, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   await tick();
   const bar = getComputedStyle($('#topbar'));
   if (VW >= 768) check(near(parseFloat(bar.paddingRight), gutter), 'the bar is ' + bar.paddingRight + ' in at its end, not the gutter ' + f(gutter));

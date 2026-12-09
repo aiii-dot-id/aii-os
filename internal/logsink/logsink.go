@@ -16,6 +16,11 @@ import (
 const LiveName = "aii.log"
 
 const (
+	StderrName = "stderr.log"
+	CrashName  = "crash.log"
+)
+
+const (
 	rotatedPrefix = "aii-"
 	rotatedExt    = ".log"
 	gzipExt       = ".gz"
@@ -23,6 +28,8 @@ const (
 
 type Config struct {
 	Dir string
+
+	ServiceStderrPath string
 
 	MaxBackups int
 
@@ -106,6 +113,11 @@ type Sink struct {
 }
 
 func Install(cfg Config) (*Sink, error) {
+	if cfg.ServiceStderrPath != "" && !filepath.IsAbs(cfg.ServiceStderrPath) {
+		if abs, err := filepath.Abs(cfg.ServiceStderrPath); err == nil {
+			cfg.ServiceStderrPath = abs
+		}
+	}
 	if !cfg.Enabled() {
 		s := &Sink{cfg: cfg}
 		s.installStream()
@@ -163,10 +175,15 @@ func (s *Sink) installStream() {
 		defer func() { Warn("logs.error", "%v — the level is unchanged", err) }()
 	}
 	var file io.Writer
+	console := stderrOrNil()
 	if s.file != nil {
 		file = s.file
 	}
-	slog.SetDefault(slog.New(newHandler(file, stderrOrNil())))
+	if s.suppressConsoleStderr() {
+
+		console = nil
+	}
+	slog.SetDefault(slog.New(newHandler(file, console)))
 
 	s.stop = make(chan struct{})
 	go beat(time.Hour, s.stop, s.file)
@@ -180,8 +197,16 @@ func (s *Sink) Close() {
 	}
 
 	FlushDigest()
-	slog.SetDefault(slog.New(newHandler(nil, stderrOrNil())))
-	log.SetOutput(os.Stderr)
+	console := stderrOrNil()
+	if s != nil && s.suppressConsoleStderr() {
+		console = nil
+	}
+	slog.SetDefault(slog.New(newHandler(nil, console)))
+	if console == nil {
+		log.SetOutput(io.Discard)
+	} else {
+		log.SetOutput(os.Stderr)
+	}
 	if s == nil || s.file == nil {
 		return
 	}
@@ -192,6 +217,28 @@ func (s *Sink) Close() {
 }
 
 func (s *Sink) Dir() string { return s.dir }
+
+func (s *Sink) suppressConsoleStderr() bool {
+	if s.file != nil && stderrSameAs(filepath.Join(s.dir, StderrName)) {
+		return true
+	}
+	return s.cfg.ServiceStderrPath != "" && stderrSameAs(s.cfg.ServiceStderrPath)
+}
+
+func stderrSameAs(path string) bool {
+	if os.Stderr == nil || path == "" {
+		return false
+	}
+	sfi, err := os.Stderr.Stat()
+	if err != nil {
+		return false
+	}
+	pfi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(sfi, pfi)
+}
 
 func rotateIfPresent(live string, held *os.File) (string, error) {
 	fi, err := os.Stat(live)

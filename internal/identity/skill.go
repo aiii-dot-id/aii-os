@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -55,6 +56,6 @@ func (e *Engine) verbSkill(_ context.Context, args map[string]any) (string, erro
 		return heading + "\n" + strings.Join(lines, "\n"), nil
 
 	default:
-		return "", fmt.Errorf("skill: unknown action %q (propose, list)", action)
+		return "", errors.New("skill: unknown action (propose, list)")
 	}
 }

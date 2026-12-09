@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
@@ -18,6 +19,7 @@ type providerState struct {
 	runtime providerRuntime
 	custody credentialCustody
 	sources credentialSources
+	ready   atomic.Bool
 }
 
 type providerRuntime struct {
@@ -367,7 +369,7 @@ func selectProvider(cfg LLMConfig, reg *providerRegistry) (*providerEntry, error
 		}
 		if entry == nil {
 			if b := brokenNamed(reg, name); b != nil {
-				return nil, fmt.Errorf("llm.provider %q is a broken entry in providers.json (%s); repair or remove it in Settings → Providers", name, b.reason)
+				return nil, fmt.Errorf("llm.provider %q is a broken entry in providers.json (%w); repair or remove it in Settings → Providers", name, brokenCause(b))
 			}
 			return nil, fmt.Errorf("llm.provider %q is not in providers.json (%d providers)", name, len(reg.Providers))
 		}
@@ -410,11 +412,11 @@ func promptBudgetFor(entry providerEntry, promptBudget int) (int, budgetSource) 
 	if promptBudget == 0 {
 		source = budgetFallback
 	}
+	reserve := entry.MaxOutputTokens
+	if reserve <= 0 {
+		reserve = defaultOutputReserve
+	}
 	if cl := entry.ContextLength; cl > 0 {
-		reserve := entry.MaxOutputTokens
-		if reserve <= 0 {
-			reserve = defaultOutputReserve
-		}
 		if derived := cl - reserve - promptSafetyTokens; derived > 0 && (promptBudget == 0 || derived < promptBudget) {
 			logsink.Info("llm.budget", "Prompt budget derived from model window: %d (context %d - output %d - margin %d)", derived, cl, reserve, promptSafetyTokens)
 			promptBudget, source = derived, budgetDerived
@@ -423,8 +425,14 @@ func promptBudgetFor(entry providerEntry, promptBudget int) (int, budgetSource) 
 	if promptBudget == 0 {
 		promptBudget = llm.DefaultContextBudgetTokens
 
-		logsink.Warn("llm.budget", "Prompt budget: FALLBACK %d tokens — provider %q declares no context_length and none was discovered; the model's real window may be far larger. Set context_length on the provider entry (Settings → Providers).",
-			promptBudget, entry.Name)
+		if entry.ContextLength > 0 {
+
+			logsink.Warn("llm.budget", "Prompt budget: FALLBACK %d tokens — provider %q has a known context_length of %d (declared or discovered), which leaves no room once its output reserve of %d and the margin of %d are set aside. Check context_length and max_output_tokens on the provider entry (Settings → Providers).",
+				promptBudget, entry.Name, entry.ContextLength, reserve, promptSafetyTokens)
+		} else {
+			logsink.Warn("llm.budget", "Prompt budget: FALLBACK %d tokens — provider %q declares no context_length and none was discovered; the model's real window may be far larger. Set context_length on the provider entry (Settings → Providers).",
+				promptBudget, entry.Name)
+		}
 	}
 	return promptBudget, source
 }
@@ -503,6 +511,13 @@ func (a *App) activateLLMRuntime(client *llm.Client, entry providerEntry, cfg Co
 	a.applyResidentLimits(lim)
 }
 
+func (a *App) activeProviderName() string {
+	a.providers.runtime.mu.Lock()
+	name := a.providers.runtime.activeProvider.Name
+	a.providers.runtime.mu.Unlock()
+	return name
+}
+
 func (a *App) adoptRuntime(entry providerEntry, client *llm.Client) {
 	a.providers.runtime.mu.Lock()
 	a.providers.runtime.activeProvider, a.providers.runtime.activeClient = entry, client
@@ -546,6 +561,10 @@ func (a *App) currentProvider() providerEntry {
 }
 
 func (a *App) providerRuntimeMatches(reg *providerRegistry) bool {
+	return a.matchesProviderRuntime(reg, false)
+}
+
+func (a *App) matchesProviderRuntime(reg *providerRegistry, usePublishedWindow bool) bool {
 	if a.llmSwap == nil {
 		return true
 	}
@@ -569,7 +588,13 @@ func (a *App) providerRuntimeMatches(reg *providerRegistry) bool {
 	desired := resolveOutputAllocation(limitToModel(*entry, model, reg.effective()))
 
 	if entry.ContextLength == 0 {
-		desired.ContextLength = limitModelWindow(active, model, reg.effective()).ContextLength
+		desired.ContextLength = active.ContextLength
+		if usePublishedWindow {
+			if published, ok := a.discoveredCapabilities(*entry, model); ok && published.Context > 0 {
+				desired.ContextLength = published.Context
+			}
+		}
+		desired = limitModelWindow(desired, model, reg.effective())
 	} else if atVendorsAddress(*entry) && active.ContextLength > 0 && active.ContextLength < desired.ContextLength {
 
 		desired.ContextLength = active.ContextLength
@@ -583,6 +608,10 @@ func (a *App) providerRuntimeMatches(reg *providerRegistry) bool {
 	}
 	subscription := entryDialect(*entry) == llm.DialectResponses
 	if !a.llmSwap.Current().ModelContractMatches(cap.cacheBreakpoints() && !subscription, cap.modernOutputLimit() && !subscription, cap.CacheRetentions) {
+		return false
+	}
+
+	if !a.llmSwap.Current().CapFieldAdmissionMatches(capFieldAdmission(reg.effective(), *entry, entryDialect(*entry), model)) {
 		return false
 	}
 	return sameProviderRuntime(active, desired, a.cfg.LLM.Model != "")

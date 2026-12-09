@@ -16,10 +16,7 @@ import (
 
 var otherAgentStores = agentmemory.DefaultStores
 
-const (
-	agentMemoryNotice     = "agent_memory_birth"
-	agentNotesPressNotice = "agent_notes_copy"
-)
+const agentNotesPressNotice = "agent_notes_copy"
 
 type agentMemoryCopy struct {
 	report agentmemory.Report
@@ -29,18 +26,12 @@ type agentMemoryCopy struct {
 	absent bool
 }
 
-func copyAgentMemory(ctx context.Context, all Config) *agentMemoryCopy {
-	return copyAgentNotes(ctx, all, all.Tools.CWD, agentmemory.Copy)
-}
-
 func agentStores(all Config) []agentmemory.Store {
 	if set := all.Genesis.AgentMemory; set != nil && len(set.Stores) > 0 {
 		return set.Stores
 	}
 	return otherAgentStores()
 }
-
-func agentNotesFound(all Config) bool { return agentmemory.Present(agentStores(all)) }
 
 func copyAgentNotes(ctx context.Context, all Config, home string, copyNotes func(context.Context, []agentmemory.Store, string, agentmemory.Limits, func(string) bool, time.Time) (agentmemory.Report, error)) *agentMemoryCopy {
 	cfg := AgentMemoryConfig{}
@@ -103,11 +94,6 @@ func agentMemoryKept(cfg Config, home string) (func(string) bool, error) {
 }
 
 const (
-	birthNotCopiedThere = "At this identity's birth, the notes other AI agents kept on this machine were not copied: %s was already there, and is left as it is."
-
-	birthNotCopied  = "At this identity's birth, the notes other AI agents kept on this machine were not copied: %v."
-	birthUnfinished = "At this identity's birth, the copy of the notes other AI agents kept on this machine did not finish: %v. %s"
-
 	pressSafe = "the identity is in SAFE mode (%s), so nothing is written into their home; nothing was copied"
 	pressOff  = "the copy is switched off in config.json (genesis.agent_memory.off); nothing was copied"
 
@@ -123,31 +109,12 @@ const (
 	keptUnnamed = "the places the host keeps could not be named, so no store was read: %w"
 )
 
-func (a *App) tellOperatorWhatWasCopied(c *agentMemoryCopy) {
-	if c == nil || a.store == nil {
-		return
-	}
-	said := c.report.Told()
-	switch {
-	case errors.Is(c.err, agentmemory.ErrExists):
-		said = fmt.Sprintf(birthNotCopiedThere, c.dst)
-	case c.err != nil && c.report.Files() == 0:
-		said = fmt.Sprintf(birthNotCopied, c.err)
-	case c.err != nil:
-		said = fmt.Sprintf(birthUnfinished, c.err, said)
-	}
-	if said == "" {
-		return
-	}
-	a.noticeOperator(agentMemoryNotice, said)
-}
-
 func (a *App) noticeOperator(id, said string) {
 	if a.store == nil {
 		return
 	}
 	if _, err := a.store.AddOutboxNoticeOnce(id, "operator", "", said, nil); err != nil {
-		logsink.Warn("seed.error", "other agents' notes: the operator's notice could not be written: %v", err)
+		logsink.Warn("outbox.error", "the operator's notice %s could not be written: %v", id, err)
 	}
 }
 

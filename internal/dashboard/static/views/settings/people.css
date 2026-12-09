@@ -49,7 +49,7 @@ input.settings-people__input, .settings-people__select { box-sizing:border-box; 
 .settings-people__more-body { display:flex; flex-direction:column; gap:var(--s-3); padding:var(--s-2) 0 var(--s-5); min-width:0; }
 
 .settings-people__check input:focus-visible, .settings-people__sw:focus-visible, .settings-people__more > summary:focus-visible, .settings-people__read > summary:focus-visible, .settings-people__input:focus-visible, .settings-people__select:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   input.settings-people__input, .settings-people__select { min-height:var(--target-phone); font-size:16px; }
   .settings-people__line .settings-people__input { flex:1 1 100%; }
   .settings-people__editor { padding:var(--s-3); }

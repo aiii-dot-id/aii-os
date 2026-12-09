@@ -25,12 +25,13 @@ func TestAnAnswerThatSaysRefusedInsideASuccessIsAFailedCall(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			const id = "org.example.refuser"
 			guest := wasmgen.CannedResponder([]byte(`{"jsonrpc":"2.0","id":"h1","result":` + c.result + `}`))
-			h, err := broker.New(broker.Config{Store: newBrokerStore(t), Grants: map[string]broker.Grant{id: {KV: true}}})
+			reg := newRegistry(t)
+			pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"store"}, guest, nil))
+			h, err := broker.New(broker.Config{Store: newBrokerStore(t), Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true})}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			reg := newRegistry(t)
-			ap, err := Activate(context.Background(), writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"store"}, guest, nil)), reg, &Options{Broker: h})
+			ap, err := Activate(context.Background(), pkg, reg, &Options{Broker: h})
 			if err != nil {
 				t.Fatal(err)
 			}

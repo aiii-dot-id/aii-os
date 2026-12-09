@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -29,7 +27,7 @@ const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
 const tick = () => new Promise(r => setTimeout(r, 40));
 const now = new Date().toISOString();
-const stats = { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const stats = { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
 const answered = new Set();
 function readBack(rows) {
   for (let q; (q = sent.filter(f => f.type === 'query' && f.query === 'interaction').at(-1)) && !answered.has(q.request_id);) {

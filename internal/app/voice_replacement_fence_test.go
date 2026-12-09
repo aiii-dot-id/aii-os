@@ -56,8 +56,7 @@ func TestAReplacementFenceDoesNotHoldStopOrAdmitASupersededReply(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("replacement never fenced the predecessor")
 	}
-	// The old fence's acknowledgement is withheld. Stop must still enter
-	// through admit, name the same reply and move the pending generation.
+
 	interrupted := make(chan error, 1)
 	go func() { interrupted <- h.Interrupt(ctx) }()
 	select {
@@ -86,7 +85,7 @@ func TestABufferedReplyIsNamedByManualAndObservedSpeechStops(t *testing.T) {
 	for _, speech := range []bool{false, true} {
 		t.Run(map[bool]string{false: "manual", true: "observed-speech"}[speech], func(t *testing.T) {
 			a := New(&Config{})
-			defer a.bgCancel()
+			defer stopAppBackground(t, a)
 			f := &fakeEngineSession{}
 			h := &voiceHandle{id: "v", v: f}
 			h.setInflight("production-ended", 0, nil)
@@ -113,7 +112,9 @@ func TestTheObservedSpeechFenceIsOwnedAndCancelledByTheApp(t *testing.T) {
 	h := &voiceHandle{id: "v", v: f}
 	h.setInflight("buffered", 0, nil)
 	a.voiceSessions.Store(h.id, h)
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
+
+	defer close(f.resume)
 	a.voiceObserved(decodeVoiceFrame(pluginhost.Event{Type: "speech_start", SessionID: h.id}))
 	select {
 	case id := <-f.entered:
@@ -123,8 +124,7 @@ func TestTheObservedSpeechFenceIsOwnedAndCancelledByTheApp(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the observed speech fence was not dispatched")
 	}
-	// The acknowledgement remains withheld. Cancellation of the existing
-	// App owner, not that acknowledgement or a separate timeout, must join it.
+
 	a.bgCancel()
 	done := make(chan struct{})
 	go func() { a.bgWG.Wait(); close(done) }()

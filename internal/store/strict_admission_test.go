@@ -49,7 +49,7 @@ func TestTheDoorRefusesAMemberItsTypeDoesNotDeclare(t *testing.T) {
 		"an undeclared member": {
 			ledger.EventExperienceCreate,
 			map[string]any{"id": "exp_new", "content": "an invented note", "mood": "bright"},
-			`experience.create does not declare the member "mood", so nothing was recorded; its members are category, cites, content, dreamed_through, id, model_id, provenance, raw, source_turn, source_url, unmetabolized`,
+			`experience.create does not declare the member "mood", so nothing was recorded; its members are category, cites, content, dreamed_through, id, model_id, provenance, raw, restore, source_turn, source_url, unmetabolized`,
 		},
 		"a member spelled in another case": {
 			ledger.EventExperienceCreate,

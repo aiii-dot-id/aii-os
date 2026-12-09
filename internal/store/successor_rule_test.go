@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	predecessorVersion      = "0.2.0"
-	predecessorSchemaDigest = "5703e649248d169f7f1cda23042fc99bf53e1581f2bc0d92f28a0eb09817983e"
+	predecessorVersion      = "0.2.2"
+	predecessorSchemaDigest = "cc81ce5b2fbec4986a4e9c7170a0753631ded417c660b8159876f25ebd11d50d"
 	predecessorReadsMarks   = true
 )
 
@@ -156,5 +156,30 @@ func TestTheSuccessorRuleFindsWhatItIsFor(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("not found toward a predecessor that reads no marks: %q\n%s", want, got)
 		}
+	}
+}
+
+// Removing an ephemeral column introduced after 0.2.0 and present in the
+// frozen 0.2.2 predecessor (work_sessions.reflect_every) must be caught by
+// successorRuleProblems against testdata/predecessor_schema.sql.
+func TestThePredecessorSchemaProtectsWorkSessionsReflectEvery(t *testing.T) {
+	predecessor, err := os.ReadFile(filepath.Join("testdata", "predecessor_schema.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headBytes, err := schemaFS.ReadFile("schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := string(headBytes)
+	const targetLine = "    reflect_every INTEGER, -- successor-column: 0.2.1\n"
+	if !strings.Contains(head, targetLine) {
+		t.Fatalf("schema.sql no longer holds expected line %q", targetLine)
+	}
+	mutated := strings.Replace(head, targetLine, "", 1)
+	got := strings.Join(successorRuleProblems(string(predecessor), mutated, predecessorReadsMarks), "\n")
+	const want = "column work_sessions.reflect_every of a table that is not derived is gone"
+	if !strings.Contains(got, want) {
+		t.Fatalf("removing work_sessions.reflect_every went unreported against predecessor_schema.sql (%s):\n%s", predecessorVersion, got)
 	}
 }

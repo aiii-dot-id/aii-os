@@ -56,8 +56,11 @@ const (
 )
 
 func runLedger(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "screen" {
+		return ledgerScreen(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "show" {
-		fmt.Fprint(stderr, ledgerUsage)
+		fmt.Fprint(stderr, ledgerUsage+ledgerScreenUsage)
 		return 2
 	}
 	return ledgerShow(args[1:], stdout, stderr, besideLedger)
@@ -149,15 +152,12 @@ func stopsVerifying(f *ledger.VerifyFailure, proved uint64) string {
 }
 
 func ledgerPathIn(dir string, stderr io.Writer) string {
-	fallback := filepath.Join(dir, "data", "ledger.jsonl")
+	fallback := install.ResolveLedgerPath(dir, "")
 	cfg, err := app.ReadConfig(install.ConfigPathIn(dir))
 	switch {
-	case err == nil && cfg.Identity.LedgerPath != "":
-		if filepath.IsAbs(cfg.Identity.LedgerPath) {
-			return cfg.Identity.LedgerPath
-		}
-		return filepath.Join(dir, cfg.Identity.LedgerPath)
-	case err == nil || errors.Is(err, fs.ErrNotExist):
+	case err == nil:
+		return install.ResolveLedgerPath(dir, cfg.Identity.LedgerPath)
+	case errors.Is(err, fs.ErrNotExist):
 		return fallback
 	default:
 		fmt.Fprintf(stderr, ledgerConfigUnread, err, fallback)

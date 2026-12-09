@@ -18,9 +18,9 @@ func TestTheClosingEndsEveryComposeAndSurvivesPressure(t *testing.T) {
 	const closing = "Your newest message may end with a block.\nYou are running on a test platform."
 	c.SetClosing(closing)
 	for name, compose := range map[string]func() (*Prompt, error){
-		"turn":   func() (*Prompt, error) { return c.ComposeTurn("live work state", "### Rhythm — 1 turn", "", 0) },
-		"plain":  func() (*Prompt, error) { return c.Compose("live work state", 0) },
-		"folded": func() (*Prompt, error) { return c.ComposeFolded("live work state", 0) },
+		"turn":  func() (*Prompt, error) { return c.ComposeTurn("live work state", "### Rhythm — 1 turn", "", 0) },
+		"plain": func() (*Prompt, error) { return c.Compose("live work state", 0) },
+		"child": func() (*Prompt, error) { return c.ComposeChildWithContext(c.MaxTokens(), 0, true, nil) },
 	} {
 		p, err := compose()
 		if err != nil {

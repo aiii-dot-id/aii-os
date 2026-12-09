@@ -38,48 +38,36 @@ func (ap *ActivePlugin) PublishTool(spec broker.PublishedTool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	name, err := toolName(ap.ID, "dyn."+spec.Name)
+	if err != nil {
+		return "", err
+	}
+
+	ap.pubMu.Lock()
+	err = ap.checkPublishSlotLocked(spec.Name)
+	ap.pubMu.Unlock()
+	if err != nil {
+		return "", err
+	}
 	var compiled *jsonschema.Schema
 	raw := spec.Input
 	if raw != nil {
 		if err := normalizeRequired(raw); err != nil {
 			return "", fmt.Errorf("tool %s: input schema: %v", spec.Name, err)
 		}
-		var err error
-		if compiled, err = jsonschema.Compile(raw); err != nil {
-			return "", fmt.Errorf("tool %s: input schema: %v", spec.Name, err)
-		}
 		if err := checkInputSchemaSize(raw, ap.schemaBound); err != nil {
 			return "", fmt.Errorf("tool %s: input schema: %w", spec.Name, err)
 		}
-	}
-	name, err := toolName(ap.ID, "dyn."+spec.Name)
-	if err != nil {
-		return "", err
+		var err error
+		if compiled, err = compileJSONSchema(raw); err != nil {
+			return "", fmt.Errorf("tool %s: input schema: %v", spec.Name, err)
+		}
 	}
 	ap.pubMu.Lock()
 	defer ap.pubMu.Unlock()
 
-	if ap.superseded.Load() {
-		return "", fmt.Errorf("plugin %s: this activation was superseded by an update; a draining release finishes what it was given and admits nothing new", ap.ID)
-	}
-	if !ap.isAuthorized() {
-		return "", fmt.Errorf("plugin %s: %w", ap.ID, ErrWithdrawn)
-	}
-
-	if !ap.admitted.Load() {
-		return "", fmt.Errorf("plugin %s: this release is being admitted; publish once it serves", ap.ID)
-	}
-	if len(ap.published) >= MaxPublishedTools {
-		return "", fmt.Errorf("tool %s: %d tools are published; the ceiling is %d — withdraw one", spec.Name, len(ap.published), MaxPublishedTools)
-	}
-	if _, dup := ap.published[spec.Name]; dup {
-		return "", fmt.Errorf("tool %s is already published; withdraw it first", spec.Name)
-	}
-
-	for _, n := range ap.ToolNames {
-		if d, ok := ap.reg.Declared(n); ok && d.Operation == spec.Name && !d.Published {
-			return "", fmt.Errorf("tool %s: the plugin's package declares an operation of that name; publish under another", spec.Name)
-		}
+	if err := ap.checkPublishSlotLocked(spec.Name); err != nil {
+		return "", err
 	}
 	desc := &opDescriptor{raw: raw, input: compiled, effects: spec.Effects, capabilities: append([]string(nil), spec.Capabilities...), capsDeclared: true, summary: spec.Summary, family: spec.Family,
 		operatorConfirms: confirms, published: true, unconfirmed: strings.TrimSpace(spec.UnconfirmedByDesign)}
@@ -96,6 +84,32 @@ func (ap *ActivePlugin) PublishTool(spec broker.PublishedTool) (string, error) {
 	ap.published[spec.Name] = name
 	ap.ToolNames = append(ap.ToolNames, name)
 	return name, nil
+}
+
+func (ap *ActivePlugin) checkPublishSlotLocked(specName string) error {
+	if ap.superseded.Load() {
+		return fmt.Errorf("plugin %s: this activation was superseded by an update; a draining release finishes what it was given and admits nothing new", ap.ID)
+	}
+	if !ap.isAuthorized() {
+		return fmt.Errorf("plugin %s: %w", ap.ID, ErrWithdrawn)
+	}
+
+	if !ap.admitted.Load() {
+		return fmt.Errorf("plugin %s: this release is being admitted; publish once it serves", ap.ID)
+	}
+	if len(ap.published) >= MaxPublishedTools {
+		return fmt.Errorf("tool %s: %d tools are published; the ceiling is %d — withdraw one", specName, len(ap.published), MaxPublishedTools)
+	}
+	if _, dup := ap.published[specName]; dup {
+		return fmt.Errorf("tool %s is already published; withdraw it first", specName)
+	}
+
+	for _, n := range ap.ToolNames {
+		if d, ok := ap.reg.Declared(n); ok && d.Operation == specName && !d.Published {
+			return fmt.Errorf("tool %s: the plugin's package declares an operation of that name; publish under another", specName)
+		}
+	}
+	return nil
 }
 
 func publishedConfirms(spec broker.PublishedTool) (bool, error) {

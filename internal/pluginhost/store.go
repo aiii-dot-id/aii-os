@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,14 +142,20 @@ func (m Material) modelStatuses(decls []ModelDecl) []ModelStatus {
 	return out
 }
 
-type heldEntries struct{ view, root *plugstore.Pin }
+type heldEntries struct {
+	view, root *plugstore.Pin
+	models     map[string]verifiedModel
+}
 
 func (h heldEntries) release() {
 	h.view.Close()
 	h.root.Close()
 }
 
-type verifiedEntries struct{ view, root os.FileInfo }
+type verifiedEntries struct {
+	view, root os.FileInfo
+	models     map[string]verifiedModel
+}
 
 func (h heldEntries) identities(m Material) (verifiedEntries, error) {
 	var v verifiedEntries
@@ -163,6 +170,7 @@ func (h heldEntries) identities(m Material) (verifiedEntries, error) {
 			return verifiedEntries{}, &MaterialDamageError{PluginID: m.PluginID, Entry: "r/" + m.runtimeKey(), Detail: "its record does not read", Cause: err}
 		}
 	}
+	v.models = maps.Clone(h.models)
 	return v, nil
 }
 
@@ -209,7 +217,7 @@ func (m Material) verify(ctx context.Context) (root string, held heldEntries, er
 		}
 	}()
 	if m.view != nil {
-		if held.view, err = m.verifyView(ctx); err != nil {
+		if held.view, held.models, err = m.verifyViewFiles(ctx); err != nil {
 			return "", held, err
 		}
 	}
@@ -233,23 +241,59 @@ func pinOrAbsent(pin func(string) (*plugstore.Pin, error), key string) (*plugsto
 	return nil, err
 }
 
-func (m Material) verifyView(ctx context.Context) (*plugstore.Pin, error) {
+func (m Material) allModelsPresentOnDisk() bool {
+	if len(m.Models) == 0 || m.ModelsDir == "" {
+		return false
+	}
+	s := plugstore.Store{Dir: m.store}
+	for _, d := range m.Models {
+		fi, err := os.Lstat(modelFile(m.ModelsDir, d))
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() != d.Size {
+			return false
+		}
+		if m.store != "" {
+			if blob, err := s.Blob(d.SHA256); err == nil {
+				if pfi, err := os.Stat(blob + plugstore.PartialSuffix); err == nil && pfi.Mode().IsRegular() {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (m Material) VerifyModels(ctx context.Context) error {
+	if m.view == nil {
+		return nil
+	}
+	pin, verified, err := m.verifyViewFiles(ctx)
+	if err == nil && m.onModelsVerified != nil {
+		m.onModelsVerified(verified)
+	}
+	if pin != nil {
+		_ = pin.Close()
+	}
+	return err
+}
+
+func (m Material) verifyViewFiles(ctx context.Context) (*plugstore.Pin, map[string]verifiedModel, error) {
 	key := m.viewKey()
 	entry := "v/" + key
 	pin, err := pinOrAbsent(plugstore.Store{Dir: m.store}.PinView, key)
 	if err != nil {
 		if errors.Is(err, errNotInStore) {
-			return nil, &ModelsMissingError{PluginID: m.PluginID, Missing: modelNames(m.Models), Cause: err}
+			return nil, nil, &ModelsMissingError{PluginID: m.PluginID, Missing: modelNames(m.Models), Cause: err}
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	var missing []string
+	verified := make(map[string]verifiedModel, len(m.Models))
 	for _, d := range m.Models {
 		if err := ctx.Err(); err != nil {
-			return pin, err
+			return pin, nil, err
 		}
 		if err := noLinks(m.ModelsDir, d); err != nil {
-			return pin, &MaterialDamageError{PluginID: m.PluginID, Entry: entry, Detail: err.Error()}
+			return pin, nil, &MaterialDamageError{PluginID: m.PluginID, Entry: entry, Detail: err.Error()}
 		}
 		path := modelFile(m.ModelsDir, d)
 		fi, err := os.Lstat(path)
@@ -258,26 +302,30 @@ func (m Material) verifyView(ctx context.Context) (*plugstore.Pin, error) {
 			continue
 		}
 		if err != nil {
-			return pin, err
+			return pin, nil, err
 		}
 		if !fi.Mode().IsRegular() || fi.Size() != d.Size {
-			return pin, &MaterialDamageError{PluginID: m.PluginID, Entry: entry, Detail: fmt.Sprintf("model %s is %d bytes, declared %d", d.Name, fi.Size(), d.Size)}
+			return pin, nil, &MaterialDamageError{PluginID: m.PluginID, Entry: entry, Detail: fmt.Sprintf("model %s is %d bytes, declared %d", d.Name, fi.Size(), d.Size)}
 		}
-		sum, _, err := hashFileContext(ctx, path)
+		sum, fiOpen, err := hashVerifiedFileContext(ctx, path, fi, d.Size)
 		if err != nil {
 			if cancelled := ctx.Err(); cancelled != nil {
-				return pin, cancelled
+				return pin, nil, cancelled
 			}
-			return pin, err
+			if errors.Is(err, errModelFileChanged) {
+				return pin, nil, &MaterialDamageError{PluginID: m.PluginID, Entry: entry, Detail: fmt.Sprintf("model %s changed while being verified", d.Name)}
+			}
+			return pin, nil, err
 		}
 		if sum != d.SHA256 {
-			return pin, &MaterialDamageError{PluginID: m.PluginID, Entry: entry, Detail: fmt.Sprintf("model %s does not hash to its declared digest", d.Name)}
+			return pin, nil, &MaterialDamageError{PluginID: m.PluginID, Entry: entry, Detail: fmt.Sprintf("model %s does not hash to its declared digest", d.Name)}
 		}
+		verified[d.Name] = verifiedModel{sha256: d.SHA256, info: fiOpen}
 	}
 	if len(missing) > 0 {
-		return pin, &ModelsMissingError{PluginID: m.PluginID, Missing: missing, Cause: errNotInStore}
+		return pin, nil, &ModelsMissingError{PluginID: m.PluginID, Missing: missing, Cause: errNotInStore}
 	}
-	return pin, nil
+	return pin, verified, nil
 }
 
 func (m Material) verifyRoot(ctx context.Context) (*plugstore.Pin, error) {

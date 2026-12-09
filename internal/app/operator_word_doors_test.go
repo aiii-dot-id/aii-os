@@ -15,9 +15,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-// saidOn reads the mark the record kept beside the row whose words begin
-// with prefix (store.AnnotationSaid): how the operator said them, or "" for
-// none.
 func saidOn(t *testing.T, st *store.Store, prefix string) string {
 	t.Helper()
 	var said string
@@ -40,7 +37,7 @@ func TestTheOperatorsWordIsMarkedAtTheDoorAndAnAskPressIsNot(t *testing.T) {
 	if a.keyPair, err = crypto.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { a.bgCancel(); a.bgWG.Wait() }()
+	defer stopAppBackground(t, a)
 	h := &dashboard.WSHandler{Speaker: "identity", AdmitChat: a.admitOperatorChat, ReleaseTurn: a.EndTurn, AcquireTurn: a.acquireTurn, PendingSteers: a.PendingSteers,
 		GetAsks: a.askViews, AnswerAsk: a.answerAsk,
 		HandleMessage: func(context.Context, string) (string, error) { return "", nil }}

@@ -26,7 +26,7 @@ func newSteerHarness() *steerHarness {
 func (h *steerHarness) handler() *WSHandler {
 	return &WSHandler{
 		Speaker:  "identity",
-		GetStats: func() (*StatsResponse, error) { return &StatsResponse{Name: "X"}, nil },
+		GetStats: func() (*StatsResponse, error) { return &StatsResponse{Born: true, Name: "X"}, nil },
 		HandleMessage: func(ctx context.Context, msg string) (string, error) {
 			h.mu.Lock()
 			h.active = true

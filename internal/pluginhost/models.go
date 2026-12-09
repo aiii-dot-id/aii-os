@@ -317,6 +317,39 @@ func (ap *ActivePlugin) ModelsWanted(stored map[string]any) ([]ModelDecl, error)
 	return selectModels(ap.ModelDecls, ap.Accelerator, EffectiveSettings(ap.Settings, stored))
 }
 
+type verifiedModel struct {
+	sha256 string
+	info   os.FileInfo
+}
+
+func (ap *ActivePlugin) markVerifiedFiles(files map[string]verifiedModel) {
+	if len(files) == 0 {
+		return
+	}
+	ap.verifiedModelsMu.Lock()
+	if ap.verifiedModels == nil {
+		ap.verifiedModels = make(map[string]verifiedModel, len(files))
+	}
+	for name, vm := range files {
+		ap.verifiedModels[name] = vm
+	}
+	ap.verifiedModelsMu.Unlock()
+}
+
+func (ap *ActivePlugin) ModelVerified(d ModelDecl) bool {
+	if ap.ModelsDir == "" {
+		return false
+	}
+	ap.verifiedModelsMu.Lock()
+	vm, ok := ap.verifiedModels[d.Name]
+	ap.verifiedModelsMu.Unlock()
+	if !ok || vm.sha256 != d.SHA256 || vm.info == nil {
+		return false
+	}
+	fi, err := os.Lstat(modelFile(ap.ModelsDir, d))
+	return err == nil && fi.Mode().IsRegular() && sameRecord(vm.info, fi)
+}
+
 func (ap *ActivePlugin) ModelsAbsent(decls []ModelDecl) []ModelDecl {
 	var absent []ModelDecl
 	for i, st := range ap.ModelStatuses(decls) {
@@ -327,6 +360,16 @@ func (ap *ActivePlugin) ModelsAbsent(decls []ModelDecl) []ModelDecl {
 	return absent
 }
 
+func (ap *ActivePlugin) ModelsNeedAcquisition(decls []ModelDecl) []ModelDecl {
+	var need []ModelDecl
+	for i, st := range ap.ModelStatuses(decls) {
+		if !st.Present || !ap.ModelVerified(decls[i]) {
+			need = append(need, decls[i])
+		}
+	}
+	return need
+}
+
 func (ap *ActivePlugin) ModelStatuses(decls []ModelDecl) []ModelStatus {
 	return ap.material.modelStatuses(decls)
 }
@@ -335,7 +378,8 @@ func (ap *ActivePlugin) Material() Material { return ap.material }
 
 func (ap *ActivePlugin) LateMaterial(models []ModelDecl) Material {
 	m := Material{PluginID: ap.ID, Version: ap.Version, Models: models, ModelsDir: ap.ModelsDir,
-		store: ap.material.store, view: ap.material.view, adopt: ap.material.adopt}
+		store: ap.material.store, view: ap.material.view, adopt: ap.material.adopt,
+		verifyModels: true, onModelsVerified: ap.markVerifiedFiles}
 	return m
 }
 
@@ -392,6 +436,8 @@ func (r acquisitionReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+var errModelFileChanged = errors.New("model file changed while being verified")
+
 func hashFileContext(ctx context.Context, path string) (string, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
@@ -407,4 +453,39 @@ func hashFileContext(ctx context.Context, path string) (string, int64, error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func hashVerifiedFileContext(ctx context.Context, path string, fiBefore os.FileInfo, wantSize int64) (string, os.FileInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	fiOpen, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	if !fiOpen.Mode().IsRegular() || fiOpen.Size() != wantSize || !sameRecord(fiBefore, fiOpen) {
+		return "", nil, errModelFileChanged
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, acquisitionReader{ctx, f})
+	if err != nil {
+		return "", nil, err
+	}
+	if n != wantSize {
+		return "", nil, errModelFileChanged
+	}
+	fiAfterOpen, err := f.Stat()
+	if err != nil || !fiAfterOpen.Mode().IsRegular() || !sameRecord(fiOpen, fiAfterOpen) {
+		return "", nil, errModelFileChanged
+	}
+	fiAfterPath, err := os.Lstat(path)
+	if err != nil || !fiAfterPath.Mode().IsRegular() || !sameRecord(fiOpen, fiAfterPath) {
+		return "", nil, errModelFileChanged
+	}
+	return hex.EncodeToString(h.Sum(nil)), fiOpen, nil
 }

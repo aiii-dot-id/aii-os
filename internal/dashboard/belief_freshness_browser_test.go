@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -20,7 +18,7 @@ const norm = s => (s || '').replace(/\s+/g, ' ').trim();
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
 const tick = () => new Promise(r => setTimeout(r, 40));
-const stats = { name: 'Mira', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 2, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const stats = { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 2, intention_count: 0, experience_count: 0, reflection_count: 0 };
 const LONG = 'A deploy should go to staging first, and it should stay there for a full working day while the people who use it try the change on their own work, and only then go to production, ' + 'but only when Ola has signed off.';
 const belief = statement => ({ id: 'b1', statement, ring: 3, status: 'confirmed', evidence_count: 4, confidence: 0.91 });
 const identity = statement => ({ type: 'identity', identity: { beliefs: [belief(statement), { id: 'b2', statement: LONG, ring: 3, status: 'new', evidence_count: 1, confidence: 0.4 }], intentions: [], experiences: [] } });

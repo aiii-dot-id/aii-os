@@ -43,9 +43,7 @@ func (e *Engine) recordConversationLocated(ctx context.Context, role, content, r
 }
 func (e *Engine) retainTransient(origin, role, content, turn, id, related string, details interaction.Details) (store.InteractionRef, interaction.Location) {
 	e.safeMu.Lock()
-	if e.transientIncarnation == "" {
-		e.transientIncarnation = uuid.New().String()
-	}
+	e.transientIncarnationLocked()
 	e.transientSeq++
 	if id == "" {
 		id = "transient_" + uuid.New().String()
@@ -73,12 +71,24 @@ func (e *Engine) retainTransient(origin, role, content, turn, id, related string
 	}
 	return store.InteractionRef{ID: id}, loc
 }
-func (e *Engine) TransientInteractions() (string, []interaction.Record, uint64) {
+
+func (e *Engine) TransientIncarnation() string {
 	e.safeMu.Lock()
 	defer e.safeMu.Unlock()
+	return e.transientIncarnationLocked()
+}
+
+func (e *Engine) transientIncarnationLocked() string {
 	if e.transientIncarnation == "" {
 		e.transientIncarnation = uuid.New().String()
 	}
+	return e.transientIncarnation
+}
+
+func (e *Engine) TransientInteractions() (string, []interaction.Record, uint64) {
+	e.safeMu.Lock()
+	defer e.safeMu.Unlock()
+	e.transientIncarnationLocked()
 	out := make([]interaction.Record, 0, len(e.safeTranscript))
 	for _, r := range e.safeTranscript {
 		out = append(out, r.Record)
@@ -92,9 +102,7 @@ func (e *Engine) TransientInteractions() (string, []interaction.Record, uint64) 
 func (e *Engine) StampTransient() (uint64, string) {
 	e.safeMu.Lock()
 	defer e.safeMu.Unlock()
-	if e.transientIncarnation == "" {
-		e.transientIncarnation = uuid.New().String()
-	}
+	e.transientIncarnationLocked()
 	e.transientSeq++
 	stamp, _ := interaction.NormalizeTime(time.Now().UTC())
 	return e.transientSeq, stamp

@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
@@ -599,5 +601,340 @@ func TestACertificateThatCannotBeReadOwesNoOrder(t *testing.T) {
 	}
 	if issued, err := m.Ensure(context.Background()); err != nil || !issued {
 		t.Fatalf("once the certificate's place reads as empty, the order is owed: issued=%v err=%v", issued, err)
+	}
+}
+
+// AN ACCOUNT KEY THAT CANNOT BE READ IS NEITHER MINTED OVER NOR REPLACED.
+// Only a missing file (fs.ErrNotExist) mints a new ACME account key; any
+// other read failure refuses at the read and leaves the path untouched.
+func TestAnAccountKeyThatCannotBeReadIsNotReplaced(t *testing.T) {
+	const name = "ui.accountkey.example"
+
+	t.Run("unreadable_directory", func(t *testing.T) {
+		pub := newStubPublisher()
+		ca := newFakeCA(t, pub)
+		dir := t.TempDir()
+		keyPath := filepath.Join(dir, accountKeyFile)
+		if err := os.MkdirAll(keyPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := atomicfile.ReadFile(keyPath)
+		var wantPathErr *os.PathError
+		if !errors.As(readErr, &wantPathErr) {
+			t.Fatalf("atomicfile.ReadFile(%s) = %v, want *os.PathError", keyPath, readErr)
+		}
+		m := managerFor(t, ca, pub, dir, name)
+		issued, err := m.Ensure(context.Background())
+		if err == nil || issued {
+			t.Fatalf("Ensure succeeded over an unreadable %s directory: issued=%v err=%v", accountKeyFile, issued, err)
+		}
+		var gotPathErr *os.PathError
+		if !errors.As(err, &gotPathErr) || gotPathErr.Op != wantPathErr.Op || gotPathErr.Path != wantPathErr.Path || !errors.Is(gotPathErr.Err, wantPathErr.Err) {
+			t.Fatalf("Ensure error = %v; want original read error %v", err, readErr)
+		}
+		if ca.issued != 0 {
+			t.Fatalf("CA issued %d certificate(s) with an unreadable account key", ca.issued)
+		}
+		if err := os.Remove(keyPath); err != nil {
+			t.Fatal(err)
+		}
+		if issued, err := m.Ensure(context.Background()); err != nil || !issued {
+			t.Fatalf("Ensure with missing %s: issued=%v err=%v", accountKeyFile, issued, err)
+		}
+	})
+
+	// On systems that create symbolic links without extra privilege, a
+	// self-referential link fails ReadFile with ELOOP while allowing a
+	// rename over the path to succeed if loadOrMintAccountKey mints anyway.
+	loopDir := t.TempDir()
+	loopKey := filepath.Join(loopDir, accountKeyFile)
+	if err := os.Symlink(accountKeyFile, loopKey); err == nil {
+		t.Run("unreadable_symlink", func(t *testing.T) {
+			pub := newStubPublisher()
+			ca := newFakeCA(t, pub)
+			mLoop := managerFor(t, ca, pub, loopDir, name)
+			issued, err := mLoop.Ensure(context.Background())
+			if err == nil || issued {
+				t.Fatalf("Ensure minted and replaced %s on a non-missing read error: issued=%v err=%v", accountKeyFile, issued, err)
+			}
+			if fi, lerr := os.Lstat(loopKey); lerr != nil || fi.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("%s was replaced after a read error: fi=%v err=%v", accountKeyFile, fi, lerr)
+			}
+			if ca.issued != 0 {
+				t.Fatalf("CA issued %d certificate(s) after a read error on %s", ca.issued, accountKeyFile)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type hookPublisher struct {
+	*stubPublisher
+	onPublish   func(ctx context.Context, name, txt string) error
+	onUnpublish func(ctx context.Context, name, txt string) error
+}
+
+func (h *hookPublisher) Publish(ctx context.Context, name, txt string) error {
+	if h.onPublish != nil {
+		return h.onPublish(ctx, name, txt)
+	}
+	return h.stubPublisher.Publish(ctx, name, txt)
+}
+
+func (h *hookPublisher) Unpublish(ctx context.Context, name, txt string) error {
+	if h.onUnpublish != nil {
+		return h.onUnpublish(ctx, name, txt)
+	}
+	return h.stubPublisher.Unpublish(ctx, name, txt)
+}
+
+// THE CHALLENGE RECORD IS REMOVED ON EVERY PATH. Unpublish ran on the
+// caller's ctx — the very context whose cancellation or deadline ended Accept
+// or WaitAuthorization — and its error was discarded, leaving the challenge
+// TXT record standing silently.
+func TestChallengeRecordRemovedOnEveryPath(t *testing.T) {
+	const name = "ui.abcdefghijklmnopqrstuvwxyz.example"
+	errUnpublish := errors.New("dns service refused unpublish")
+
+	t.Run("cancelled_during_accept_removes_record_on_own_context", func(t *testing.T) {
+		pub := newStubPublisher()
+		ca := newFakeCA(t, pub)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var (
+			unpublishCalled      bool
+			unpublishCtxErr      error
+			unpublishHasDeadline bool
+		)
+		hp := &hookPublisher{
+			stubPublisher: pub,
+			onPublish: func(pctx context.Context, fqdn, txt string) error {
+				if err := pub.Publish(pctx, fqdn, txt); err != nil {
+					return err
+				}
+				cancel()
+				return nil
+			},
+			onUnpublish: func(uctx context.Context, fqdn, txt string) error {
+				unpublishCalled = true
+				unpublishCtxErr = uctx.Err()
+				_, unpublishHasDeadline = uctx.Deadline()
+				return pub.Unpublish(uctx, fqdn, txt)
+			},
+		}
+		m, err := New(Config{Dir: t.TempDir(), Name: name, DirectoryURL: ca.url("/dir"), Publisher: hp, HTTPClient: ca.srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issued, err := m.Ensure(ctx); err == nil || issued || !errors.Is(err, context.Canceled) {
+			t.Errorf("Ensure on cancelled Accept: issued=%v err=%v", issued, err)
+		}
+		if !unpublishCalled || unpublishCtxErr != nil || !unpublishHasDeadline {
+			t.Errorf("Unpublish context: called=%v err=%v hasDeadline=%v", unpublishCalled, unpublishCtxErr, unpublishHasDeadline)
+		}
+		if pub.standing() != 0 || pub.removed != 1 {
+			t.Errorf("challenge record left behind after cancelled Accept: standing=%d removed=%d", pub.standing(), pub.removed)
+		}
+	})
+
+	t.Run("cancelled_during_wait_authorization_removes_record_on_own_context", func(t *testing.T) {
+		pub := newStubPublisher()
+		ca := newFakeCA(t, pub)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var (
+			accepted             bool
+			polledWaitAuthz      bool
+			unpublishCalled      bool
+			unpublishCtxErr      error
+			unpublishHasDeadline bool
+		)
+		hp := &hookPublisher{
+			stubPublisher: pub,
+			onUnpublish: func(uctx context.Context, fqdn, txt string) error {
+				unpublishCalled = true
+				unpublishCtxErr = uctx.Err()
+				_, unpublishHasDeadline = uctx.Deadline()
+				return pub.Unpublish(uctx, fqdn, txt)
+			},
+		}
+		baseClient := ca.srv.Client()
+		baseRT := baseClient.Transport
+		if baseRT == nil {
+			baseRT = http.DefaultTransport
+		}
+		hc := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if accepted && strings.HasPrefix(r.URL.Path, "/authz/") {
+					polledWaitAuthz = true
+					cancel()
+					return nil, context.Canceled
+				}
+				resp, err := baseRT.RoundTrip(r)
+				if err == nil && strings.HasPrefix(r.URL.Path, "/chal/") {
+					accepted = true
+				}
+				return resp, err
+			}),
+		}
+		m, err := New(Config{Dir: t.TempDir(), Name: name, DirectoryURL: ca.url("/dir"), Publisher: hp, HTTPClient: hc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		issued, err := m.Ensure(ctx)
+		if err == nil || issued || !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "validation:") {
+			t.Errorf("Ensure on cancelled WaitAuthorization: issued=%v err=%v (want validation: ... context canceled)", issued, err)
+		}
+		if !accepted || !polledWaitAuthz {
+			t.Errorf("WaitAuthorization poll was not reached after Accept: accepted=%v polledWaitAuthz=%v", accepted, polledWaitAuthz)
+		}
+		if !unpublishCalled || unpublishCtxErr != nil || !unpublishHasDeadline {
+			t.Errorf("Unpublish context: called=%v err=%v hasDeadline=%v", unpublishCalled, unpublishCtxErr, unpublishHasDeadline)
+		}
+		if pub.standing() != 0 || pub.removed != 1 {
+			t.Errorf("challenge record left behind after cancelled WaitAuthorization: standing=%d removed=%d", pub.standing(), pub.removed)
+		}
+	})
+
+	t.Run("unpublish_error_on_failed_challenge_surfaces_in_returned_error", func(t *testing.T) {
+		// Accept failure + Unpublish error.
+		pubAccept := newStubPublisher()
+		caAccept := newFakeCA(t, pubAccept)
+		ctxAccept, cancelAccept := context.WithCancel(context.Background())
+		defer cancelAccept()
+		hpAccept := &hookPublisher{
+			stubPublisher: pubAccept,
+			onPublish: func(pctx context.Context, fqdn, txt string) error {
+				if err := pubAccept.Publish(pctx, fqdn, txt); err != nil {
+					return err
+				}
+				cancelAccept()
+				return nil
+			},
+			onUnpublish: func(context.Context, string, string) error {
+				return errUnpublish
+			},
+		}
+		mAccept, err := New(Config{Dir: t.TempDir(), Name: name, DirectoryURL: caAccept.url("/dir"), Publisher: hpAccept, HTTPClient: caAccept.srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mAccept.Ensure(ctxAccept); !errors.Is(err, context.Canceled) || !errors.Is(err, errUnpublish) {
+			t.Errorf("Accept failure did not join Unpublish error: %v", err)
+		}
+
+		// WaitAuthorization failure + Unpublish error.
+		pubWait := newStubPublisher()
+		caWait := newFakeCA(t, pubWait)
+		hpWait := &hookPublisher{
+			stubPublisher: pubWait,
+			onPublish: func(context.Context, string, string) error {
+				// Leave caWait's DNS empty so challenge validation marks it invalid.
+				return nil
+			},
+			onUnpublish: func(context.Context, string, string) error {
+				return errUnpublish
+			},
+		}
+		mWait, err := New(Config{Dir: t.TempDir(), Name: name, DirectoryURL: caWait.url("/dir"), Publisher: hpWait, HTTPClient: caWait.srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mWait.Ensure(context.Background()); err == nil || !errors.Is(err, errUnpublish) {
+			t.Errorf("WaitAuthorization failure did not join Unpublish error: %v", err)
+		}
+	})
+
+	t.Run("unpublish_error_after_valid_authorization_keeps_certificate_and_logs", func(t *testing.T) {
+		logs := logsink.CaptureForTest(t)
+		pub := newStubPublisher()
+		ca := newFakeCA(t, pub)
+		hp := &hookPublisher{
+			stubPublisher: pub,
+			onUnpublish: func(context.Context, string, string) error {
+				return errUnpublish
+			},
+		}
+		m, err := New(Config{Dir: t.TempDir(), Name: name, DirectoryURL: ca.url("/dir"), Publisher: hp, HTTPClient: ca.srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issued, err := m.Ensure(context.Background()); err != nil || !issued {
+			t.Errorf("Ensure after valid authorization failed on Unpublish error: issued=%v err=%v", issued, err)
+		}
+		if ca.issued != 1 || m.Certificate() == nil {
+			t.Errorf("certificate not kept: issued=%d cert=%v", ca.issued, m.Certificate() != nil)
+		}
+		if !logs.Contains("was not unpublished") || !logs.Contains(errUnpublish.Error()) {
+			t.Errorf("Unpublish error after valid authorization went unsaid in logs")
+		}
+	})
+}
+
+// A PUBLISH WHOSE OUTCOME IS UNKNOWN IS CLEANED UP TOO. A Publish error returned before the record was unpublished,
+// and the service can make the write durable before it answers: a lost
+// acknowledgement, or its 503 after the durable POST, left the challenge
+// record standing with nothing to remove it.
+func TestAPublishWhoseOutcomeIsUnknownIsCleanedUp(t *testing.T) {
+	const name = "ui.abcdefghijklmnopqrstuvwxyz.example"
+	errUnpublish := errors.New("dns service refused unpublish")
+	for _, c := range []struct {
+		name        string
+		commit      bool  // the service made the write durable before answering
+		publishErr  error // what Publish returned
+		unpublish   error // what Unpublish returns
+		wantRecord  bool  // the record still stands afterwards
+		wantRemoves int
+	}{
+		{"lost_acknowledgement_after_commit", true, errors.New("read response: connection reset by peer"), nil, false, 1},
+		{"503_after_durable_post", true, errors.New("publish service answered 503"), nil, false, 1},
+		{"refused_before_commit", false, errors.New("publish service refused the name"), nil, false, 1},
+		{"cleanup_fails_too", true, errors.New("read response: unexpected EOF"), errUnpublish, true, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pub := newStubPublisher()
+			ca := newFakeCA(t, pub)
+			removes := 0
+			hp := &hookPublisher{
+				stubPublisher: pub,
+				onPublish: func(pctx context.Context, fqdn, txt string) error {
+					if c.commit {
+						if err := pub.Publish(pctx, fqdn, txt); err != nil {
+							return err
+						}
+					}
+					return c.publishErr
+				},
+				onUnpublish: func(uctx context.Context, fqdn, txt string) error {
+					removes++
+					if c.unpublish != nil {
+						return c.unpublish
+					}
+					return pub.Unpublish(uctx, fqdn, txt)
+				},
+			}
+			m, err := New(Config{Dir: t.TempDir(), Name: name, DirectoryURL: ca.url("/dir"), Publisher: hp, HTTPClient: ca.srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			issued, err := m.Ensure(context.Background())
+			if issued || err == nil || !errors.Is(err, c.publishErr) || !strings.HasPrefix(err.Error(), "publish challenge:") {
+				t.Fatalf("Ensure after a failed publish: issued=%v err=%v (want the publish's error, first)", issued, err)
+			}
+			if c.unpublish != nil && !errors.Is(err, c.unpublish) {
+				t.Fatalf("the failed cleanup is not named: %v", err)
+			}
+			if removes != c.wantRemoves {
+				t.Fatalf("unpublish attempts=%d want %d", removes, c.wantRemoves)
+			}
+			if got := pub.standing() != 0; got != c.wantRecord {
+				t.Fatalf("challenge record standing=%v want %v", got, c.wantRecord)
+			}
+		})
 	}
 }

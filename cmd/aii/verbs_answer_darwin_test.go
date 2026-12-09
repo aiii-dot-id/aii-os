@@ -18,7 +18,8 @@ import (
 // fakeLaunchctl makes PATH a directory holding only a launchctl that
 // answers each subcommand with the status and words the environment
 // names, so the verbs' answers to launchd's answers are pinned without
-// asking the real launchd for anything. PATH is REPLACED, not prepended
+// asking the real launchd for anything. print shows the job not running
+// unless the environment says otherwise: an empty answer is no stop. PATH is REPLACED, not prepended
 // to: the real launchctl lives in /bin, and a fake that went missing must
 // leave the verb unable to run any launchctl at all, never able to reach
 // the operator's own agents — the labels are per user, not per home.
@@ -31,6 +32,7 @@ case "$1" in
 kill) [ -n "$FAKE_KILL_SAYS" ] && echo "$FAKE_KILL_SAYS"; exit ${FAKE_KILL:-0};;
 bootout) [ -n "$FAKE_BOOTOUT_SAYS" ] && echo "$FAKE_BOOTOUT_SAYS"; exit ${FAKE_BOOTOUT:-0};;
 bootstrap) [ -n "$FAKE_BOOTSTRAP_SAYS" ] && echo "$FAKE_BOOTSTRAP_SAYS"; exit ${FAKE_BOOTSTRAP:-0};;
+print) printf '%b' "${FAKE_PRINT_SAYS-\tstate = not running\n}"; exit ${FAKE_PRINT:-0};;
 esac
 exit 0
 `

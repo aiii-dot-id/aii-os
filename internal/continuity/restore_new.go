@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -194,7 +195,7 @@ const uploadWorkPrefix = SnapshotWorkPrefix + "upload-"
 
 const maxSnapshotUpload = 256 << 30
 
-var snapshotMemberRe = regexp.MustCompile(`^(ledger\.jsonl|aii\.db|RECEIPT\.json|SHA256SUMS|SHA256SUMS\.sig|witness-tail\.json|witness-envelope\.json|witness-pending-request\.json|witness-pending-receipt\.json|witness-operation\.json|segment-[0-9]+-[0-9]+\.jsonl\.gz|witness-keys/[A-Za-z0-9._-]+\.json|witness-abandoned/[0-9a-f]{64}\.json)$`)
+var snapshotMemberRe = regexp.MustCompile(`^(ledger\.jsonl|aii\.db|RECEIPT\.json|SHA256SUMS|SHA256SUMS\.sig|witness-tail\.json|witness-envelope\.json|witness-pending-request\.json|witness-pending-receipt\.json|witness-operation\.json|segment-[0-9]+-[0-9]+\.jsonl\.gz|witness-keys/[A-Za-z0-9._-]+\.json|witness-abandoned/[0-9a-f]{64}\.json|settings\.json|plugins\.json)$`)
 
 func identityKeyIsOursOrAbsent(keyPath, fingerprint string) error {
 	_, statErr := os.Lstat(keyPath)
@@ -250,7 +251,8 @@ func (r *Runtime) NewMachineUpload(snapshot, member string, body io.Reader) erro
 		return errors.New("An encrypted snapshot is one file; a plaintext snapshot is a folder of files.")
 	}
 	if member != "" && !snapshotMemberRe.MatchString(member) {
-		return fmt.Errorf("%q is not a file a snapshot holds.", member)
+
+		return fmt.Errorf("%q is not a file this AII OS knows a snapshot to hold. A newer AII OS may have made this snapshot: update AII OS on this computer, then restore it.", member)
 	}
 	dir := newMachineDir(cfg)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -357,11 +359,11 @@ func (r *Runtime) NewMachineRestore(ctx context.Context, snapshot string, provid
 
 	if provider != nil && provider.Provider != "" {
 		if err := r.w.BirthProvider(provider); err != nil {
-			return none, fmt.Errorf("The model could not be set up: %v", err)
+			return none, fmt.Errorf("The model could not be set up: %w", err)
 		}
 		cfg = r.w.Settings()
 	}
-	req := RestoreRequest{Source: SourceSnapshot, Name: snapshot, RequestedAt: time.Now().UTC().Format(time.RFC3339), Identity: kp.Fingerprint()}
+	req := RestoreRequest{Source: SourceSnapshot, Name: snapshot, RequestedAt: time.Now().UTC().Format(time.RFC3339), Identity: kp.Fingerprint(), NewMachine: true}
 	raw, _ := json.MarshalIndent(req, "", "  ")
 	if err := writeFileDurably(restoreRequestPath(cfg), append(raw, '\n')); err != nil {
 		return none, errors.New("The restore could not be written down on this machine, so nothing was restored.")
@@ -377,13 +379,37 @@ func (r *Runtime) NewMachineRestore(ctx context.Context, snapshot string, provid
 		return none, errors.New("The restore did not finish. Start this identity again and it goes on from where it stopped.")
 	}
 	r.endNewMachine(cfg)
+
+	settled, ok, serr := ReadRestoreSettlement(cfg)
+	why := ""
+	switch {
+	case serr != nil:
+		why = serr.Error()
+	case !ok:
+		why = "it is not here"
+	case settled.RestoreID == "" || settled.Record.RestoredTo == 0:
+		why = "the restore's settlement names no entry"
+	}
+	if why != "" {
+		return none, fmt.Errorf("The identity is restored, and where its record now ends could not be read (%s). Start it again.", why)
+	}
+	restoredTo := settled.Record.RestoredTo
+
+	r.carriedMu.Lock()
+	r.doorHolds = true
+	r.carriedMu.Unlock()
+	defer func() {
+		r.carriedMu.Lock()
+		r.doorHolds = false
+		r.carriedMu.Unlock()
+	}()
 	if err := r.w.StartLive(); err != nil {
 		return none, fmt.Errorf("The identity is restored, and its start failed: %v. Start it again.", err)
 	}
 	r.w.SwapToLive()
 	done := dashboard.RestoreNewDone{Identity: kp.Fingerprint(), Witnessed: -1}
-	if through, ok := r.w.LastSeq(); ok {
-		done.RestoredTo = through
+	if _, ok := r.w.LastSeq(); ok {
+		done.RestoredTo = restoredTo
 	} else if r.w.Safe() {
 
 		logsink.Warn("restore.end", "RESTORED ON A NEW MACHINE: identity %s — its start stopped in SAFE with the record closed; the handler is swapped and the page says why", kp.Fingerprint())
@@ -391,6 +417,18 @@ func (r *Runtime) NewMachineRestore(ctx context.Context, snapshot string, provid
 	}
 	if tail, err := witness.ReadLocalTail(restoreDir(cfg)); err == nil && tail != nil {
 		done.Witnessed = tail.LedgerOrdinal
+	}
+
+	if r.w.ApplyPortable != nil {
+		carried, cerr := r.readCarried(cfg)
+		if cerr != nil {
+			done.Portable = carriedReadPortableSummary(cerr)
+		} else if len(carried) > 0 {
+			done.Portable = r.w.ApplyPortable(ctx, carried)
+			if err := r.ClearCarried(cfg); err != nil {
+				logsink.Warn("restore.error", "what the restore carried was put back and could not be cleared: %v", err)
+			}
+		}
 	}
 	logsink.Warn("restore.end", "RESTORED ON A NEW MACHINE: identity %s, through record %d — the handler is swapped, as after a birth", kp.Fingerprint(), done.RestoredTo)
 	return done, nil
@@ -516,6 +554,15 @@ func (r *Runtime) onlyTheDoorsHere(cfg Settings) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return cannot("an identity's database", err)
 	}
+	if cfg.PrivateDataDir != "" {
+		p, err := PrivateSnapshotEvidence(cfg.PrivateDataDir)
+		if err != nil {
+			return cannot("a snapshot working copy", err)
+		}
+		if p != "" {
+			return kept("a snapshot working copy", p)
+		}
+	}
 	backups := r.BackupsDir(cfg)
 	entries, err := os.ReadDir(backups)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -589,4 +636,152 @@ func admitWitnessMember(path, member string) error {
 		return witness.CheckArchive(strings.TrimPrefix(member, witness.AbandonedDirName+"/"), raw)
 	}
 	return nil
+}
+
+func (r *Runtime) keepCarried(set, staging string, unsigned bool) error {
+
+	dir := filepath.Join(staging, stagedCarriedName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if unsigned {
+		return nil
+	}
+	for _, n := range []string{SnapshotSettings, SnapshotPlugins} {
+		data, err := os.ReadFile(filepath.Join(set, n))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read the carried %s: %w", n, err)
+		}
+		if err := writeFileDurably(filepath.Join(dir, n), data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const stagedCarriedName = "carried"
+
+func (r *Runtime) publishCarried(cfg Settings, staging string) error {
+	from := filepath.Join(staging, stagedCarriedName)
+	if _, err := os.Stat(from); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("whether this restore's carried set is still to publish cannot be read: %w", err)
+	}
+
+	to := carriedDir(cfg)
+	if err := os.RemoveAll(to); err != nil {
+		return err
+	}
+	return os.Rename(from, to)
+}
+
+const carriedDirName = "restore-carried"
+
+func carriedDir(cfg Settings) string { return filepath.Join(restoreDir(cfg), carriedDirName) }
+
+type CarriedReadError struct {
+	Members map[string]error
+}
+
+func (e *CarriedReadError) Error() string {
+	if e == nil || len(e.Members) == 0 {
+		return "carried restore members could not be read"
+	}
+	names := make([]string, 0, len(e.Members))
+	for n := range e.Members {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		parts = append(parts, fmt.Sprintf("%s: %v", n, e.Members[n]))
+	}
+	return "carried restore members could not be read: " + strings.Join(parts, "; ")
+}
+
+func (e *CarriedReadError) Unwrap() []error {
+	if e == nil || len(e.Members) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(e.Members))
+	for n := range e.Members {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	errs := make([]error, 0, len(names))
+	for _, n := range names {
+		errs = append(errs, e.Members[n])
+	}
+	return errs
+}
+
+func (r *Runtime) SetReadCarriedFileForTest(fn func(string) ([]byte, error)) {
+	r.carriedMu.Lock()
+	r.readCarriedFile = fn
+	r.carriedMu.Unlock()
+}
+
+func carriedReadPortableSummary(err error) *dashboard.PortableRestored {
+	out := &dashboard.PortableRestored{ReadErrors: map[string]string{}}
+	var cre *CarriedReadError
+	if errors.As(err, &cre) {
+		for n, merr := range cre.Members {
+			out.ReadErrors[n] = merr.Error()
+		}
+		return out
+	}
+	out.ReadErrors["carried"] = err.Error()
+	return out
+}
+
+func (r *Runtime) PendingCarried(cfg Settings) (map[string][]byte, error) {
+	r.carriedMu.Lock()
+	holds := r.doorHolds
+	r.carriedMu.Unlock()
+	if holds {
+		return nil, nil
+	}
+	return r.readCarried(cfg)
+}
+
+func (r *Runtime) readCarried(cfg Settings) (map[string][]byte, error) {
+	r.carriedMu.Lock()
+	readFn := r.readCarriedFile
+	r.carriedMu.Unlock()
+	if readFn == nil {
+		readFn = os.ReadFile
+	}
+	var out map[string][]byte
+	var errs map[string]error
+	for _, n := range []string{SnapshotSettings, SnapshotPlugins} {
+		data, err := readFn(filepath.Join(carriedDir(cfg), n))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			if errs == nil {
+				errs = map[string]error{}
+			}
+			errs[n] = err
+			continue
+		}
+		if out == nil {
+			out = map[string][]byte{}
+		}
+		out[n] = data
+	}
+	if len(errs) > 0 {
+		cre := &CarriedReadError{Members: errs}
+		logsink.Warn("restore.error", "what a restore carried could not be read and stays pending for retry: %v", cre)
+		return nil, cre
+	}
+	return out, nil
+}
+
+func (r *Runtime) ClearCarried(cfg Settings) error {
+	return os.RemoveAll(carriedDir(cfg))
 }

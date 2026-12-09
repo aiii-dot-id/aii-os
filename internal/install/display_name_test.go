@@ -20,9 +20,6 @@ func writeUIName(t *testing.T, slotDir, content string) {
 	}
 }
 
-// The runtime resolves data/ui/name > ledger genesis. If the CLI
-// followed only the ledger, `aii slots` would name an identity
-// differently from the dashboard the moment they named themselves.
 func TestDisplayNameOverridesTheBirthName(t *testing.T) {
 	root := t.TempDir()
 	dir, err := Create(root, 0)
@@ -30,21 +27,28 @@ func TestDisplayNameOverridesTheBirthName(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLedger(t, dir, record(t, 1, ledger.EventRing0Genesis, `{"name":"TestIdentity"}`))
-	if got := Name(dir); got != "TestIdentity" {
+	if got := atDefault(dir).Name; got != "TestIdentity" {
 		t.Fatalf("with no display name, Name = %q, want the birth name %q", got, "TestIdentity")
 	}
-
 	writeUIName(t, dir, "TestIdentity of the Long Watch\n")
-	if got := Name(dir); got != "TestIdentity of the Long Watch" {
-		t.Fatalf("Name = %q, want the display name", got)
+	if got := atDefault(dir).Name; got != "TestIdentity" {
+		t.Fatalf("recorded birth name must win over data/ui/name: got %q, want %q", got, "TestIdentity")
 	}
 
-	// Deleting the file is the undo — the birth name returns.
-	if err := os.Remove(filepath.Join(dir, "data", "ui", "name")); err != nil {
+	dirUnnamed, err := Create(t.TempDir(), 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Name(dir); got != "TestIdentity" {
-		t.Fatalf("after removing the override, Name = %q, want %q", got, "TestIdentity")
+	writeLedger(t, dirUnnamed, record(t, 1, ledger.EventRing0Genesis, `{"name":""}`))
+	writeUIName(t, dirUnnamed, "TestIdentity of the Long Watch\n")
+	if got := atDefault(dirUnnamed).Name; got != "TestIdentity of the Long Watch" {
+		t.Fatalf("unnamed birth with data/ui/name: Name = %q, want %q", got, "TestIdentity of the Long Watch")
+	}
+	if err := os.Remove(filepath.Join(dirUnnamed, "data", "ui", "name")); err != nil {
+		t.Fatal(err)
+	}
+	if got := atDefault(dirUnnamed).Name; got != "" {
+		t.Fatalf("after removing data/ui/name on unnamed birth, Name = %q, want empty", got)
 	}
 }
 
@@ -69,7 +73,7 @@ func TestRefusedDisplayNamesFallBackToBirth(t *testing.T) {
 			}
 			writeLedger(t, dir, record(t, 1, ledger.EventRing0Genesis, `{"name":"TestPeer"}`))
 			writeUIName(t, dir, content)
-			if got := Name(dir); got != "TestPeer" {
+			if got := atDefault(dir).Name; got != "TestPeer" {
 				t.Fatalf("a refused display name (%s) was shown as %q; want the birth name %q", label, got, "TestPeer")
 			}
 		})
@@ -83,9 +87,9 @@ func TestDisplayNameTakesTheFirstLineOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeLedger(t, dir, record(t, 1, ledger.EventRing0Genesis, `{"name":"TestPeer"}`))
+	writeLedger(t, dir, record(t, 1, ledger.EventRing0Genesis, `{"name":""}`))
 	writeUIName(t, dir, "Aster\nignored second line\n")
-	if got := Name(dir); got != "Aster" {
+	if got := atDefault(dir).Name; got != "Aster" {
 		t.Fatalf("Name = %q, want %q", got, "Aster")
 	}
 }

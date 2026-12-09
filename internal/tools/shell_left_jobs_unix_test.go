@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -33,17 +33,57 @@ func run(t *testing.T, st *ShellTool, command string) Result {
 func kept(st *ShellTool) []leftJob {
 	st.left.mu.Lock()
 	defer st.left.mu.Unlock()
-	return append([]leftJob(nil), st.left.jobs...)
+	var out []leftJob
+	for _, j := range st.left.jobs {
+		out = append(out, *j)
+	}
+	return out
 }
 
-// groupLive: the group has a member that has not exited.
-func groupLive(pgid int) bool { return len(processGroups()[pgid]) > 0 }
+// groupLiveRead: whether the kernel's table was read (known), and if so
+// whether the group has a member that has not exited, other than its
+// keeper, whose pid is the group's number. A table that could not be read
+// is nil, which is not an empty one.
+func groupLiveRead(pgid int) (live, known bool) {
+	groups := processGroups()
+	if groups == nil {
+		return false, false
+	}
+	for pid := range groups[pgid] {
+		if pid != pgid {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// groupLive: the group is read, and has a member that has not exited.
+func groupLive(pgid int) bool {
+	live, _ := groupLiveRead(pgid)
+	return live
+}
 
 func waitGone(t *testing.T, pgid int, within time.Duration) {
 	t.Helper()
-	for deadline := time.Now().Add(within); groupLive(pgid); time.Sleep(20 * time.Millisecond) {
+	if err := waitGoneBy(groupLiveRead, pgid, within, 20*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitGoneBy: the group is gone only on a reading that was had and shows no
+// member live. A reading that was not had is never gone; it is read again
+// within the bound.
+func waitGoneBy(read func(int) (live, known bool), pgid int, within, poll time.Duration) error {
+	for deadline := time.Now().Add(within); ; time.Sleep(poll) {
+		live, known := read(pgid)
+		if known && !live {
+			return nil
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("process group %d is still running after %s", pgid, within)
+			if !known {
+				return fmt.Errorf("process group %d: no reading of the process table was had in %s", pgid, within)
+			}
+			return fmt.Errorf("process group %d is still running after %s", pgid, within)
 		}
 	}
 }
@@ -72,8 +112,8 @@ func TestAJobTheCommandLeftRunningIsSaidAndKept(t *testing.T) {
 			if len(jobs) != 1 {
 				t.Fatalf("one job was left and %d are kept", len(jobs))
 			}
-			if !groupLive(jobs[0].pgid) {
-				t.Fatalf("the job that was said to be running is not: group %d", jobs[0].pgid)
+			if !groupLive(jobs[0].k.n) {
+				t.Fatalf("the job that was said to be running is not: group %d", jobs[0].k.n)
 			}
 		})
 	}
@@ -125,16 +165,30 @@ func TestEndingTheLeftJobsAsksThemToStopAndKillsWhatDoesNot(t *testing.T) {
 	}
 	const wait = 400 * time.Millisecond
 	began := time.Now()
-	ended, err := reg.EndLeftJobs(wait)
+	rep, err := reg.EndLeftJobs(wait)
 	took := time.Since(began)
-	if ended != 2 || err != nil {
-		t.Fatalf("ended %d of 2, %v", ended, err)
+	// The job that went when asked leaves its group holding only its exited
+	// keeper. The Mac's kernel refuses a KILL to such a group, and the ending
+	// counts it apart, found empty after a refusal; the control
+	// is TestAKillToAGroupWhoseOnlyMemberHasExitedIsRefusedOnlyOnTheMac. The
+	// job that ignores being asked is still sleeping at its KILL on every
+	// system, so at least one group must be counted sent, and at most one
+	// refused, on the Mac only. The report does not say which group is
+	// which. A group sent KILL may still show a member at the reading. The
+	// checks that each job is gone follow whatever the counts say.
+	refusedMay := 0
+	if runtime.GOOS == "darwin" {
+		refusedMay = 1
+	}
+	sentKill := rep.ReadEmpty + rep.ShowMember + rep.NotKnown
+	if err != nil || sentKill+rep.RefusedEmpty != 2 || sentKill < 1 || rep.RefusedEmpty > refusedMay || rep.Unended != 0 {
+		t.Errorf("at least one group sent KILL, the other sent KILL or, on the Mac only, found empty after a refused KILL, and none held: %+v, %v", rep, err)
 	}
 	if took < wait || took > wait+2*time.Second {
-		t.Fatalf("the ending took %s: the job that ignores being asked has %s, and is then killed", took, wait)
+		t.Errorf("the ending took %s: the job that ignores being asked has %s, and is then killed", took, wait)
 	}
-	waitGone(t, jobs[0].pgid, time.Second) // it went when asked
-	waitGone(t, jobs[1].pgid, 2*time.Second)
+	waitGone(t, jobs[0].k.n, time.Second) // it went when asked
+	waitGone(t, jobs[1].k.n, 2*time.Second)
 	if left := kept(reg.shell); len(left) != 0 {
 		t.Fatalf("%d jobs are still kept after the ending", len(left))
 	}
@@ -147,22 +201,28 @@ func TestEndingTheLeftJobsAsksThemToStopAndKillsWhatDoesNot(t *testing.T) {
 // is running.
 func TestAJobLeftAfterTheEndingIsKilledAsItIsLeft(t *testing.T) {
 	st := leftShell(t)
-	if ended, err := st.left.end(time.Second); ended != 0 || err != nil {
-		t.Fatalf("nothing was kept: ended %d, %v", ended, err)
+	if rep, err := st.left.end(time.Second); rep != (LeftJobsReport{}) || err != nil {
+		t.Fatalf("nothing was kept: %+v, %v", rep, err)
 	}
 	res := run(t, st, `sleep 30 >/dev/null 2>&1 & echo $!`)
 	var pid int
 	if _, err := fmt.Sscanf(res.Output, "%d\n", &pid); err != nil || res.Output != fmt.Sprintf("%d\n", pid) {
 		t.Fatalf("the result is the job's pid and nothing else, got %q (%v)", res.Output, err)
 	}
-	// The job, found by the number the shell gave it (shellProcess).
+	// A number not above 1 names a group or every process of the account to
+	// a signal call: it fails here, before any.
+	if pid <= 1 {
+		t.Fatalf("the shell gave the job the number %d, which names no single process", pid)
+	}
+	// The job, found by the number the shell gave it (shellProcess). Nothing
+	// is signalled by that number: nothing shows the process it names is
+	// still the test's, so a job that outlives the deadline fails the test
+	// and is left to end by itself.
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		host, alive := shellProcess(t, st, pid)
-		if !alive {
+		if _, alive := shellProcess(t, st, pid); !alive {
 			break
 		}
 		if time.Now().After(deadline) {
-			_ = syscall.Kill(host, syscall.SIGKILL)
 			t.Fatalf("the job left after the ending (%d) is still running", pid)
 		}
 	}
@@ -175,6 +235,8 @@ func TestAJobLeftAfterTheEndingIsKilledAsItIsLeft(t *testing.T) {
 // list is the jobs that are running and never the jobs there have been.
 func TestAHundredJobsThatEndedLeaveNoneKept(t *testing.T) {
 	st := leftShell(t)
+	// A place for each, and a sweep often enough to see them end.
+	st.left.bound, st.left.sweep = 200, 100*time.Millisecond
 	for i := 0; i < 100; i++ {
 		// Long enough to outlive the call's end on a loaded host: at 0.5 s
 		// a gate under load saw the job end before the call looked.
@@ -185,8 +247,8 @@ func TestAHundredJobsThatEndedLeaveNoneKept(t *testing.T) {
 	if len(kept(st)) == 0 {
 		t.Fatal("jobs are running and none is kept")
 	}
-	// Each call's end forgets the jobs that have ended; poll with a call
-	// until all hundred have, rather than guess how long a loaded host takes.
+	// The sweep retires each job read empty twice; poll with a call until
+	// all hundred have, rather than guess how long a loaded host takes.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		time.Sleep(200 * time.Millisecond)
@@ -201,68 +263,11 @@ func TestAHundredJobsThatEndedLeaveNoneKept(t *testing.T) {
 	}
 }
 
-// A GROUP ID THAT HAS PASSED TO ANOTHER GROUP IS NOT SIGNALLED. A kept
-// job is its group's id and the processes seen in it, each with its start
-// time. Here the id is held by a live group, as a reused one would be,
-// and the processes the list remembers under it started at another time:
-// the ending leaves that group alone. With the processes it really holds,
-// the same ending ends it.
-func TestAGroupWhoseIdHasPassedToAnotherIsNotSignalled(t *testing.T) {
-	st := leftShell(t)
-	run(t, st, `sleep 30 >/dev/null 2>&1 &`)
-	jobs := kept(st)
-	if len(jobs) != 1 {
-		t.Fatalf("one job was left and %d are kept", len(jobs))
-	}
-	theirs := jobs[0]
-	remembered := map[int]uint64{theirs.pgid: 1} // the shell that once led a group of this id
-	for pid, started := range theirs.members {
-		remembered[pid] = started + 1 // the same pid, another process
-	}
-	stale := &leftJobs{jobs: []leftJob{{pgid: theirs.pgid, members: remembered}}}
-	if ended, err := stale.end(200 * time.Millisecond); ended != 0 || err != nil {
-		t.Fatalf("a group that is not the remembered job's was ended: %d, %v", ended, err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if !groupLive(theirs.pgid) {
-		t.Fatal("the group that now holds the id was signalled")
-	}
-	if ended, err := st.left.end(time.Second); ended != 1 || err != nil {
-		t.Fatalf("the job's own list ends it: %d, %v", ended, err)
-	}
-	waitGone(t, theirs.pgid, time.Second)
-}
-
-// The guard itself: a job is known by a process seen in its group before,
-// the same pid started at the same time, and by nothing less.
-func TestALeftJobIsKnownByAProcessSeenInItBefore(t *testing.T) {
-	job := leftJob{pgid: 100, members: map[int]uint64{101: 5000, 102: 5001}}
-	for _, c := range []struct {
-		name string
-		now  map[int]uint64
-		want bool
-	}{
-		{"one of them is still there", map[int]uint64{102: 5001, 300: 9000}, true},
-		{"the pid is there and started at another time", map[int]uint64{101: 7000}, false},
-		{"only processes never seen", map[int]uint64{100: 7000, 300: 9000}, false},
-		{"the group is empty", nil, false},
-	} {
-		if got := job.in(c.now); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
-	}
-	now := map[int]map[int]uint64{100: {102: 5001, 300: 9000}, 200: {101: 5000}}
-	still := running([]leftJob{job, {pgid: 200, members: map[int]uint64{201: 1}}}, now)
-	if len(still) != 1 || still[0].pgid != 100 || len(still[0].members) != 2 || still[0].members[300] != 9000 {
-		t.Fatalf("the job that is running, with the members it has now: got %+v", still)
-	}
-}
-
 // THE HOST'S OWN GROUP IS NEVER SIGNALLED, nor the two ids kill reads as
 // "my group" and "everything I may signal".
 func TestTheHostsOwnGroupIsNeverSignalled(t *testing.T) {
 	for _, pgid := range []int{syscall.Getpgrp(), 1, 0, -7} {
-		if err := signalGroup(pgid, syscall.Signal(0)); !errors.Is(err, errNotAJob) {
+		if err := sendGroupOS(pgid, syscall.Signal(0)); !errors.Is(err, errNotAJob) {
 			t.Errorf("process group %d: %v, want the refusal", pgid, err)
 		}
 	}
@@ -275,34 +280,19 @@ func TestTheReadingOfProcessGroupsFindsThisProcess(t *testing.T) {
 	}
 }
 
-// A READING OF THE PROCESS TABLE THAT FAILS IS NOT AN EMPTY TABLE. Taken
-// for one, it forgot every kept job, and the ending found none to end, so
-// they ran on through SAFE and the stop. While the
-// table cannot be read, a call keeps what was kept, and the ending keeps
-// the jobs and says it could not end them; once it reads again, they end.
-func TestAProcessTableThatCannotBeReadForgetsNoJob(t *testing.T) {
+// UNDER ITS KEEPER A COMMAND'S PID IS NOT ITS GROUP: `kill --
+// -$$` names no group, and `kill 0` reaches the command's own job and its
+// keeper, which waits unreaped until its owner reaps it at the call's end.
+func TestACommandsPidIsNotItsGroupAndKillZeroReachesItsOwnJob(t *testing.T) {
 	st := leftShell(t)
-	if res := run(t, st, `sleep 30 >/dev/null 2>&1 &`); !strings.Contains(res.Output, shellLeftJob) {
-		t.Fatalf("fixture: no job was left: %q", res.Output)
+	if res := run(t, st, `kill -0 -- -$$ 2>/dev/null; echo $?`); res.Output != "1\n" {
+		t.Fatalf("the shell's own pid named a group: %q", res.Output)
 	}
-	pgid := kept(st)[0].pgid
-	real := groupsReader
-	t.Cleanup(func() { groupsReader = real })
-	groupsReader = func() map[int]map[int]uint64 { return nil }
-
-	run(t, st, `true`)
-	if len(kept(st)) != 1 {
-		t.Fatalf("a call that could not read the table forgot the kept job: %d kept", len(kept(st)))
+	res, err := st.Execute(context.Background(), map[string]any{"command": `sleep 30 >/dev/null 2>&1 & kill 0`})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n, err := st.left.end(time.Second); n != 0 || !errors.Is(err, errNoProcessTable) {
-		t.Fatalf("an ending that could not read the table must say so and end none: %d, %v", n, err)
+	if jobs := kept(st); len(jobs) != 0 {
+		t.Fatalf("kill 0 ended the command's group and %d jobs are kept (%q)", len(jobs), res.Output)
 	}
-	if len(kept(st)) != 1 || !groupLive(pgid) {
-		t.Fatal("the job is no longer kept, or was signalled unseen")
-	}
-	groupsReader = real
-	if n, err := st.left.end(2 * time.Second); n != 1 || err != nil {
-		t.Fatalf("read again, the ending ends the job: %d, %v", n, err)
-	}
-	waitGone(t, pgid, 5*time.Second)
 }

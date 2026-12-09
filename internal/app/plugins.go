@@ -22,6 +22,8 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
+	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 	"github.com/aiii-dot-id/aii-os/internal/updates"
@@ -88,7 +90,7 @@ func (a *App) buildPluginOptions(st *store.Store, toolReg *tools.Registry, door 
 	if opts.Roots.Reviewer, err = packagefmt.PinnedOrShipped(cfg.Plugins.ReviewerRoot, packagefmt.KeyTypeReviewer); err != nil {
 		return nil, fmt.Errorf("plugins.reviewer_root: %w", err)
 	}
-	if opts.Roots.PlatformRelease, err = packagefmt.PinnedOrShipped(cfg.Plugins.PlatformRoot, packagefmt.KeyTypePlatformRelease); err != nil {
+	if err = loadPlatformReleaseRoot(&opts.Roots, cfg.Plugins.PlatformRoot); err != nil {
 		return nil, fmt.Errorf("plugins.platform_root: %w", err)
 	}
 
@@ -105,7 +107,7 @@ func (a *App) buildPluginOptions(st *store.Store, toolReg *tools.Registry, door 
 	}
 
 	a.catalog.SetLimits(a.catalogLimits)
-	a.catalog.Open(cfg.Plugins.CatalogDir, filepath.Join(filepath.Dir(cfg.Identity.LedgerPath), "plugins-catalog"), opts.Roots.PlatformRelease, a.effectiveCatalogURL)
+	a.openPluginCatalog(cfg.Plugins.CatalogDir, filepath.Join(filepath.Dir(cfg.Identity.LedgerPath), "plugins-catalog"), opts.Roots)
 
 	opts.Facilities = hostFacilities()
 	if opts.WorkerBinary, opts.WorkerArgs, err = a.resolveWorkerBinary(); err != nil {
@@ -120,13 +122,7 @@ func (a *App) buildPluginOptions(st *store.Store, toolReg *tools.Registry, door 
 
 	opts.Settings = a.pluginSettingsSource
 	opts.Acts = actProposer{a}
-
-	dataDir := identityDataDir(cfg.Identity.LedgerPath)
-	opts.PluginDataDir = filepath.Join(dataDir, "plugins-data")
-
-	opts.StoreDir = a.pluginStoreDir(cfg)
-	opts.AdoptModelsDir = filepath.Join(dataDir, "plugins-models")
-	opts.AdoptRuntimeDir = filepath.Join(dataDir, "plugins-runtime")
+	a.configurePluginStorage(opts, cfg)
 
 	opts.Acquirer = pluginhost.NewAcquirer(pluginhost.AcquirerConfig{
 		Materialize: a.materializer(),
@@ -150,7 +146,7 @@ func (a *App) buildPluginOptions(st *store.Store, toolReg *tools.Registry, door 
 			Store:          st,
 
 			Later:  a.runBackground,
-			Grants: cfg.Plugins.Grants,
+			Grants: a.grantsWithOwners(cfg),
 
 			SlowStorageCall: time.Duration(cfg.Plugins.Runtime.SlowStorageCallMs) * time.Millisecond,
 
@@ -171,7 +167,7 @@ func (a *App) buildPluginOptions(st *store.Store, toolReg *tools.Registry, door 
 
 			InSAFE: func() bool { return a.currentMode() == ModeSafe },
 
-			Sandbox: newPluginSandbox(toolReg, cfg),
+			Sandbox: newPluginSandbox(toolReg, cfg).renaming(a.renameIfStale),
 
 			OwnListener: a.ownListener,
 			Guard:       a.brokerGuard,
@@ -182,6 +178,52 @@ func (a *App) buildPluginOptions(st *store.Store, toolReg *tools.Registry, door 
 		}
 	}
 	return opts, nil
+}
+
+var loadPlatformReleaseTrust = packagefmt.LoadPlatformReleaseTrust
+
+func loadPlatformReleaseRoot(roots *packagefmt.TrustRoots, path string) error {
+	list, pinned, err := loadPlatformReleaseTrust(path)
+	if err != nil {
+		return err
+	}
+	roots.PlatformReleaseList = list
+	if pinned != nil {
+		roots.PlatformRelease = pinned
+	} else if list != nil {
+		roots.PlatformRelease = list.Current()
+	}
+	return nil
+}
+
+func (a *App) openPluginCatalog(dir, cache string, roots packagefmt.TrustRoots) {
+	if roots.PlatformReleaseList != nil {
+		a.catalog.OpenWithRootList(dir, cache, roots.PlatformReleaseList, a.effectiveCatalogURL)
+		return
+	}
+	a.catalog.Open(dir, cache, roots.PlatformRelease, a.effectiveCatalogURL)
+}
+
+func (a *App) platformReleaseRoot() *sigenvelope.PublicKeyEnvelope {
+	list, pinned, err := loadPlatformReleaseTrust(a.configSnapshot().Plugins.PlatformRoot)
+	if err != nil {
+		return nil
+	}
+	if pinned != nil {
+		return pinned
+	}
+	if list != nil {
+		return list.Current()
+	}
+	return nil
+}
+
+func (a *App) platformReleaseTrust() (*rootlist.List, *sigenvelope.PublicKeyEnvelope, bool) {
+	list, pinned, err := loadPlatformReleaseTrust(a.configSnapshot().Plugins.PlatformRoot)
+	if err != nil {
+		return nil, nil, false
+	}
+	return list, pinned, list != nil || pinned != nil
 }
 
 func pluginLimits(opts *pluginhost.Options, cfg Config) error {
@@ -200,6 +242,8 @@ func pluginLimits(opts *pluginhost.Options, cfg Config) error {
 	opts.MaxInputSchemaBytes = cfg.Plugins.Runtime.MaxInputSchemaBytes
 
 	opts.Bounds = childBoundsOf(cfg)
+
+	opts.DiskFloor = diskFloorOf(cfg)
 	opts.MemoryMax, opts.StreamMax, opts.FilesMax, opts.ReadyTimeout = nil, nil, nil, nil
 	if len(cfg.Plugins.Resources) > 0 {
 		opts.MemoryMax = make(map[string]uint64, len(cfg.Plugins.Resources))
@@ -310,44 +354,40 @@ func (a *App) discoverPlugins() pluginfacility.Discovery {
 	a.slotsMu.Lock()
 	defer a.slotsMu.Unlock()
 	var out pluginfacility.Discovery
-	dirs, err := pluginDirs()
+	dirs, err := pluginSlotDirs()
 	if err != nil {
 		return pluginfacility.Discovery{Err: err}
 	}
 	for _, pdir := range dirs {
 
-		dst, err := os.Stat(pdir)
+		pkgs, err := slotPackageFiles(pdir)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return pluginfacility.Discovery{Err: err}
-		}
-		if !dst.IsDir() {
-			continue
-		}
-		entries, err := os.ReadDir(pdir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return pluginfacility.Discovery{Err: err}
-		}
-		var pkgs []string
-		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".aiiospkg") {
-				pkgs = append(pkgs, filepath.Join(pdir, e.Name()))
-			}
 		}
 		if len(pkgs) == 0 {
 			continue
 		}
 		if len(pkgs) > 1 {
-			out.Ambiguous = append(out.Ambiguous, pdir)
+			if intended, ok, cerr := a.convergeInterruptedHeldSlot(pdir, pkgs); ok {
+				if cerr != nil {
+					logsink.Warn("plugins.error", "plugin dir %s: superseded archive could not yet be removed (%v); holding intended release %s", pdir, cerr, filepath.Base(intended))
+				}
+				pkgs = []string{intended}
+			} else {
+				out.Ambiguous = append(out.Ambiguous, pdir)
+				continue
+			}
+		}
+
+		st, err := os.Stat(pkgs[0])
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		st, err := os.Stat(pkgs[0])
 		if err != nil {
+			out.Found = append(out.Found, pluginfacility.Found{Dir: pdir, Package: pkgs[0], Err: err})
 			continue
 		}
 		out.Found = append(out.Found, pluginfacility.Found{Dir: pdir, Package: pkgs[0], Size: st.Size(), MTime: st.ModTime().UnixNano()})
@@ -431,10 +471,38 @@ func pluginDirs() ([]string, error) {
 	entries, err := os.ReadDir("plugins")
 	if errors.Is(err, fs.ErrNotExist) {
 
-		if _, serr := os.Lstat("plugins"); !errors.Is(serr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("plugins cannot be listed: %v", err)
+		pluginDirsStep("notListed")
+		fi, serr := os.Lstat("plugins")
+		if errors.Is(serr, fs.ErrNotExist) {
+			return nil, nil
 		}
-		return nil, nil
+		if serr != nil {
+
+			return nil, fmt.Errorf("plugins cannot be listed: lstat: %w", serr)
+		}
+		if !fi.IsDir() {
+			return nil, fmt.Errorf("plugins cannot be listed: plugins is not a directory")
+		}
+		pluginDirsStep("beforeRetry")
+		entries, err = os.ReadDir("plugins")
+		if errors.Is(err, fs.ErrNotExist) {
+
+			pluginDirsStep("retryNotListed")
+			confirm, cerr := os.Lstat("plugins")
+			if errors.Is(cerr, fs.ErrNotExist) {
+				return nil, nil
+			}
+			if cerr != nil {
+				return nil, fmt.Errorf("plugins cannot be listed: lstat after retry: %w", cerr)
+			}
+			if !confirm.IsDir() {
+				return nil, fmt.Errorf("plugins cannot be listed: plugins is not a directory")
+			}
+			return nil, fmt.Errorf("plugins cannot be listed: the directory is there and could not be read: %w", err)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -444,6 +512,28 @@ func pluginDirs() ([]string, error) {
 		dirs = append(dirs, filepath.Join("plugins", e.Name()))
 	}
 	return dirs, nil
+}
+
+func pluginSlotDirs() ([]string, error) {
+	dirs, err := pluginDirs()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(dirs))
+	for _, pdir := range dirs {
+		dst, err := os.Stat(pdir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !dst.IsDir() {
+			continue
+		}
+		out = append(out, pdir)
+	}
+	return out, nil
 }
 
 func installedPluginIDs(snap pluginfacility.Snapshot) map[string]bool {
@@ -525,7 +615,7 @@ func (a *App) replacePolicy() {
 	defer a.policyMu.Unlock()
 	cfg := a.configSnapshot()
 
-	if a.toolReg != nil && a.applySubstrate(cfg) {
+	if a.toolReg != nil && a.applySubstrate(a.configSnapshot) {
 		a.loadRing5()
 	}
 	if a.pluginOpts == nil || a.pluginOpts.Broker == nil {
@@ -536,7 +626,7 @@ func (a *App) replacePolicy() {
 	if err != nil {
 		logsink.Warn("plugins.refusal", "OAuth configuration: %v", err)
 	}
-	a.pluginOpts.Broker.ReplacePolicy(cfg.Plugins.Grants, cfg.Plugins.AuthProfiles, catalog)
+	a.pluginOpts.Broker.ReplacePolicy(a.grantsWithOwners(cfg), cfg.Plugins.AuthProfiles, catalog)
 }
 
 func trustFingerprint(dir string) string {
@@ -595,12 +685,15 @@ func activationPosture(capabilities []string, granted bool) string {
 }
 
 func (a *App) pluginGranted(id string) bool {
-	a.cfgMu.RLock()
-	defer a.cfgMu.RUnlock()
-	if a.cfg == nil {
+	if !a.hasConfig() {
 		return false
 	}
-	_, ok := a.cfg.Plugins.Grants[id]
+	cfg := a.configSnapshot()
+	if ap := a.activePlugin(id); ap != nil {
+		_, ok := a.effectiveGrant(cfg, ap)
+		return ok
+	}
+	_, ok := cfg.Plugins.Grants[id]
 	return ok
 }
 
@@ -625,6 +718,9 @@ func (a *App) materialReady(id string) {
 func (a *App) rerunPluginSweep() { a.pokePluginSweep() }
 
 func (a *App) pluginsChanged() {
+	if a.onPluginsChanged != nil {
+		a.onPluginsChanged()
+	}
 	if a.dashboard != nil {
 		a.dashboard.BroadcastConfig()
 	}
@@ -642,7 +738,9 @@ const (
 )
 
 type pluginLifecycle struct {
-	note                   string
+	note string
+
+	safeStop               string
 	version, phase, reason string
 	since                  time.Time
 
@@ -719,7 +817,16 @@ func (a *App) resumeDownloads(why string) {
 	a.pluginsChanged()
 }
 
-type pendingMark struct{ phase, text, needs string }
+type pendingMark struct {
+	phase       string
+	text        string
+	needs       string
+	version     string
+	fromSHA256  string
+	startSHA256 string
+	packageDir  string
+	manualRecov bool
+}
 
 func (a *App) pluginPendingViews() []dashboard.PluginPendingView {
 	byID := map[string]dashboard.PluginPendingView{}
@@ -759,7 +866,7 @@ func (a *App) pluginPendingViews() []dashboard.PluginPendingView {
 	for id, l := range a.pluginLife {
 
 		pv := dashboard.PluginPendingView{ID: id, Version: l.version, Phase: l.phase, Summary: lifecycleText(l), Since: l.since.UTC().Format(time.RFC3339),
-			Refusal: refusalView(l.view.Refusal), Residue: append([]string(nil), l.view.Residue...)}
+			Refusal: refusalView(l.view.Refusal), Residue: append([]string(nil), l.view.Residue...), SafeStop: l.safeStop}
 		if !l.view.RetryAt.IsZero() {
 			pv.RetryAt = l.view.RetryAt.UTC().Format(time.RFC3339)
 		}
@@ -769,6 +876,14 @@ func (a *App) pluginPendingViews() []dashboard.PluginPendingView {
 			pv.BytesPresent, pv.BytesTotal, pv.FilesPresent, pv.FilesTotal = fetching.BytesPresent, fetching.BytesTotal, fetching.FilesPresent, fetching.FilesTotal
 			pv.RuntimeDeclared, pv.RuntimePresent, pv.RuntimeBytes = fetching.RuntimeDeclared, fetching.RuntimePresent, fetching.RuntimeBytes
 			pv.Models = fetching.Models
+		}
+		if l.phase == lifeRefused {
+			if actual, custom := isCustomPluginSlot(id, l.view.Dir, l.view.Package); custom {
+				pv.PackageDir = displaySlotPath(actual)
+				pv.ManualRecovery = true
+			} else if isValidArchiveSHA256(l.view.ArchiveSHA256) {
+				pv.FromSHA256 = l.view.ArchiveSHA256
+			}
 		}
 		if l.phase == lifeRetiring {
 
@@ -807,9 +922,21 @@ func lifecycleText(l pluginLifecycle) string {
 }
 
 func (a *App) pendingSummaries() map[string]pendingMark {
-	out := map[string]pendingMark{}
-	for _, v := range a.pluginPendingViews() {
-		m := pendingMark{phase: v.Phase, text: v.Summary}
+	return a.pendingSummariesFrom(a.pluginPendingViews())
+}
+
+func (a *App) pendingSummariesFrom(pending []dashboard.PluginPendingView) map[string]pendingMark {
+	out := make(map[string]pendingMark, len(pending))
+	for _, v := range pending {
+		m := pendingMark{
+			phase:       v.Phase,
+			text:        v.Summary,
+			version:     v.Version,
+			fromSHA256:  v.FromSHA256,
+			startSHA256: v.StartSHA256,
+			packageDir:  v.PackageDir,
+			manualRecov: v.ManualRecovery,
+		}
 		if v.Selection != nil {
 			m.needs = v.Selection.Needs
 		}

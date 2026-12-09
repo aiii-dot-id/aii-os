@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
 var ansiCCases = []struct{ in, bash3, bash5 string }{
@@ -236,15 +238,17 @@ func TestAWordThatNamesAKeptFileInEitherBashIsDeclined(t *testing.T) {
 		`cat $"/etc/passwd"`,
 		`cat $"aii.db"`,
 		// Bash 5 alone: \u and \U, a NUL from one (admitted), and \c\\,
-		// a control character that takes both backslashes (admitted).
+		// a control character that takes both backslashes so \x2f\x61ii.db
+		// decodes to /aii.db (admitted).
 		"cat $'\\u0061ii.db'",
 		"cat $'\\U00000061ii.db'",
 		"cat $'aii.d\\u0000x'b",
-		"cat $'\\c\\\\\\x61ii.db'",
-		// Bash 3.2 alone: \u as written, its last digit the a of the name
-		// (admitted), and \c\ taking one backslash, the next escape read.
-		"cat $'\\u00aaii.db'",
-		"cat $'\\c\\\\x61ii.db'",
+		"cat $'\\c\\\\\\x2f\\x61ii.db'",
+		// Bash 3.2 alone: \u0000 left as written (not a NUL, so /\x61ii.db
+		// stays part of the path), and \c\ taking one backslash so \x2f\x61ii.db
+		// decodes to /aii.db (admitted).
+		"cat $'\\u0000/\\x61ii.db'",
+		"cat $'\\c\\\\x2f\\x61ii.db'",
 	} {
 		if why, _ := r.shellWallFrom(r.policy, home, cmd); why == "" {
 			t.Errorf("A READ OF THE STORE OR OUTSIDE THE SANDBOX WAS ADMITTED: %s", cmd)
@@ -275,6 +279,32 @@ func TestTextBashNeverDecodesIsJudgedAsWritten(t *testing.T) {
 	} {
 		if why, _ := r.shellWallFrom(r.policy, home, cmd); why == "" {
 			t.Errorf("A READ OF THE STORE WAS ADMITTED: %q", cmd)
+		}
+	}
+}
+
+func TestANSICVintageOnlyCasesHitExactlyOneVintage(t *testing.T) {
+	p := firewall.DefaultPolicy()
+	cases := []struct {
+		cmd  string
+		want bashVersion
+	}{
+		{"cat $'\\c\\\\\\x2f\\x61ii.db'", bash5},
+		{"cat $'\\u0000/\\x61ii.db'", bash3},
+		{"cat $'\\c\\\\x2f\\x61ii.db'", bash3},
+	}
+	for _, tc := range cases {
+		for _, v := range []bashVersion{bash3, bash5, asWritten} {
+			denied := false
+			for _, w := range shellWords(tc.cmd, v) {
+				if !p.Check("bash", w).Allowed {
+					denied = true
+					break
+				}
+			}
+			if want := (v == tc.want); denied != want {
+				t.Errorf("%s in vintage %d: denied=%v, want %v (words=%q)", tc.cmd, v, denied, want, shellWords(tc.cmd, v))
+			}
 		}
 	}
 }

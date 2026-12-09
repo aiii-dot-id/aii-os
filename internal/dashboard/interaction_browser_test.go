@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -410,6 +408,17 @@ const up=()=>thread.dispatchEvent(new WheelEvent('wheel',{deltaY:-80,bubbles:tru
 const item=id=>document.querySelector('[data-turn-id="'+id+'"]');
 const offset=el=>el.getBoundingClientRect().top-thread.getBoundingClientRect().top;
 const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+// settle waits until the reader's own gesture has finished scrolling: three
+// frames in a row with scrollTop unchanged, within a bound. A dispatched
+// WheelEvent scrolls the thread a frame or two later in Playwright's WebKit
+// build (2370) and not at all in Chrome, so a baseline read
+// before the gesture's scroll landed counted that scroll as the anchor
+// moving. One unchanged frame is not settled: the scroll may begin after it.
+const settle=async()=>{
+ let last=thread.scrollTop,still=0;
+ for(let i=0;i<60;i++){await frame();if(thread.scrollTop===last){if(++still>=3)return;}else{still=0;last=thread.scrollTop;}}
+ throw Error('the reader\'s scroll was still moving after 60 frames ('+thread.scrollTop+')');
+};
 `
 
 func TestInteractionUpwardIntentSurvivesUnchangedRefresh(t *testing.T) {
@@ -444,7 +453,7 @@ run(async assert=>{
  thread.scrollTop=thread.scrollHeight;thread.dispatchEvent(new Event('scroll'));
  S.interactionChanged();const outstanding=requests().length;
  const anchor=item('m190');assert(anchor,'missing fixture anchor');
- thread.scrollTop+=offset(anchor)-20;up();const before=offset(anchor);
+ thread.scrollTop+=offset(anchor)-20;up();await settle();const before=offset(anchor);
  assert(requests().length===outstanding,'gesture opened a second request lane');
  pump();await frame();
  assert(anchor.isConnected,'delayed background read evicted the message being read');
@@ -510,8 +519,11 @@ run(async assert=>{
  thread.scrollTop=0;up();pump();
  ids=Array.from(document.querySelectorAll('[data-record-key]')).map(el=>Number(JSON.parse(el.dataset.recordKey)[3].slice(1)));
  assert(ids.length===200&&ids[0]===11&&ids.at(-1)===210,'trimmed older edge was not reachable');
- const kept=item('m30');thread.scrollTop+=offset(kept)-10;up();const before=offset(kept);
- document.getElementById('jump-latest').click();up();pump();await frame();
+ // A pending explicit latest jump also yields to a newer upward gesture.
+ // The pending jump is measured against the reader's position once the
+ // newer gesture has settled, so the gesture's own scroll is not counted.
+ const kept=item('m30');thread.scrollTop+=offset(kept)-10;up();await settle();
+ document.getElementById('jump-latest').click();up();await settle();const before=offset(kept);pump();await frame();
  assert(kept.isConnected&&Math.abs(offset(kept)-before)<1,'pending latest jump overrode the newer gesture');
 });</script>`
 	runPageInEngines(t, page, chatModuleRig(t))
@@ -523,7 +535,7 @@ run(async assert=>{
  recordSource='transient';rows=Array.from({length:50},(_,i)=>row(i+1));S.interactionChanged();pump();
  const anchor=item('m49');rows.push(row(51));S.interactionChanged();pump();
  assert(anchor.isConnected&&item('m51'),'transient tail replaced the window');
- thread.scrollTop-=20;up();const before=offset(anchor);
+ thread.scrollTop-=20;up();await settle();const before=offset(anchor);
  let hidden=true;Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hidden?'hidden':'visible'});
  const count=requests().length;rows.push(row(52));S.interactionChanged();assert(requests().length===count,'hidden Chat fetched history');
  hidden=false;S.interactionWake();pump();await frame();

@@ -2,7 +2,6 @@ package tools
 
 import (
 	"reflect"
-	"strconv"
 	"testing"
 )
 
@@ -33,7 +32,7 @@ func TestASearchPatternSpelledLikeARootIsNamedTheGrepTool(t *testing.T) {
 		got := searchHintFor(c.words, c.refused, c.spelled)
 		want := ""
 		if c.named {
-			want = "\nif that is search text and not a path, the grep tool takes any pattern: grep pattern=" + strconv.Quote(c.refused) + ` path="…"`
+			want = "\nif that is search text and not a path, the grep tool takes it, and any pattern, as its pattern argument: grep pattern=\"…\" path=\"…\""
 		}
 		if got != want {
 			t.Errorf("%q refused %q (spelled like a root: %v):\n got %q\nwant %q", c.words, c.refused, c.spelled, got, want)

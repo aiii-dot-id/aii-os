@@ -23,7 +23,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 )
 
-// homeAsItIs is every file under dir with its bytes, and every directory.
 func homeAsItIs(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	home := map[string]string{}
@@ -49,8 +48,6 @@ func homeAsItIs(t *testing.T, dir string) map[string]string {
 	return home
 }
 
-// sameHome fails the test, naming each path that differs, when the home is
-// not what it was.
 func sameHome(t *testing.T, what string, was, is map[string]string) {
 	t.Helper()
 	if maps.Equal(was, is) {
@@ -71,7 +68,6 @@ func sameHome(t *testing.T, what string, was, is map[string]string) {
 	t.FailNow()
 }
 
-// doorRefusal holds err to the door's typed refusal for reason.
 func doorRefusal(t *testing.T, err error, reason string) *dashboard.RestoreNewRefusal {
 	t.Helper()
 	var refused *dashboard.RestoreNewRefusal
@@ -83,19 +79,11 @@ func doorRefusal(t *testing.T, err error, reason string) *dashboard.RestoreNewRe
 
 const newMachineMarkerFile = "restore-new-machine.json"
 
-// withdrawn is the withdrawal's answer where the snapshots it names are not
-// what the test is about.
 func withdrawn(c *continuity.Runtime) error {
 	_, err := c.NewMachineWithdraw()
 	return err
 }
 
-// A BIRTH OVER KEYS THE DOOR PLACED IS REFUSED BEFORE ANYTHING IS SENT. The
-// mint refused it already, as the ceremony's last step: by then the provider
-// had listed its models, the founding prompt had been sent and answered, and
-// the provider was written into the configuration. Now the provider is never
-// asked, nothing is written, the refusal is typed and says the two ways on;
-// and once the keys are withdrawn the same birth goes through.
 func TestABirthOverKeysTheRestoreDoorPlacedIsRefusedBeforeAnythingIsSent(t *testing.T) {
 	left := oldMachine(t)
 	var asked atomic.Int64
@@ -137,7 +125,6 @@ func TestABirthOverKeysTheRestoreDoorPlacedIsRefusedBeforeAnythingIsSent(t *test
 		t.Fatal("a refused birth made something")
 	}
 
-	// THE WAY ON: the keys withdrawn, the same press of Birth is a birth.
 	if err := withdrawn(a.continuity); err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}
@@ -153,10 +140,6 @@ func TestABirthOverKeysTheRestoreDoorPlacedIsRefusedBeforeAnythingIsSent(t *test
 	}
 }
 
-// WITHDRAW PUTS THE HOME BACK AS IT WAS: byte for byte what it was before
-// the door was opened, the next start is first boot, a start between the
-// two acts changes nothing (the act reads the disk), and the same act asked
-// for again is refused as nothing to do.
 func TestWithdrawingTheKeysPutsTheHomeBackAsItWas(t *testing.T) {
 	left := oldMachine(t)
 	a, dir := blankMachine(t)
@@ -173,9 +156,6 @@ func TestWithdrawingTheKeysPutsTheHomeBackAsItWas(t *testing.T) {
 		}
 	}
 
-	// A START BETWEEN PLACING AND WITHDRAWING: another process, the disk
-	// only. It is first boot, the door says whose restore stands, and the
-	// act is performed from what is on the disk.
 	b := New(a.cfg)
 	if choice, err := b.chooseBoot(); err != nil || choice != bootFirstboot {
 		t.Fatalf("a start over placed keys: %v %v", choice, err)
@@ -194,12 +174,9 @@ func TestWithdrawingTheKeysPutsTheHomeBackAsItWas(t *testing.T) {
 		t.Errorf("the door still says a restore stands here: %+v", here)
 	}
 
-	// Asked for twice: nothing is here to withdraw, and nothing is touched.
 	doorRefusal(t, withdrawn(b.continuity), dashboard.RestoreNewNone)
 	sameHome(t, "a second withdrawal touched the home", before, homeAsItIs(t, dir))
 
-	// The door is as it was, too: the keys go in again, and come out again,
-	// and the key this start held in memory goes with them.
 	if _, err := a.continuity.NewMachineKeys(left.escrowFile, []byte(newMachinePass)); err != nil || a.keyPair == nil {
 		t.Fatalf("the first act after a withdrawal: %v", err)
 	}
@@ -209,13 +186,9 @@ func TestWithdrawingTheKeysPutsTheHomeBackAsItWas(t *testing.T) {
 	sameHome(t, "the home after the second round", before, homeAsItIs(t, dir))
 }
 
-// KEYS ARE NEVER WITHDRAWN FROM A HOME AN IDENTITY LIVES ON. A born
-// identity has its key, its record and its database, and is refused on the
-// record even under a marker that names this identity. With the record
-// moved away the database refuses the same.
 func TestKeysAreNeverWithdrawnFromAHomeAnIdentityLivesOn(t *testing.T) {
 	r := newRestoreRig(t)
-	a := New(r.cfg) // not started: the act reads the disk
+	a := New(r.cfg)
 	kp, err := crypto.LoadKeyPair(r.keyPath)
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +204,6 @@ func TestKeysAreNeverWithdrawnFromAHomeAnIdentityLivesOn(t *testing.T) {
 	}
 	sameHome(t, "AN IDENTITY'S OWN KEY WAS WITHDRAWN on the word of a marker", marked, homeAsItIs(t, r.dir))
 
-	// The record is not at its path, and the database is.
 	if err := os.Rename(r.ledgerPath, r.ledgerPath+".moved"); err != nil {
 		t.Fatal(err)
 	}
@@ -246,10 +218,6 @@ func TestKeysAreNeverWithdrawnFromAHomeAnIdentityLivesOn(t *testing.T) {
 	}
 }
 
-// AN ACT OF THE DOOR WAITS FOR THE ONE BEFORE IT. A withdrawal asked for in
-// the middle of the restore's moves waits; the restore completes under the
-// keys; and the withdrawal then finds no restore standing and touches
-// nothing: the identity it put in place has its keys.
 func TestAWithdrawalAskedDuringARestoreWaitsAndTakesNothing(t *testing.T) {
 	left := oldMachine(t)
 	a, _ := blankMachine(t)
@@ -292,11 +260,6 @@ func TestAWithdrawalAskedDuringARestoreWaitsAndTakesNothing(t *testing.T) {
 	}
 }
 
-// AN UPLOAD THAT IS ARRIVING HOLDS THE DOOR, AND ONLY WHILE IT ARRIVES. A
-// withdrawal asked for meanwhile waits for it (the upload's own bound is
-// maintenance.restore_upload_idle_seconds), and then goes: the upload, cut
-// short, removed what it had written, and the home is as it was before the
-// door.
 func TestAWithdrawalWaitsForAnUploadThatIsArriving(t *testing.T) {
 	left := oldMachine(t)
 	a, dir := blankMachine(t)
@@ -308,7 +271,7 @@ func TestAWithdrawalWaitsForAnUploadThatIsArriving(t *testing.T) {
 	arriving, peer := io.Pipe()
 	ended := make(chan error, 1)
 	go func() { ended <- a.continuity.NewMachineUpload(left.snapshotName, "", arriving) }()
-	// One byte taken: the upload is inside its copy, holding the door.
+
 	if _, err := peer.Write([]byte("x")); err != nil {
 		t.Fatal(err)
 	}
@@ -350,10 +313,6 @@ func TestAWithdrawalTakesOnlyWhatTheDoorWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE ESCROW'S OWN KEY, PUT HERE BEFORE THE DOOR WAS OPENED (by `aii
-	// escrow restore`, or a copy the person keeps): the door goes past it,
-	// as a key it may go on with, and does not note it. It reads as the
-	// escrow's, and the door did not write it, so it stays and is named.
 	t.Run("the escrow's key, put here before the door was opened", func(t *testing.T) {
 		a, dir := blankMachine(t)
 		defer stopApp(t, a)
@@ -374,7 +333,7 @@ func TestAWithdrawalTakesOnlyWhatTheDoorWrote(t *testing.T) {
 			t.Errorf("the refusal does not name the key it leaves, and the way on: %s", refused.Text)
 		}
 		sameHome(t, "A KEY THE DOOR DID NOT WRITE WAS WITHDRAWN because it reads as the escrow's", placed, homeAsItIs(t, dir))
-		// By hand, as the refusal says; then the door takes what it wrote.
+
 		if err := os.Remove(keyPath); err != nil {
 			t.Fatal(err)
 		}
@@ -384,8 +343,6 @@ func TestAWithdrawalTakesOnlyWhatTheDoorWrote(t *testing.T) {
 		sameHome(t, "the home after the withdrawal", blank, homeAsItIs(t, dir))
 	})
 
-	// What the door wrote, replaced since by another hand: another
-	// identity's key, a file that is not a key, another snapshot key.
 	otherKey, _, err := continuitytest.EscrowedKey(other.escrowFile, pass)
 	if err != nil {
 		t.Fatal(err)
@@ -417,10 +374,6 @@ func TestAWithdrawalTakesOnlyWhatTheDoorWrote(t *testing.T) {
 		})
 	}
 
-	// A RESTORE AN EARLIER VERSION BEGAN noted nothing of what it wrote:
-	// refused, with the three files named for removal by hand. Opening the
-	// escrow file again does not make its keys the door's: this act goes
-	// past them and does not note them.
 	t.Run("a restore an earlier version began", func(t *testing.T) {
 		a, dir := blankMachine(t)
 		defer stopApp(t, a)
@@ -463,9 +416,6 @@ func TestAWithdrawalTakesOnlyWhatTheDoorWrote(t *testing.T) {
 		sameHome(t, "the home after the withdrawal", blank, homeAsItIs(t, dir))
 	})
 
-	// What the door does not put here, and without which the next start
-	// would not be first boot: a snapshot in the backups directory, a set an
-	// earlier restore kept aside.
 	for _, tc := range []struct {
 		what  string
 		write func(a *App, dir string) (string, error)
@@ -499,22 +449,10 @@ func TestAWithdrawalTakesOnlyWhatTheDoorWrote(t *testing.T) {
 	}
 }
 
-// A RESTORE THAT STOPPED HALF WAY IS ENDED, OR GONE ON WITH, AFTER A
-// RESTART. Three places it can stop, each built as it would be left on the
-// disk: a first act that died after its marker and before a key; a
-// withdrawal that died after the snapshot key and before the identity's;
-// a withdrawal that died after the identity's key and before the marker. In
-// each the next start is first boot, the door says whose restore stands, a
-// birth is refused before anything is sent (it used to go through beside a
-// marker with no key, and leave the marker in the born identity's home), and
-// from the page the restore is either withdrawn, which leaves the home as it
-// was before the door and lets a birth through, or gone on with, by the same
-// first act.
 func TestARestoreThatStoppedHalfWayIsEndedOrGoneOnWithAfterARestart(t *testing.T) {
 	left := oldMachine(t)
 	pass := []byte(newMachinePass)
-	// stopAt fails the nth directory sync of a withdrawal, as a machine
-	// that lost power there would.
+
 	stopAt := func(n int) func(t *testing.T, a *App, dir string) {
 		return func(t *testing.T, a *App, _ string) {
 			t.Helper()
@@ -536,7 +474,7 @@ func TestARestoreThatStoppedHalfWayIsEndedOrGoneOnWithAfterARestart(t *testing.T
 	for _, tc := range []struct {
 		stopped string
 		stop    func(t *testing.T, a *App, dir string)
-		key     bool // the identity's key still stands
+		key     bool
 	}{
 		{"a first act, after the marker and before a key", func(t *testing.T, a *App, dir string) {
 			t.Helper()
@@ -570,7 +508,6 @@ func TestARestoreThatStoppedHalfWayIsEndedOrGoneOnWithAfterARestart(t *testing.T
 					t.Fatal("rig: the home is not in the state this case is about")
 				}
 
-				// THE RESTART: another process, the disk only.
 				b := New(a.cfg)
 				if choice, err := b.chooseBoot(); err != nil || choice != bootFirstboot {
 					t.Fatalf("the start after it: %v %v", choice, err)
@@ -610,12 +547,6 @@ func TestARestoreThatStoppedHalfWayIsEndedOrGoneOnWithAfterARestart(t *testing.T
 	}
 }
 
-// A DOOR MARKER NEVER SENDS A BORN IDENTITY'S HOME TO FIRST BOOT. A marker
-// left in such a home (an earlier version let a birth through beside one)
-// was asked before the record's sealed segments and before anything else of
-// the identity, so once the record's tail was lost the home went to the
-// restore door of a new machine instead of to its own. A record or a
-// database on the machine outranks the marker.
 func TestADoorMarkerNeverSendsABornIdentitysHomeToFirstBoot(t *testing.T) {
 	r := newRestoreRig(t)
 	if _, snap := r.lived(t, 1, "kept", true); snap == "" {
@@ -628,16 +559,14 @@ func TestADoorMarkerNeverSendsABornIdentitysHomeToFirstBoot(t *testing.T) {
 	if choice, err := New(r.cfg).chooseBoot(); err != nil || choice != bootLive {
 		t.Fatalf("a home with its record: %v %v", choice, err)
 	}
-	// The record is lost; the key, the database and a snapshot are here. It
-	// starts at its own door, where a restore is asked for.
+
 	if err := os.Rename(r.ledgerPath, r.ledgerPath+".moved"); err != nil {
 		t.Fatal(err)
 	}
 	if choice, err := New(r.cfg).chooseBoot(); err != nil || choice != bootLive {
 		t.Fatalf("A BORN IDENTITY THAT LOST ITS RECORD WAS SENT TO A NEW MACHINE'S RESTORE DOOR by a marker: %v %v", choice, err)
 	}
-	// And with nothing to restore from it is refused, as it was: never
-	// first boot while its database stands.
+
 	a := New(r.cfg)
 	if err := os.RemoveAll(a.backupsDir(a.configSnapshot())); err != nil {
 		t.Fatal(err)
@@ -700,12 +629,6 @@ func TestWithdrawingRemovesTheSnapshotsTheDoorReceived(t *testing.T) {
 	}
 }
 
-// A RESTORE THE DOOR BEGAN AND A START FINISHED ENDS THE DOOR TOO. The
-// process dies after the restore's journal and its first moves; the next
-// start rolls the restore forward, as any journalled restore is, and the
-// door's marker and directory go with it: the snapshot it received is one
-// of the identity's kept snapshots, and nothing of the door is left in a
-// live identity's home.
 func TestARestoreTheDoorBeganAndAStartFinishedEndsTheDoor(t *testing.T) {
 	left := oldMachine(t)
 	a, dir := blankMachine(t)
@@ -742,7 +665,7 @@ func TestARestoreTheDoorBeganAndAStartFinishedEndsTheDoor(t *testing.T) {
 	if err := b.StartEmbedded(); err != nil {
 		t.Fatalf("the start that rolls the restore forward: %v", err)
 	}
-	if b.ledger == nil || b.ledger.LastSeq() != left.through {
+	if b.ledger == nil || b.ledger.LastSeq() != left.through+saidRestore {
 		t.Fatal("the restore was not rolled forward")
 	}
 	if fileExists(filepath.Join(dir, newMachineMarkerFile)) || fileExists(filepath.Join(dir, "restore-new-machine")) {

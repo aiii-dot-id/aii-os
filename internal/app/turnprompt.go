@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aiii-dot-id/aii-os/internal/conversation"
 	"github.com/aiii-dot-id/aii-os/internal/identity"
@@ -336,6 +337,13 @@ func (a *App) buildTurnFacts(ctx context.Context, events bool, current ...string
 		parts = append(parts, a.composedInterrupted)
 	}
 
+	a.composedDropped = ""
+	if said := droppedSentence(a.bootDropped); said != "" && !a.droppedTold {
+		a.composedDropped = "### What this start removed\n" + said
+		parts = append(parts, a.composedDropped)
+	}
+	a.appendUINameSupersededNotice(&parts)
+
 	if a.store != nil {
 		hours, window := rhythmWindowHours, rhythmWindowHours*time.Hour
 		if turns, calls, roPct, spawns, harvests, batchCenti, err := a.store.RhythmStats(window); err != nil {
@@ -556,20 +564,144 @@ func attentionUrgent(ws *store.WorkSession, subs []store.WorkSession) bool {
 
 type composedOutcome struct{ id, text string }
 
+const outcomeExcerptBytes = 2000
+
+const outcomeExcerptNote = "[shown: first %d of %d bytes; `work action=status id=%s` reads it whole]"
+
 const outcomeTooLargeNote = "[the whole result (%d bytes) did not fit your turn's facts and is not shown; `work action=status id=%s` reads it whole]"
 
-func (a *App) outcomeLine(w store.WorkSession) string {
-	result := w.Result
-	if a.outcomeTooLarge[w.ID] > 0 {
-		verdict, _, _ := strings.Cut(result, "\n")
-		if r := []rune(verdict); len(r) > 300 {
-			verdict = string(r[:300]) + "…"
-		}
-		result = verdict + " " + fmt.Sprintf(outcomeTooLargeNote, len(w.Result), w.ID)
+func sanitizeUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
 	}
-	line := fmt.Sprintf("- [%s] %s → %s", w.ID, store.SubagentGoal(w.Description), result)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func cutUTF8Bytes(s string, maxBytes int) (string, int, bool) {
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+	var b strings.Builder
+	prefixRawEnd := 0
+	prefixHasInvalid := false
+	prefixFull := false
+	shownBytes := 0
+	totalBytes := 0
+	for i := 0; i < len(s); {
+		r, rawW := utf8.DecodeRuneInString(s[i:])
+		sanW := rawW
+		invalid := r == utf8.RuneError && rawW == 1
+		if invalid {
+			sanW = utf8.RuneLen(utf8.RuneError)
+		}
+		if !prefixFull {
+			if shownBytes+sanW <= maxBytes {
+				if invalid && !prefixHasInvalid {
+					prefixHasInvalid = true
+					b.Grow(min(len(s)*3, maxBytes))
+					b.WriteString(s[:prefixRawEnd])
+				}
+				if prefixHasInvalid {
+					b.WriteRune(r)
+				}
+				shownBytes += sanW
+				prefixRawEnd = i + rawW
+			} else {
+				prefixFull = true
+			}
+		}
+		totalBytes += sanW
+		i += rawW
+	}
+	if !prefixFull {
+		if prefixHasInvalid {
+			return b.String(), totalBytes, false
+		}
+		return s, totalBytes, false
+	}
+	if prefixHasInvalid {
+		return b.String(), totalBytes, true
+	}
+	return s[:prefixRawEnd], totalBytes, true
+}
+
+func fallbackVerdict(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	hasInvalid := false
+	runes := 0
+	rawEnd := 0
+	truncated := false
+	for i := 0; i < len(s); {
+		if s[i] == '\n' {
+			break
+		}
+		r, rawW := utf8.DecodeRuneInString(s[i:])
+		if runes == maxRunes {
+			truncated = true
+			break
+		}
+		invalid := r == utf8.RuneError && rawW == 1
+		if invalid && !hasInvalid {
+			hasInvalid = true
+			b.Grow(min(len(s), maxRunes*4) + 3)
+			b.WriteString(s[:rawEnd])
+		}
+		if hasInvalid {
+			b.WriteRune(r)
+		}
+		runes++
+		rawEnd = i + rawW
+		i += rawW
+	}
+	if truncated {
+		if hasInvalid {
+			b.WriteString("…")
+			return b.String()
+		}
+		return s[:rawEnd] + "…"
+	}
+	if hasInvalid {
+		return b.String()
+	}
+	return s[:rawEnd]
+}
+
+const outcomeFallbackGoalMaxRunes = 120
+
+func (a *App) outcomeLine(w store.WorkSession) string {
+	source := "sub-agent " + w.ID
+	var payload, route string
+	if a.outcomeTooLarge[w.ID] > 0 {
+		goal := fallbackVerdict(store.SubagentGoal(w.Description), outcomeFallbackGoalMaxRunes)
+		verdict := fallbackVerdict(w.Result, 300)
+		payload = goal + "\n" + verdict
+		route = fmt.Sprintf(outcomeTooLargeNote, len(w.Result), w.ID)
+	} else {
+		goal := sanitizeUTF8(store.SubagentGoal(w.Description))
+		excerpt, totalBytes, clipped := cutUTF8Bytes(w.Result, outcomeExcerptBytes)
+		payload = goal + "\n" + excerpt
+		if clipped {
+			route = fmt.Sprintf(outcomeExcerptNote, len(excerpt), totalBytes, w.ID)
+		}
+	}
+	line := fmt.Sprintf("- [%s]\n%s", w.ID, untrusted.Wrap(source, payload))
+	var tail []string
 	if scope := store.RenderEvidenceScope(w.Evidence); scope != "" {
-		line += " " + scope
+		tail = append(tail, scope)
+	}
+	if route != "" {
+		tail = append(tail, route)
+	}
+	if len(tail) > 0 {
+		line += "\n" + strings.Join(tail, " ")
 	}
 	return line
 }
@@ -581,8 +713,20 @@ func (a *App) markComposedHarvests(turn string) {
 		a.bootInterrupted, a.bootSwept, a.bootKept = nil, nil, nil
 	}
 	a.composedInterrupted = ""
+	if carried(a.composedDropped) {
+		a.droppedTold = true
+	}
+	a.composedDropped = ""
+	if a.composedUINameKey != "" && carried(a.composedUINameText) && a.store != nil {
+		if err := a.store.MarkUINameNoticeTold(a.composedUINameKey); err != nil {
+			logsink.Warn("store.error", "mark superseded data/ui/name notice told: %v", err)
+		}
+	}
+	a.composedUINameKey, a.composedUINameText = "", ""
+	a.maybeNotifySupersededUINameFile()
 	if a.composedModel != "" && carried(a.composedModelText) {
 		a.toldModel = a.composedModel
+		a.failoverToldIdentity(a.composedModelText)
 	}
 	a.composedModel, a.composedModelText = "", ""
 	if len(a.composedUnharvested) == 0 {
@@ -622,20 +766,31 @@ func (a *App) modelNotice() string {
 		return ""
 	}
 	c := a.llmSwap.Current()
+	onList := a.failoverTurnRuntime()
+	if onList != nil {
+		c = onList.client
+	}
 	if c == nil || c.ModelName() == "" {
 		return ""
 	}
-	now := c.ModelName()
-	if p := a.configSnapshot().LLM.Provider; p != "" {
-		now += fmt.Sprintf(" (provider entry %q)", p)
+	var provider string
+	if onList != nil {
+		provider = onList.entry.Name
+	} else {
+		provider = a.configSnapshot().LLM.Provider
 	}
-	if now == a.toldModel {
+	now := modelNamed(c.ModelName(), provider)
+	moved := a.failoverSaid(now)
+	if now == a.toldModel && moved == "" {
 		return ""
 	}
 	a.composedModel = now
-	if a.toldModel == "" {
+	switch {
+	case moved != "":
+		a.composedModelText = moved
+	case a.toldModel == "":
 		a.composedModelText = "### Model\nThis session is configured to answer with " + now + "."
-	} else {
+	default:
 		a.composedModelText = "### Model changed\nUntil your last turn you were configured to answer with " + a.toldModel + "; from this turn it is " + now + "."
 	}
 	return a.composedModelText
@@ -671,6 +826,13 @@ func (a *App) promptReserveForIn(ctx context.Context, safe bool, current llm.Mes
 		return 0, err
 	}
 
+	if wall := a.wallFact(defs); wall != "" {
+		if limits != "" {
+			limits += "\n\n"
+		}
+		limits += wall
+	}
+
 	if limits != "" {
 		limits += "\n\n"
 	}
@@ -678,6 +840,20 @@ func (a *App) promptReserveForIn(ctx context.Context, safe bool, current llm.Mes
 
 	system := llm.Message{Role: "system"}
 	return llm.EstimateInputTokens([]llm.Message{system, sent}, defs)
+}
+
+func (a *App) wallFact(callable []llm.ToolDefinition) string {
+	if a.toolReg == nil {
+		return ""
+	}
+	shell := false
+	for _, d := range callable {
+		if d.Function.Name == "shell" {
+			shell = true
+			break
+		}
+	}
+	return a.toolReg.ShellWallTurnFact(shell)
 }
 
 func appendInterruptions(conv []llm.Message, marks []string) []llm.Message {

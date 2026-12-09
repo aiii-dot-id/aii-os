@@ -82,10 +82,9 @@ func TestARestoreAskedBeforeAnyBootRestoresThePreviousProgram(t *testing.T) {
 	}
 }
 
-// An earlier build's state has no record to restore by. Adopting it is
-// counting, which is a boot's: this start leaves it as it found it, and
-// the starts that reach their boot adopt it and then judge it, as before.
-func TestARestoreAskedBeforeAnyBootLeavesAnEarlierBuildsStateToABoot(t *testing.T) {
+// An earlier build has no record to restore by.
+// Even a later normal boot must leave the program untouched.
+func TestARestoreAskedBeforeAnyBootCannotArmALegacyBackup(t *testing.T) {
 	dir := t.TempDir()
 	exePath := filepath.Join(dir, "aii")
 	writeFile(t, dir, "aii", "current binary")
@@ -103,7 +102,8 @@ func TestARestoreAskedBeforeAnyBootLeavesAnEarlierBuildsStateToABoot(t *testing.
 	if rolled := checkRollbackAt(dir, exePath); rolled != "" {
 		t.Fatalf("a legacy backup was restored on a boot's first sighting: %q", rolled)
 	}
-	if rolled := checkRollbackAt(dir, exePath); rolled == "" {
-		t.Fatal("the adopted legacy backup was never used")
+	if rolled := checkRollbackAt(dir, exePath); rolled != "" {
+		t.Fatalf("old bytes restored on a later boot: %s", rolled)
 	}
+	assertApplyFile(t, exePath, "current binary")
 }

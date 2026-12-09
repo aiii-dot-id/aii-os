@@ -11,8 +11,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-// formerGeminiFile is the Google Gemini entry as the 0.1.17 seed wrote it
-// into every identity's file, with a key the operator typed since.
 const formerGeminiEntry = `{"name":"Google Gemini","catalogue_author":"google","api_type":"openai",` +
 	`"effort_levels":["none","minimal","low","medium","high","xhigh"],` +
 	`"url":"https://generativelanguage.googleapis.com/v1beta/openai","api_key":"typed-key",` +
@@ -28,12 +26,6 @@ func writeProvidersJSON(t *testing.T, entries ...string) string {
 	return path
 }
 
-// THE MOVE. The entry an earlier seed wrote resolves to Google's own API
-// with that API's limits, and the request the client would make is the
-// native one. Saved again, the file states what it stated: the lend is
-// for the run, a release rolled back finds its own file, and nothing of
-// the shipped registry's own (where the entry formerly pointed) is
-// written into it.
 func TestAnEntryOnTheFormerSeedsRouteIsServedByTheRouteShippedNow(t *testing.T) {
 	path := writeProvidersJSON(t, formerGeminiEntry)
 	reg, err := loadProvidersFile(path)
@@ -80,15 +72,23 @@ func TestAnEntryOnTheFormerSeedsRouteIsServedByTheRouteShippedNow(t *testing.T) 
 	}
 }
 
-// ONLY THE FORMER SEED'S OWN BYTES ARE MOVED. An address the operator
-// typed, an entry of another name, one that adopts a credential, and a
-// window the operator set are theirs and stand.
 func TestOnlyAnUntouchedFormerRouteIsMoved(t *testing.T) {
 	with := func(old, new string) string {
 		if !strings.Contains(formerGeminiEntry, old) {
 			t.Fatalf("the fixture has no %q", old)
 		}
 		return strings.Replace(formerGeminiEntry, old, new, 1)
+	}
+
+	absentToken := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "absent", "token.json"))
+	credential, err := json.Marshal(absentToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopting := with(`"api_key":"typed-key"`, `"credential":`+string(credential))
+	var back map[string]any
+	if err := json.Unmarshal([]byte(adopting), &back); err != nil || back["credential"] != absentToken {
+		t.Fatalf("the entry that adopts a credential does not read back: %v, %v", err, back["credential"])
 	}
 	for name, tc := range map[string]struct {
 		entry    string
@@ -98,7 +98,7 @@ func TestOnlyAnUntouchedFormerRouteIsMoved(t *testing.T) {
 		"an address the operator typed":     {with(`/v1beta/openai"`, `/v1beta/openai/"`), "openai", 0},
 		"another address":                   {with(`https://generativelanguage.googleapis.com/v1beta/openai`, `https://gateway.example/v1`), "openai", 0},
 		"an entry of the operator's own":    {with(`"name":"Google Gemini"`, `"name":"My Gemini"`), "openai", 0},
-		"an entry that adopts a credential": {with(`"api_key":"typed-key"`, `"credential":"file:/nowhere/token.json"`), "openai", 0},
+		"an entry that adopts a credential": {adopting, "openai", 0},
 		"a window the operator set":         {with(`"api_key":"typed-key"`, `"context_length":200000`), "gemini", 200000},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -157,8 +157,7 @@ func TestAMovedEntryThatStatesACacheSettingStillStarts(t *testing.T) {
 			}
 		})
 	}
-	// An entry on its own route says nothing at a start, and one whose
-	// file states the shipped route is not said to be moved.
+
 	path := writeProvidersJSON(t, strings.NewReplacer(`"api_type":"openai"`, `"api_type":"gemini"`, `/v1beta/openai"`, `/v1beta"`).Replace(formerGeminiEntry))
 	logs := logsink.CaptureForTest(t)
 	if _, _, err := New(&Config{LLM: LLMConfig{Provider: "Google Gemini"}, SourcePath: filepath.Join(filepath.Dir(path), "config.json")}).resolveLLM(); err != nil || strings.Contains(logs.String(), "earlier release") {
@@ -166,10 +165,6 @@ func TestAMovedEntryThatStatesACacheSettingStillStarts(t *testing.T) {
 	}
 }
 
-// A CHANGE ON THE CARD IS THE OPERATOR'S. The card shows the route the
-// entry is served by; a save that leaves it as shown leaves the file as
-// it was, and a save that moves the entry elsewhere writes where it was
-// moved, without the window that was lent for Google's models.
 func TestACardSaveOfAMovedEntryWritesOnlyWhatTheOperatorChanged(t *testing.T) {
 	path := writeProvidersJSON(t, formerGeminiEntry)
 	a := New(&Config{SourcePath: filepath.Join(filepath.Dir(path), "config.json")})
@@ -186,7 +181,7 @@ func TestACardSaveOfAMovedEntryWritesOnlyWhatTheOperatorChanged(t *testing.T) {
 	if shown.APIType != "gemini" || shown.Endpoint != "https://generativelanguage.googleapis.com/v1beta" || shown.ContextLength != 1048576 {
 		t.Fatalf("the card shows dialect %q at %q, window %d", shown.APIType, shown.Endpoint, shown.ContextLength)
 	}
-	// As the card sends it back with one field changed.
+
 	shown.ConfiguredModels, shown.DefaultModel = []string{"gemini-3.8-flash"}, "gemini-3.8-flash"
 	if err := a.setProviderInfo(dashboard.ProviderEdit{ProviderInfo: shown}); err != nil {
 		t.Fatal(err)
@@ -196,9 +191,7 @@ func TestACardSaveOfAMovedEntryWritesOnlyWhatTheOperatorChanged(t *testing.T) {
 		!strings.Contains(string(raw), `"default_model": "gemini-3.8-flash"`) || strings.Contains(string(raw), "context_length") || !strings.Contains(string(raw), `"api_key": "typed-key"`) {
 		t.Fatalf("a save of the card as shown, with a new default model, wrote:\n%s", raw)
 	}
-	// Moved to an address of the operator's own, with the key entered again
-	// for it: a stored key does not follow its entry to another address
-	// (movedKeyRefusal).
+
 	shown = card()
 	shown.Endpoint = "https://gateway.example/v1beta"
 	if err := a.setProviderInfo(dashboard.ProviderEdit{ProviderInfo: shown, APIKey: "typed-key"}); err != nil {
@@ -210,8 +203,6 @@ func TestACardSaveOfAMovedEntryWritesOnlyWhatTheOperatorChanged(t *testing.T) {
 	}
 }
 
-// A new identity's file is written from the seed as it is now, and does
-// not carry where the entry formerly pointed.
 func TestAScaffoldedFileStatesTheNativeRouteAndNotTheFormerOne(t *testing.T) {
 	var file struct {
 		Providers []map[string]any `json:"providers"`

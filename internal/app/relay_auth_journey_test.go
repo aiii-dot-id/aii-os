@@ -32,6 +32,7 @@ func TestRelayAuthenticationSurvivesRefusedReloadAndValidRotation(t *testing.T) 
 	if _, err := saveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
+	sourcePath := cfg.SourcePath
 	pub := &publicnametest.Publisher{Zone: "id.example.test"}
 	var managers []*publicnametest.Manager
 	a := New(cfg)
@@ -82,7 +83,7 @@ func TestRelayAuthenticationSurvivesRefusedReloadAndValidRotation(t *testing.T) 
 		}
 	}
 	request(http.MethodGet, "", http.StatusUnauthorized)
-	request(http.MethodPost, cfg.Dashboard.AccessToken, http.StatusNoContent)
+	request(http.MethodPost, initialToken, http.StatusNoContent)
 	request(http.MethodGet, "", http.StatusNoContent)
 	existing := a.pn.RelayForTest()
 	registered := existing.State().Since
@@ -117,7 +118,7 @@ func TestRelayAuthenticationSurvivesRefusedReloadAndValidRotation(t *testing.T) 
 	}
 	// The operator's file is not secretly rewritten. A refusal is live policy,
 	// not a rollback of an external edit or a promise that edit is safe to reboot.
-	loaded, err := LoadConfig(cfg.SourcePath)
+	loaded, err := LoadConfig(sourcePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestRelayAuthenticationSurvivesRefusedReloadAndValidRotation(t *testing.T) 
 	// A normal restart from the corrected durable configuration keeps the
 	// same credential, never a newly minted token or alternate credential store.
 	stopApp(t, a)
-	restored, err := LoadConfig(cfg.SourcePath)
+	restored, err := LoadConfig(sourcePath)
 	if err != nil {
 		t.Fatal(err)
 	}

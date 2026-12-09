@@ -284,8 +284,11 @@ func TestEachVectorAnswerIsReadAsThisVersionReadsIt(t *testing.T) {
 						t.Fatalf("key_already_enrolled is its own class, never SAFE's: %v", ce)
 					}
 				default:
-					if !ce.Unrecognised() || ce.IsIntegrity() {
-						t.Fatalf("%s answers a context this version never sends: told, nothing latched, never SAFE: %v", c.Code, ce)
+					// It answers a context this version never sends, and carries
+					// the witness's receipt: decided by that receipt against the
+					// record, never SAFE by its code (evidence_refusal.go).
+					if !ce.IsEvidenceRefusal() || ce.Unrecognised() || ce.IsIntegrity() {
+						t.Fatalf("%s is an evidence refusal, never SAFE by its code: %v", c.Code, ce)
 					}
 				}
 				ev := ce.Evidence

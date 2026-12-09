@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/jsonschema"
+	"github.com/aiii-dot-id/aii-os/internal/limits"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginworker"
 )
@@ -30,7 +31,7 @@ func (e *SchemaError) Error() string {
 
 func (e *SchemaError) Unwrap() error { return e.Err }
 
-const DefaultMaxInputSchemaBytes = 16 << 10
+const DefaultMaxInputSchemaBytes = limits.DefaultMaxInputSchemaBytes
 
 type SchemaSizeError struct {
 	Bytes, Max int
@@ -44,10 +45,17 @@ func (e *SchemaSizeError) Final() string {
 	return fmt.Sprintf("An operation's argument schema is %d bytes, over the %d this host takes (plugins.runtime.max_input_schema_bytes): install a release whose schema fits, or raise the setting.", e.Bytes, e.Max)
 }
 
-func checkInputSchemaSize(schema map[string]any, bound int) error {
+var compileJSONSchema = jsonschema.Compile
+
+func effectiveInputSchemaBound(bound int) int {
 	if bound <= 0 {
-		bound = DefaultMaxInputSchemaBytes
+		return DefaultMaxInputSchemaBytes
 	}
+	return bound
+}
+
+func checkInputSchemaSize(schema map[string]any, bound int) error {
+	bound = effectiveInputSchemaBound(bound)
 	raw, err := json.Marshal(schema)
 	if err != nil {
 		return err
@@ -122,17 +130,15 @@ func loadDescriptors(pkgPath string, res *packagefmt.Result, held map[string][]b
 				}
 			}
 			if op.Input != "" {
-				raw, compiled, unread, err := loadSchema(pkgPath, res, held, op.Input)
+				raw, compiled, unread, err := loadSchema(pkgPath, res, held, op.Input, effectiveInputSchemaBound(schemaBound))
 				if err != nil {
 					return nil, &SchemaError{Operation: op.ID, File: op.Input, Err: err, Unread: unread}
-				}
-				if err := checkInputSchemaSize(raw, schemaBound); err != nil {
-					return nil, &SchemaError{Operation: op.ID, File: op.Input, Err: err}
 				}
 				d.raw, d.input = raw, compiled
 			}
 			if op.Output != "" {
-				raw, compiled, unread, err := loadSchema(pkgPath, res, held, op.Output)
+
+				raw, compiled, unread, err := loadSchema(pkgPath, res, held, op.Output, 0)
 				if err != nil {
 					return nil, &SchemaError{Operation: op.ID, File: op.Output, Err: err, Unread: unread}
 				}
@@ -233,7 +239,7 @@ func descriptorExpectation(m *packagefmt.Manifest, set *descriptorSet) (string, 
 	return digest, nil
 }
 
-func loadSchema(pkgPath string, res *packagefmt.Result, held map[string][]byte, rel string) (schema map[string]any, compiled *jsonschema.Schema, unread bool, err error) {
+func loadSchema(pkgPath string, res *packagefmt.Result, held map[string][]byte, rel string, sizeBound int) (schema map[string]any, compiled *jsonschema.Schema, unread bool, err error) {
 	if _, listed := res.FileDigests[rel]; !listed {
 		return nil, nil, false, errors.New("declared but not in the package")
 	}
@@ -247,7 +253,12 @@ func loadSchema(pkgPath string, res *packagefmt.Result, held map[string][]byte, 
 	if err := normalizeRequired(schema); err != nil {
 		return nil, nil, false, err
 	}
-	compiled, err = jsonschema.Compile(schema)
+	if sizeBound > 0 {
+		if err := checkInputSchemaSize(schema, sizeBound); err != nil {
+			return nil, nil, false, err
+		}
+	}
+	compiled, err = compileJSONSchema(schema)
 	if err != nil {
 		return nil, nil, false, err
 	}

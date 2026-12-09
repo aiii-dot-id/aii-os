@@ -33,7 +33,7 @@ func TestBetaDrillsAreRunnableAndSideEffectFree(t *testing.T) {
 			continue
 		}
 		cmd := exec.Command("sh", d, "--help")
-		cmd.Env = append(os.Environ(), "AII_ROOT="+empty, "AII=/nonexistent/aii")
+		cmd.Env = append(os.Environ(), "AII_ROOT="+empty, "AII="+filepath.Join(t.TempDir(), "absent", "aii"))
 		out, err := cmd.CombinedOutput()
 		if err != nil || !strings.Contains(string(out), "Usage:") {
 			t.Fatalf("%s --help: %v\n%s", d, err, out)

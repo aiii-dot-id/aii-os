@@ -17,7 +17,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
 )
 
-// neverEnds is a database export that has no end, for a peer to stop
+// neverEnds is a fixture download that has no end, for a peer to stop
 // reading in the middle of.
 type neverEnds struct{}
 
@@ -26,16 +26,16 @@ func (neverEnds) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// holdExport asks the identity's dashboard for its database on a
+// holdDownload asks the identity's dashboard for a fixture snapshot on a
 // connection of its own, reads the status line and nothing after it.
-func holdExport(t *testing.T, addr string) {
+func holdDownload(t *testing.T, addr string) {
 	t.Helper()
 	c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	if _, err := fmt.Fprintf(c, "POST /database/export HTTP/1.1\r\nHost: %s\r\nOrigin: https://%s\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n\r\n", addr, addr); err != nil {
+	if _, err := fmt.Fprintf(c, "POST /backups/download HTTP/1.1\r\nHost: %s\r\nOrigin: https://%s\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n\r\n", addr, addr); err != nil {
 		t.Fatal(err)
 	}
 	if status, err := bufio.NewReader(c).ReadString('\n'); err != nil || !strings.Contains(status, " 200 ") {
@@ -47,7 +47,7 @@ func holdExport(t *testing.T, addr string) {
 
 // stoppable is an identity with a ledger open and a dashboard serving,
 // whose stop gives the dashboard one second.
-func stoppable(t *testing.T, export func(context.Context) (io.ReadCloser, int64, error)) (*App, string) {
+func stoppable(t *testing.T, download func(string) (io.ReadCloser, int64, error)) (*App, string) {
 	t.Helper()
 	cfg := defaultConfig()
 	cfg.Dashboard.StopDrainSeconds = 1
@@ -56,7 +56,7 @@ func stoppable(t *testing.T, export func(context.Context) (io.ReadCloser, int64,
 	if a.ledger, err = ledger.New(filepath.Join(t.TempDir(), "ledger.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	a.dashboard = dashboard.New("127.0.0.1", 0, &dashboard.WSHandler{DatabaseExport: export})
+	a.dashboard = dashboard.New("127.0.0.1", 0, &dashboard.WSHandler{Continuity: &dashboard.ContinuityHooks{Download: download}})
 	addr, err := a.dashboard.Start(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -65,10 +65,10 @@ func stoppable(t *testing.T, export func(context.Context) (io.ReadCloser, int64,
 }
 
 func TestAStopOfTheIdentityIsNotHeldByADownloadNobodyReads(t *testing.T) {
-	a, addr := stoppable(t, func(context.Context) (io.ReadCloser, int64, error) {
+	a, addr := stoppable(t, func(string) (io.ReadCloser, int64, error) {
 		return io.NopCloser(neverEnds{}), 1 << 40, nil
 	})
-	holdExport(t, addr)
+	holdDownload(t, addr)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -89,10 +89,10 @@ func TestAStopOfTheIdentityIsNotHeldByADownloadNobodyReads(t *testing.T) {
 
 func TestAStopRemainsPendingUntilTheDashboardsRequestReturns(t *testing.T) {
 	entered, mayReturn := make(chan struct{}), make(chan struct{})
-	a, addr := stoppable(t, func(context.Context) (io.ReadCloser, int64, error) {
+	a, addr := stoppable(t, func(string) (io.ReadCloser, int64, error) {
 		close(entered)
 		<-mayReturn
-		return nil, 0, errors.New("the export was never made")
+		return nil, 0, errors.New("the fixture download was refused")
 	})
 	var released bool
 	defer func() {
@@ -106,7 +106,7 @@ func TestAStopRemainsPendingUntilTheDashboardsRequestReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := fmt.Fprintf(c, "POST /database/export HTTP/1.1\r\nHost: %s\r\nOrigin: https://%s\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n\r\n", addr, addr); err != nil {
+	if _, err := fmt.Fprintf(c, "POST /backups/download HTTP/1.1\r\nHost: %s\r\nOrigin: https://%s\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n\r\n", addr, addr); err != nil {
 		t.Fatal(err)
 	}
 	select {

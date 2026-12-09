@@ -13,9 +13,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
 
-// Opt-in provider conformance and performance measurements. All context is
-// synthetic; credentials are read from their owner, never copied or refreshed.
-// Cache reuse is measured, latency is reported without a flaky speed threshold.
 func TestCacheLiveReuse(t *testing.T) {
 	if os.Getenv("AII_CACHE_LIVE") != "1" {
 		t.Skip("set AII_CACHE_LIVE=1 for isolated, quota-consuming provider probes")
@@ -75,7 +72,7 @@ func TestCacheLiveReuse(t *testing.T) {
 			dir := t.TempDir()
 			writeTestProviders(t, dir, entry)
 			a := New(&Config{LLM: LLMConfig{Provider: entry.Name, Model: tc.model, TimeoutSeconds: 90, Retries: -1}, SourcePath: filepath.Join(dir, "config.json")})
-			t.Cleanup(a.bgCancel)
+			t.Cleanup(func() { stopAppBackground(t, a) })
 			cc, _, err := a.resolveLLM()
 			if err != nil {
 				t.Fatal(err)

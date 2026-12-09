@@ -13,28 +13,9 @@ type DatabaseState struct {
 	Active          string   `json:"active"`
 	Notice          string   `json:"notice,omitempty"`
 	Recovery        []string `json:"recovery,omitempty"`
-	CanExport       bool     `json:"can_export"`
 	OptimizeLevels  bool     `json:"optimize_levels"`
 	LearnDictionary bool     `json:"learn_dictionary"`
 	DictionaryBytes *int     `json:"dictionary_bytes,omitempty"`
-}
-
-func (s *Server) handleDatabaseExport(w http.ResponseWriter, r *http.Request) {
-	if !s.downloadAdmitted(w, r) {
-		return
-	}
-	h := s.currentHandler()
-	if h == nil || h.DatabaseExport == nil {
-		http.Error(w, "database export is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	file, size, err := h.DatabaseExport(r.Context())
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	defer file.Close()
-	serveDownload(w, file, size, "application/vnd.sqlite3", "aii-export.db", "database export")
 }
 
 func (s *Server) downloadAdmitted(w http.ResponseWriter, r *http.Request) bool {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
+	"github.com/aiii-dot-id/aii-os/internal/ring"
 )
 
 type Beside interface {
@@ -87,16 +88,49 @@ func VerifyCommand(ledgerPath string, cross []string, load BesideLoader) (stdout
 	}
 
 	var own *citing
-	var visitFor func(string) func(*ledger.Event) error
 	if len(cross) > 0 {
 		own = &citing{}
-		visitFor = func(string) func(*ledger.Event) error { return own.collect }
+	}
+	var birth *ledger.Event
+	visitFor := func(string) func(*ledger.Event) error {
+		return func(evt *ledger.Event) error {
+			if birth == nil && evt.Type == ledger.EventRing0Genesis {
+				birth = CopyEvent(evt)
+			}
+			if own != nil {
+				return own.collect(evt)
+			}
+			return nil
+		}
 	}
 	n, fp, err := VerifyHeld(ledgerPath, beside, visitFor)
 	if err != nil {
 		return "", RefusedReport(err, beside.Summary()), ExitRefused
 	}
-	stdout = VerifiedReport(n, fp, beside.Summary())
+
+	rc, platformSigned, err := Ring0Of(birth, PinnedRoots())
+	if err == nil {
+		var pub []byte
+		var key string
+		pub, key, err = ChainKey(birth)
+		switch {
+		case err != nil:
+		case key != fp:
+			err = fmt.Errorf("the birth the walk read names key %s, not the %s it was verified under", key, fp)
+		default:
+			if err = ring.VerifySignature(rc, pub); err != nil {
+				err = fmt.Errorf("the identity's signature on its constitution does not verify: %w", err)
+			}
+		}
+	}
+	if err != nil {
+		return "", RefusedReport(err, beside.Summary()), ExitRefused
+	}
+	ring0 := "Ring 0: platform-signed and verified\n"
+	if !platformSigned {
+		ring0 = "Ring 0: a test's record, not held to the platform's signature\n"
+	}
+	stdout = VerifiedReport(n, fp, beside.Summary()) + ring0
 	if len(cross) == 0 {
 		return stdout, "", ExitVerified
 	}

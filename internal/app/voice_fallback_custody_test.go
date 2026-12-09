@@ -13,12 +13,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost/pluginhosttest"
 )
 
-// A DEFINITE REFUSAL IS SPOKEN BY THE CONFIGURED VOICE — UNDER THE SESSION'S
-// CUSTODY. The engine refuses the synthesis outright; the configured voice
-// takes the reply over; and the session's next fence stops it: a barge-in
-// from the page, an abort, the engine's own word that the operator is
-// speaking. A drain is not a fence — the reply plays out — and a fence with
-// nothing taken over hushes nothing.
 func TestAFallbackIsFencedByTheSessionItAnswered(t *testing.T) {
 	ctx := context.Background()
 	refusal := pluginhosttest.Refusal("speech.session.synthesize", `{"code":-32000,"message":"not eligible"}`)
@@ -75,9 +69,10 @@ func TestAFallbackIsFencedByTheSessionItAnswered(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "session end":
-				// The fixture's done channel is the engine's word; nothing
-				// here should reach the taken-over reply.
+
 			}
+
+			awaitAppWork(t, a)
 			mu.Lock()
 			defer mu.Unlock()
 			if fence == "drain" || fence == "session end" {
@@ -89,7 +84,7 @@ func TestAFallbackIsFencedByTheSessionItAnswered(t *testing.T) {
 			if len(hushes) != 1 || hushes[0].SessionID != h.id || hushes[0].SynthesisID != "fb-1" || hushes[0].Route != "cloud" {
 				t.Fatalf("%s did not hush the taken-over reply: %+v", fence, hushes)
 			}
-			// The fence is spent: a second fence finds nothing to hush.
+
 			mu.Unlock()
 			_ = h.Interrupt(ctx)
 			mu.Lock()
@@ -100,9 +95,6 @@ func TestAFallbackIsFencedByTheSessionItAnswered(t *testing.T) {
 	}
 }
 
-// A NEWER REPLY OF THE SAME SESSION TAKES THE VOICE OVER: the earlier
-// taken-over reply is hushed on the host and on every screen before the
-// new one is broadcast, so two fallbacks never speak over each other.
 func TestANewerFallbackHushesTheOlderOne(t *testing.T) {
 	ctx := context.Background()
 	refusal := pluginhosttest.Refusal("speech.session.synthesize", `{"code":-32000,"message":"busy"}`)
@@ -131,10 +123,6 @@ func TestANewerFallbackHushesTheOlderOne(t *testing.T) {
 	}
 }
 
-// THE FENCE IS CHECKED AGAIN THE INSTANT BEFORE THE FALLBACK IS MINTED. A
-// barge-in that lands between the engine's refusal and the settlement
-// leaves nothing to take over: the reply stays text-only, and no voice is
-// bought for it.
 func TestAFallbackIsNotMintedPastTheFence(t *testing.T) {
 	a := newVoiceApp(t)
 	h, _ := newTrackedSession(a, "vs-late", true)
@@ -148,7 +136,7 @@ func TestAFallbackIsNotMintedPastTheFence(t *testing.T) {
 	a.voiceReplySink = func(r dashboard.VoiceReplyRef, _ string) { refs = append(refs, r) }
 	prevSynth := voiceSynthesize
 	voiceSynthesize = func(*App, context.Context, string, uint64, string) replyVerdict {
-		h.supersede() // the barge-in lands after the verdict, before the settlement
+		h.supersede()
 		return replyRefusedDefinite
 	}
 	t.Cleanup(func() { voiceSynthesize = prevSynth })
@@ -167,9 +155,6 @@ func TestAFallbackIsNotMintedPastTheFence(t *testing.T) {
 	}
 }
 
-// ONLY THE ENGINE'S OWN REFUSAL IS DEFINITE. An unknown acknowledgement, an
-// unsent frame and a moved generation prove nothing about what is speaking
-// and stay superseded; the refusal error, wrapped or bare, is definite.
 func TestOnlyTheEnginesRefusalIsDefinite(t *testing.T) {
 	refused := pluginhosttest.Refusal("speech.session.synthesize", `{"code":-32000}`)
 	for _, c := range []struct {

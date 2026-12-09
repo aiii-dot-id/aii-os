@@ -15,15 +15,12 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/oauth"
 )
 
-// profileEdit is one custom profile on the fixture authority, with every
-// route it offers.
 func profileEdit(name string, tsURL string) dashboard.AuthProfileEdit {
 	host, _ := url.Parse(tsURL)
 	return dashboard.AuthProfileEdit{RedirectURI: "https://dashboard.example/oauth/callback", Name: name, Provider: "custom", ClientID: "cid", ClientSecret: "csecret", Scopes: []string{"repo"},
 		Hosts: []string{host.Host}, AuthorizeURL: tsURL + "/authorize", TokenURL: tsURL + "/token", DeviceURL: tsURL + "/device", RevokeURL: tsURL + "/revoke"}
 }
 
-// connectProfile signs a profile in through the pasted redirect.
 func connectProfile(t *testing.T, a *App, name string) {
 	t.Helper()
 	u, err := a.SignInProfile(name)
@@ -36,8 +33,6 @@ func connectProfile(t *testing.T, a *App, name string) {
 	}
 }
 
-// pointTokenFile is the operator's hand in config.json: the profile's
-// token_file set to what they wrote.
 func pointTokenFile(t *testing.T, a *App, name, tokenFile string) {
 	t.Helper()
 	if err := a.commitAuthProfiles(name, func(m map[string]broker.AuthProfile) {
@@ -51,7 +46,11 @@ func pointTokenFile(t *testing.T, a *App, name, tokenFile string) {
 
 func profileView(t *testing.T, a *App, name string) dashboard.AuthProfileView {
 	t.Helper()
-	for _, v := range a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}) {
+	views, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
+	if err != nil {
+		t.Fatalf("authProfileViews: %v", err)
+	}
+	for _, v := range views {
 		if v.Name == name {
 			return v
 		}
@@ -60,11 +59,6 @@ func profileView(t *testing.T, a *App, name string) dashboard.AuthProfileView {
 	return dashboard.AuthProfileView{}
 }
 
-// The host writes a NAME for a new profile's token file, in the live
-// configuration and in the file, and a sign-in writes the tokens at that
-// name under the identity's credentials directory — not in the working
-// directory, where an earlier version would have read a bare name. The
-// floor keeps the file where it is.
 func TestANewProfileNamesItsTokenFileAndASignInWritesItUnderTheCredentialsDirectory(t *testing.T) {
 	f := &profileAuthority{}
 	ts := f.serve(t)
@@ -109,9 +103,6 @@ func TestANewProfileNamesItsTokenFileAndASignInWritesItUnderTheCredentialsDirect
 	}
 }
 
-// A path an earlier version wrote, absolute and inside the credentials
-// directory, stays the identity's own: signed in to, refreshed, removed on
-// disconnect with its grant revoked, and left as written by an edit.
 func TestATokenFilePathInsideTheCredentialsDirectoryStaysTheIdentitysOwn(t *testing.T) {
 	f := &profileAuthority{}
 	ts := f.serve(t)
@@ -158,13 +149,6 @@ func TestATokenFilePathInsideTheCredentialsDirectoryStaysTheIdentitysOwn(t *test
 	}
 }
 
-// A token file the operator wrote a path to, outside the credentials
-// directory, is borrowed. The card says so and where it is. A sign-in to
-// it is refused by name. A lapsed one reads expired though it holds a
-// refresh token. A disconnect forgets the path, says where the file was
-// left, removes the identity's own file the profile had before and
-// revokes that grant alone. Through all of it the borrowed file is byte
-// for byte what it was. Then the profile signs in to its own.
 func TestABorrowedTokenFileIsNeverWrittenRemovedOrRevoked(t *testing.T) {
 	f := &profileAuthority{}
 	ts := f.serve(t)
@@ -177,13 +161,13 @@ func TestABorrowedTokenFileIsNeverWrittenRemovedOrRevoked(t *testing.T) {
 	if err := a.SetAuthProfile(profileEdit("acct", ts.URL)); err != nil {
 		t.Fatal(err)
 	}
-	// It signed in here once: the identity's own file.
+
 	connectProfile(t, a, "acct")
 	own := filepath.Join(dir, "acct.json")
 	if _, err := os.Stat(own); err != nil {
 		t.Fatal(err)
 	}
-	// Then token_file was written by hand to another tool's file.
+
 	outside := filepath.Join(t.TempDir(), "their-tool", "token.json")
 	if err := oauth.WriteTokenFile(outside, &oauth.Tokens{Access: "at-theirs", Refresh: "rt-theirs", Expires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
@@ -206,9 +190,7 @@ func TestABorrowedTokenFileIsNeverWrittenRemovedOrRevoked(t *testing.T) {
 	if v.State != "connected" || !strings.Contains(v.Borrowed, where) || !strings.Contains(v.Borrowed, "its own tool") || !strings.Contains(v.Borrowed, "Disconnect") {
 		t.Fatalf("the card says the file is borrowed, where it is, and the routes: %+v", v)
 	}
-	// A second profile names the same borrowed file, at an authority that
-	// offers no revocation: its card does not say a disconnect removes
-	// the credential from this host, because it does not.
+
 	second := profileEdit("second", ts.URL)
 	second.RevokeURL = ""
 	if err := a.SetAuthProfile(second); err != nil {
@@ -229,8 +211,6 @@ func TestABorrowedTokenFileIsNeverWrittenRemovedOrRevoked(t *testing.T) {
 	}
 	unchanged("after refused sign-ins")
 
-	// Lapsed, with a refresh token in it: this identity does not renew
-	// it, so the card does not call it connected.
 	if err := oauth.WriteTokenFile(outside, &oauth.Tokens{Access: "at-theirs", Refresh: "rt-theirs", Expires: time.Now().Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +253,6 @@ func TestABorrowedTokenFileIsNeverWrittenRemovedOrRevoked(t *testing.T) {
 		t.Fatalf("the other profile still reads the borrowed file: %+v", v)
 	}
 
-	// Its own from here on.
 	connectProfile(t, a, "acct")
 	if st, err := oauth.ReadProfileState(own); err != nil || !st.Connected {
 		t.Fatalf("the next sign-in writes the identity's own file: %+v %v", st, err)
@@ -281,8 +260,6 @@ func TestABorrowedTokenFileIsNeverWrittenRemovedOrRevoked(t *testing.T) {
 	unchanged("after the identity's own sign-in")
 }
 
-// Deleting a profile leaves its borrowed token file, and the answer says
-// where, since no view is left to say it. Its grant is not revoked.
 func TestDeletingAProfileLeavesItsBorrowedTokenFile(t *testing.T) {
 	f := &profileAuthority{}
 	ts := f.serve(t)
@@ -314,10 +291,6 @@ func TestDeletingAProfileLeavesItsBorrowedTokenFile(t *testing.T) {
 	}
 }
 
-// A file under the profile's own name that is a link out of the
-// credentials directory is judged by where it leads: borrowed. A
-// disconnect removes the link, which is the identity's entry, and leaves
-// what it leads to.
 func TestANameThatIsALinkOutOfTheCredentialsDirectoryIsBorrowed(t *testing.T) {
 	f := &profileAuthority{}
 	ts := f.serve(t)
@@ -378,7 +351,7 @@ func TestADisconnectedBorrowerTakesANameNoOtherProfileUses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The other profile's file stands at the name the borrower would take.
+
 	pointTokenFile(t, a, "other", "acct.json")
 	connectProfile(t, a, "other")
 	theirs := filepath.Join(dir, "acct.json")

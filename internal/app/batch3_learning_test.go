@@ -20,7 +20,6 @@ import (
 
 func dashboardItem(id string) dashboard.WorkSessionItem { return dashboard.WorkSessionItem{ID: id} }
 
-// conversationObs is an observation of the outcome named.
 func conversationObs(outcome string) conversation.Observation {
 	return conversation.Observation{Text: outcome, Failed: outcome == "failed"}
 }
@@ -34,7 +33,6 @@ func workAs(t *testing.T, a *App, ordinal int, args string) string {
 	return text
 }
 
-// checkRuns is how many runs of a check the record holds for a session.
 func checkRuns(t *testing.T, a *App, session string) int {
 	t.Helper()
 	var n int
@@ -54,7 +52,7 @@ func activeID(t *testing.T, a *App) string {
 }
 
 func TestTheCheckRunsOnceAtDeliver(t *testing.T) {
-	a, dir := dispatchApp(t)
+	a, dir := dispatchShippedApp(t)
 	defer stopApp(t, a)
 	workAs(t, a, 1, `{"action":"start","description":"make done.txt","check":"test -f done.txt"}`)
 	id := activeID(t, a)
@@ -78,10 +76,8 @@ func TestTheCheckRunsOnceAtDeliver(t *testing.T) {
 	}
 }
 
-// A FAILED CHECK NEVER BLOCKS DELIVERY: the session is delivered with the
-// identity's verdict, and the reply sets the exit status beside it.
 func TestAFailedCheckNeverBlocksDelivery(t *testing.T) {
-	a, _ := dispatchApp(t)
+	a, _ := dispatchShippedApp(t)
 	defer stopApp(t, a)
 	workAs(t, a, 1, `{"action":"start","description":"claim without proof","check":"test -f never.txt"}`)
 	id := activeID(t, a)
@@ -95,8 +91,6 @@ func TestAFailedCheckNeverBlocksDelivery(t *testing.T) {
 	}
 }
 
-// THE CHECK NEVER REWRITES RESULT OR EVIDENCE: what the identity delivered
-// stands as written, whatever the check says.
 func TestTheCheckNeverRewritesResultOrEvidence(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -109,9 +103,6 @@ func TestTheCheckNeverRewritesResultOrEvidence(t *testing.T) {
 	}
 }
 
-// THE CHECK RUNS UNDER THE SHELL'S WALL: a check that reaches outside the
-// home is refused as the identity's own shell call would be, and the
-// refusal is recorded and said.
 func TestTheCheckRunsUnderTheShellsWall(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -127,8 +118,6 @@ func TestTheCheckRunsUnderTheShellsWall(t *testing.T) {
 	}
 }
 
-// NO CHECK RUNS IN SAFE OR WITH THE SHELL DISABLED: the reply says why, and
-// nothing is recorded as run.
 func TestNoCheckRunsInSAFEOrWithShellDisabled(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -153,8 +142,6 @@ func TestNoCheckRunsInSAFEOrWithShellDisabled(t *testing.T) {
 	}
 }
 
-// THE RECORD KEEPS WHEN THE CHECK WAS SET: the session's calls at the
-// moment it was declared, on the card, the export and the page.
 func TestTheRecordKeepsWhenTheCheckWasSet(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -165,8 +152,7 @@ func TestTheRecordKeepsWhenTheCheckWasSet(t *testing.T) {
 			t.Fatal(text)
 		}
 	}
-	// The calls above went through the seam, which records nothing by
-	// itself; record them as the loop would.
+
 	for i := 1; i <= 3; i++ {
 		if err := a.store.RecordToolStart("turn_late", i, "main", "m", "", "ls", "{}"); err != nil {
 			t.Fatal(err)
@@ -194,7 +180,7 @@ func TestTheRecordKeepsWhenTheCheckWasSet(t *testing.T) {
 }
 
 func TestShortestServedPrefersConfirmed(t *testing.T) {
-	a, _ := dispatchApp(t)
+	a, _ := dispatchShippedApp(t)
 	defer stopApp(t, a)
 	attempt := func(n int, check, result string, calls int) {
 		t.Helper()
@@ -221,7 +207,6 @@ func TestShortestServedPrefersConfirmed(t *testing.T) {
 	}
 }
 
-// AN UNCONFIRMED SHORTEST IS LABELLED YOUR OWN CALL.
 func TestAnUnconfirmedShortestIsLabelledYourOwnCall(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -236,8 +221,6 @@ func TestAnUnconfirmedShortestIsLabelledYourOwnCall(t *testing.T) {
 	}
 }
 
-// RESTART-ENDED ATTEMPTS ARE COUNTED APART: a session the boot sweep closed
-// is not counted among the identity's outcome words.
 func TestRestartEndedAttemptsAreCountedApart(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -258,7 +241,7 @@ func TestRestartEndedAttemptsAreCountedApart(t *testing.T) {
 }
 
 func TestTheFailurePushShowsWhatWorkedNext(t *testing.T) {
-	a, _ := dispatchApp(t)
+	a, _ := dispatchShippedApp(t)
 	defer stopApp(t, a)
 	run := func(ordinal int, command string) string {
 		t.Helper()
@@ -277,7 +260,7 @@ func TestTheFailurePushShowsWhatWorkedNext(t *testing.T) {
 	run(1, "exit 4")
 	run(2, "echo fixed")
 	a.failurePushed.mu.Lock()
-	a.failurePushed.seen = nil // a later session
+	a.failurePushed.seen = nil
 	a.failurePushed.mu.Unlock()
 	out := run(3, "exit 4")
 	if !strings.Contains(out, `Last time shell failed (SHELL_EXIT), your next call that worked was: shell {"command":"echo fixed"}`) {
@@ -286,7 +269,8 @@ func TestTheFailurePushShowsWhatWorkedNext(t *testing.T) {
 }
 
 func TestTheFailureQueryCarriesNoResultBytes(t *testing.T) {
-	a, _ := promptCacheApp(t)
+	a, _ := dispatchShippedApp(t)
+	t.Cleanup(func() { stopApp(t, a) })
 	p := addContextProbe(t, a, `{"text":"lesson: none","detail_route":"search id=x"}`)
 	var tc llm.ToolCall
 	tc.ID, tc.Type, tc.Function.Name = "c1", "function", "shell"
@@ -302,7 +286,6 @@ func TestTheFailureQueryCarriesNoResultBytes(t *testing.T) {
 	}
 }
 
-// A SUCCESS AFTER A FAILURE LINKS IT, derived from the session's calls.
 func TestASuccessAfterAFailureLinksIt(t *testing.T) {
 	calls := []store.WorkCall{
 		{Tex: "a", Tool: "shell", Ended: true, Outcome: "failed"},
@@ -318,8 +301,6 @@ func TestASuccessAfterAFailureLinksIt(t *testing.T) {
 	}
 }
 
-// RECOVERY LINKS ARE NEVER MINTED: deriving them writes nothing, neither a
-// row nor a ledger record.
 func TestRecoveryLinksAreNeverMinted(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -365,7 +346,6 @@ func TestDeliverWithAKindNamesThePlaybookAndTheSession(t *testing.T) {
 	}
 }
 
-// DELIVER WITHOUT A KIND ADDS NOTHING of a kind.
 func TestDeliverWithoutAKindAddsNothing(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -397,7 +377,6 @@ func TestStartListsKnownKindsForANewOne(t *testing.T) {
 	}
 }
 
-// A SPAWN TAKES ITS PARENT'S KIND unless family= names another.
 func TestASpawnTakesItsParentsKind(t *testing.T) {
 	a, _ := dispatchApp(t)
 	defer stopApp(t, a)
@@ -452,7 +431,7 @@ func TestAGatewayMissNamesTheNearestOperations(t *testing.T) {
 		}
 	}
 	text, failed, refused, _ := modelCall(a, 1, "tools", `{"action":"call","name":"pl_example_planing_reveiw","args":{}}`)
-	if !failed || !refused || !strings.Contains(text, "pl_example_planing_reveiw is not an installed operation. Nearest: pl_example_planning_review, pl_example_planning_compare, ") ||
+	if !failed || !refused || !strings.Contains(text, "the name given is not an installed operation. Nearest: pl_example_planning_review, pl_example_planning_compare, ") ||
 		!strings.Contains(text, "tools action=brief shows them all.") {
 		t.Fatalf("a gateway miss does not name the nearest operations:\n%s", text)
 	}
@@ -490,7 +469,7 @@ func TestCheckResultIDReadsKeptTail(t *testing.T) {
 }
 
 func TestHostCheckKeepsShellTruncatedFlag(t *testing.T) {
-	a, _ := dispatchApp(t)
+	a, _ := dispatchShippedApp(t)
 	t.Cleanup(func() { stopApp(t, a) })
 	command := "printf '%0300000d' 0"
 	control, err := a.toolReg.ExecuteModel(t.Context(), "shell", map[string]any{"command": command})

@@ -3,14 +3,14 @@ import { cognitionApplies } from '../applies.js';
 import { alike, captureForm, configValue, focusOf, restoreForm, wireLimits } from '../save.js';
 import { drawBar, formDrawn, formEdited } from './savebar.js';
 import { renderInto } from '../../../announce.js';
-import { ticketed } from '../../../pagekey.js';
+import { afterMorph } from '../../../dom.js';
 import { S } from '../../../state.js';
 import { esc, fill } from '../../../util.js';
 import W from '../../../strings/settings-technical-forms.js';
 import { recordStateHTML } from './record-state.js';
 export { readRecordState } from './record-state.js';
 
-export const nameOf = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+export const nameOf = () => (S.stats && S.stats.name) || '';
 export const named = (text, slots) => fill(text, { name: nameOf() || W.unnamed, ...slots });
 export const say = (text, slots) => { const out = named(text, slots); return out.charAt(0).toUpperCase() + out.slice(1); };
 
@@ -84,29 +84,32 @@ export function drawForm(root, section, html, wire) {
   const active = captureForm(root);
   renderInto(root, html, root.dataset.form !== section);
   root.dataset.form = section;
-  restoreForm(root, active);
-  root.oninput = root.onchange = e => { if (e.target.matches('input[type="number"]')) checkRange(e.target); formEdited(); };
-  if (!root.technicalListening) {
-    root.technicalListening = true;
-    root.addEventListener('compositionstart', () => { root.technicalComposing = true; });
-    root.addEventListener('compositionend', () => {
-      root.technicalComposing = false;
-      if (root.technicalDue) { root.technicalDue = false; queueMicrotask(() => S.renderTechnical?.()); }
-    });
-  }
-  wireLimits(root);
-  if (wire) wire(root);
-  checkRanges(root);
-  formDrawn(root, section);
-  owed = null;
-  if (had && !root.contains(document.activeElement)) {
-    const again = alike(root, had.tag, had.name)[had.nth];
-    if (again) {
-      again.focus({ preventScroll: true });
-      if (document.activeElement !== again) owed = had;
-      else if (had.start !== null) again.setSelectionRange?.(had.start, had.end, had.direction);
+  afterMorph(root, () => {
+    restoreForm(root, active);
+    root.oninput = root.onchange = e => { if (e.target.matches('input[type="number"]')) checkRange(e.target); formEdited(); };
+    if (!root.technicalListening) {
+      root.technicalListening = true;
+      root.addEventListener('compositionstart', () => { root.technicalComposing = true; });
+      root.addEventListener('compositionend', () => {
+        root.technicalComposing = false;
+        if (root.technicalDue) { root.technicalDue = false; queueMicrotask(() => S.renderTechnical?.()); }
+      });
     }
-  }
+    wireLimits(root);
+    if (wire) wire(root);
+    checkRanges(root);
+    formDrawn(root, section);
+    owed = null;
+    const cur = document.activeElement;
+    if (had && (!cur || cur === document.body)) {
+      const again = alike(root, had.tag, had.name)[had.nth];
+      if (again) {
+        again.focus({ preventScroll: true });
+        if (document.activeElement !== again) owed = had;
+        else if (had.start !== null) again.setSelectionRange?.(had.start, had.end, had.direction);
+      }
+    }
+  });
 }
 const loading = root => { root.dataset.form = ''; root.textContent = W.loading; };
 
@@ -133,7 +136,11 @@ export function drawVerification(root) {
     '<p class="technical-form__fact" data-receipt-line>' + esc(receiptLine()) + '</p>' +
     '<div class="technical-form__group" data-record-state>' + recordStateHTML() + '</div>' +
     fieldHTML({ id: 'cfg-wurl', label: V.server, about: V.serverHint, value: c.witness.url }) +
-    fieldHTML({ id: 'cfg-wint', label: V.interval, about: V.intervalHint, value: c.witness.interval_events, short: true, type: 'number' }), W.appliesAtStart));
+    fieldHTML({ id: 'cfg-wint', label: V.interval, about: V.intervalHint, value: c.witness.interval_events, short: true, type: 'number' }) +
+    fieldHTML({ id: 'cfg-wbytes', label: V.requestBytes, about: fill(V.requestBytesHint, { usual: Number(c.witness.request_bytes_usual || 0).toLocaleString() }),
+      value: c.witness.request_bytes_max || '', short: true, unit: V.bytes, type: 'number',
+      attrs: ' min="65536" max="1048576" step="1" data-cog-shown="' + esc(String(c.witness.request_bytes_max || '')) + '" placeholder="' + esc(fill(W.usual, { value: Number(c.witness.request_bytes_usual || 0).toLocaleString() })) + '"' }) +
+    (c.witness.request_bytes_unread ? '<p class="technical-form__fact backups__bad" data-wbytes-unread>' + esc(fill(V.requestBytesUnread, { why: c.witness.request_bytes_unread })) + '</p>' : ''), W.appliesAtStart));
 }
 
 export function drawHelpers(root) {
@@ -167,16 +174,6 @@ export function drawLogsForm(root) {
   });
 }
 
-function wireStorage(root) {
-  const form = root.querySelector('form[action="/database/export"]');
-  if (!form) return;
-  form.onsubmit = async event => {
-    event.preventDefault();
-    form.action = await ticketed('POST', '/database/export');
-    form.submit();
-    form.setAttribute('action', '/database/export');
-  };
-}
 export function drawStorage(root) {
   const c = S.config, D = W.storage;
   if (!c) return loading(root);
@@ -190,12 +187,9 @@ export function drawStorage(root) {
     formats.map(([value, label]) => '<option value="' + value + '"' + ((db.preferred || '') === value ? ' selected' : '') + '>' + esc(label) + '</option>').join('') + '</select>' + hint(D.formatHint) + '</div>' +
     (db.notice ? '<p class="technical-form__warn" data-announce>' + esc(db.notice) + '</p>' : '') +
     ((db.recovery || []).length ? '<p class="technical-form__hint">' + esc(D.recovery) + '</p><ul class="technical-form__paths">' + db.recovery.map(path => '<li>' + esc(path) + '</li>').join('') + '</ul>' : '') +
-    '<div class="technical-form__part">' + (db.can_export
-      ? '<form method="post" action="/database/export" class="technical-form__export"><button class="c-button c-button--secondary" type="submit" data-export-db>' + esc(D.export) + '</button></form>'
-      : '<button type="button" class="c-button c-button--secondary" disabled>' + esc(D.unavailableNow) + '</button>' + hint(D.exportUnavailable)) + hint(named(D.exportHint)) + '</div>' +
     '<details class="technical-form__more" data-lim-more="storage"' + moreOpen('storage') + '><summary>' + esc(D.advanced) + '</summary>' +
     '<p class="technical-form__label">' + esc(D.optimize) + '</p>' + hint(D.optimizeHint + ' ' + D.optimizeCost) +
     checkHTML({ id: 'cfg-db-levels', label: D.optimizeLevels, checked: !!db.optimize_levels }) +
     checkHTML({ id: 'cfg-db-dictionary', label: D.optimizeDictionary, checked: !!db.learn_dictionary }) +
-    '<p class="technical-form__hint">' + fill(esc(D.dictionary), { bytes: '<strong id="db-dictionary-bytes">' + esc(bytes) + '</strong>' }) + '</p></details>'), wireStorage);
+    '<p class="technical-form__hint">' + fill(esc(D.dictionary), { bytes: '<strong id="db-dictionary-bytes">' + esc(bytes) + '</strong>' }) + '</p></details>'));
 }

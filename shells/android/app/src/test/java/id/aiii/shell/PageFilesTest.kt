@@ -12,7 +12,7 @@ class PageFilesTest {
 
     @Test fun onlyTheDashboardsOwnDownloadsAreTaken() {
         assertEquals(PageFiles.Kind.BLOB, PageFiles.kindOf("blob:$origin/0b6c-4f", origin))
-        assertEquals(PageFiles.Kind.PAGE, PageFiles.kindOf("$origin/database/export", origin))
+        assertEquals(PageFiles.Kind.PAGE, PageFiles.kindOf("$origin/backups/download", origin))
         assertEquals(PageFiles.Kind.PAGE, PageFiles.kindOf("$origin/w?p=notes.txt&download=1", origin))
         assertEquals(PageFiles.Kind.OTHER, PageFiles.kindOf("http://127.0.0.1:81800/x", origin))
         assertEquals(PageFiles.Kind.OTHER, PageFiles.kindOf("blob:https://example.test/0b6c", origin))

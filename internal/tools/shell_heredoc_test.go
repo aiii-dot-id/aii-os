@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -134,14 +135,19 @@ func TestEveryReadOfTheStoreIsStillRefused(t *testing.T) {
 // hundred runes to change.
 func TestAGlobsRefusalNamesTheGlobAndWhatItReached(t *testing.T) {
 	r, home := heredocHome(t)
-	for cmd, want := range map[string]string{
-		"cat *":               "* expands to aii.db, which reaches the protected name aii.db",
-		"cat A*.DB":           "A*.DB expands to aii.db, which reaches the protected name aii.db",
-		"cat d*/a*":           "d*/a* expands to data/aii.db, which reaches the protected name aii.db",
-		"cat <<'EOF'\n*\nEOF": "* expands to aii.db, which reaches the protected name aii.db",
+	// The glob and the name are the caller's: the sentence says what they
+	// did, and they follow it in that order, framed apart; shellWallFrom
+	// gives the refusal as its record keeps it.
+	const said = "a glob of the command expands to a name that reaches the protected name aii.db"
+	for cmd, words := range map[string][2]string{
+		"cat *":               {"*", "aii.db"},
+		"cat A*.DB":           {"A*.DB", "aii.db"},
+		"cat d*/a*":           {"d*/a*", "data/aii.db"},
+		"cat <<'EOF'\n*\nEOF": {"*", "aii.db"},
 	} {
 		why, _ := r.shellWallFrom(r.policy, home, cmd)
-		if !strings.Contains(why, want) || strings.Contains(why, "something this command expands to") {
+		sentence, lines, _ := strings.Cut(why, "\n")
+		if !strings.HasPrefix(sentence, said) || lines != strconv.Quote(words[0])+"\n"+strconv.Quote(words[1]) {
 			t.Errorf("%q: the refusal did not name the glob and what it reached:\n%s", cmd, why)
 		}
 	}
@@ -226,11 +232,11 @@ func TestALiteralHereDocumentWordsRefusalNamesTheWayPast(t *testing.T) {
 	r := NewRegistry(home, policy, Timeouts{})
 	look := r.policy.Look()
 	program := "python3 - <<'PY'\ndata = 1\nprint(data)\nPY"
-	why, _, literal := r.shellWallWord(look, home, program)
+	why, words, _, literal := r.shellWallWord(look, home, program)
 	if why == "" || literal != "data" {
 		t.Fatalf("the inline program's data was not refused as a literal word: %q %q", why, literal)
 	}
-	if whyFrom, _ := r.shellWallFrom(look, home, program); whyFrom != why {
+	if whyFrom, _ := r.shellWallFrom(look, home, program); whyFrom != why+"\n"+words.lines {
 		t.Fatalf("the rule's decision changed: %q, was %q", whyFrom, why)
 	}
 	res, err := r.Execute(t.Context(), "shell", map[string]any{"command": program})
@@ -241,7 +247,7 @@ func TestALiteralHereDocumentWordsRefusalNamesTheWayPast(t *testing.T) {
 	if err != nil || !plain.Refused || strings.Contains(plain.Error, "inline program") {
 		t.Fatalf("a word of the command itself was refused otherwise or told of an inline program: %+v %v", plain, err)
 	}
-	if _, _, literal := r.shellWallWord(look, home, "ls data"); literal != "" {
+	if _, _, _, literal := r.shellWallWord(look, home, "ls data"); literal != "" {
 		t.Fatal("a word of the command itself was read as a literal here-document's")
 	}
 }

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -22,9 +20,12 @@ run(() => {
   S.openSettings('speech');
   const card = byId('sp-speakers');
   assert(card, 'the Speakers card is on the speech page');
+  assert(card.getAttribute('aria-label').includes('local speech engine'), 'the speaker filter must name its input');
+  const hint = card.querySelector('#sp-speakers-mode + p').textContent;
+  assert(hint.includes('cloud push-to-talk') && hint.includes('signed-in microphone as the operator'), 'the card must explain what happens to authenticated push-to-talk');
   assert(byId('sp-speakers-mode').value === 'ignore' && byId('sp-speakers-uids').value === 'visitor' && byId('sp-speakers-unid').value === 'withhold', 'the policy in force is drawn');
   const rb = byId('sp-speakers-readback').textContent;
-  assert(rb.includes('Everyone but 1 listed speaker') && !rb.includes('revision') && rb.includes('2 finals, 7 partials'), 'the readback names the rule and the counts: ' + rb);
+  assert(rb.startsWith('Local speech engine: Everyone but 1 listed speaker') && !rb.includes('revision') && rb.includes('2 finals, 7 partials'), 'the readback names the rule and the counts: ' + rb);
   assert(!byId('sp-speakers-list-row').hidden && !byId('sp-speakers-unid-row').hidden, 'ignore shows the list and the unidentified rule');
   byId('sp-speakers-mode').value = 'all'; byId('sp-speakers-mode').onchange();
   assert(byId('sp-speakers-list-row').hidden && byId('sp-speakers-unid-row').hidden, 'all hides both rows');
@@ -50,7 +51,7 @@ run(() => {
   saveConfigSection('speech_speakers');
   acceptSettingsConfig(frames.filter(f => f.type === 'config_set').at(-1).request_id); renderSettings();
   assert(!byId('settings-stack').textContent.includes('Save could not be verified'), 'empty speaker list did not match its null readback');
-  assert(speakersReadback({ mode: 'all', uids: [], revision: 0 }).startsWith('Everyone is heard'), 'all reads back as everyone');
+  assert(speakersReadback({ mode: 'all', uids: [], revision: 0 }).startsWith('Local speech engine: Everyone is heard'), 'all reads back as everyone');
 });
 </script>`
 
@@ -233,7 +234,9 @@ run(() => {
     { uuid: theirs, label: 'Quinn', heard: true, enrolled: true, mine: false } ];
   renderSettings();
   const row = id => document.querySelector('[data-my-voice-row="' + id + '"]');
-  assert(row(theirs).textContent.includes('Quinn') && row(theirs).textContent.includes(theirs) && row(theirs).textContent.includes('an enrolled voice'), 'the enrolled voice is not listed with its label and UUID: ' + row(theirs).textContent);
+  assert(row(theirs).textContent.includes('Quinn') && row(theirs).textContent.includes(theirs), 'the observed voice is not listed with its label and UUID: ' + row(theirs).textContent);
+  const state = row(theirs).querySelector('[data-my-voice-state]').textContent;
+  assert(state === 'previously recognized as enrolled', 'historical enrollment is described as: ' + state);
   assert(row(guest).querySelector('[data-my-voice="name"]') && row(guest).textContent.includes('a voice it has heard') && !row(guest).querySelector('[data-my-voice-why]'), 'a voice it has heard is not offered to be named: ' + row(guest).textContent);
   row(theirs).querySelector('[data-my-voice="name"]').click();
   let sent = sets();

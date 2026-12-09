@@ -92,7 +92,7 @@ func TestTheSheetNamesEveryIdentitysFolder(t *testing.T) {
 		t.Fatalf("asked %d questions, ran %q", len(f.asked), f.runs)
 	}
 	q := f.asked[0]
-	for _, want := range []string{"Example (/Users/example/.aii/identity-0)", "identity-4, not yet born", "data stays exactly where it is", "3.0 GB", "drag AII OS.app to the Trash"} {
+	for _, want := range []string{"Example (/Users/example/.aii/identity-0)", "identity-4, born, no name", "data stays exactly where it is", "3.0 GB", "drag AII OS.app to the Trash"} {
 		if !strings.Contains(q, want) {
 			t.Errorf("the question does not say %q:\n%s", want, q)
 		}

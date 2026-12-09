@@ -81,13 +81,13 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) (Result
 	ctx = firewall.WithPins(ctx, lg)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: withoutURL(err)}, nil
 	}
 	req.Header.Set("User-Agent", "AII-OS/1.0")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: withoutURL(err)}, nil
 	}
 	defer resp.Body.Close()
 
@@ -320,3 +320,5 @@ func (w *pageWriter) closeLink() {
 	}
 	w.linkAt = -1
 }
+
+func withoutURL(err error) string { return firewall.FetchFailure(err) }

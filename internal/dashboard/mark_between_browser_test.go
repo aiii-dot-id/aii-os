@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -109,7 +107,7 @@ const again = sessionStorage.getItem('mark-probe');
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 1320, lifetime_ticks: 120, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 1320, lifetime_ticks: 120, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   sockets[0].say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 1320 } });
   await tick(); await tick();
   check(document.querySelector('#bar-mark img') && !document.querySelector('#bar-mark svg'), 'the bar draws a mark before the hours lived together are known');
@@ -188,7 +186,7 @@ const tick = () => new Promise(r => setTimeout(r, 40));
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 106, lifetime_ticks: 1, belief_count: 1, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 106, lifetime_ticks: 1, belief_count: 1, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   sockets[0].say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 106 } });
   sockets[0].say({ type: 'identity', identity: { beliefs: [{ id: 'b1', statement: 'A deploy goes to staging first.', ring: 2, status: 'confirmed', evidence_count: 2, confidence: 0.9 }], intentions: [], experiences: [], synthesis: '', brief: '', charter: '', trust_level: '', autonomy_level: '' } });
   S.go('between');
@@ -241,7 +239,7 @@ const voiced = el => !!el && el.closest('.who__voice') !== null;
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  const status = name => sockets[0].say({ type: 'status', stats: { name, version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 4, intention_count: 2, experience_count: 0, reflection_count: 0 } });
+  const status = name => sockets[0].say({ type: 'status', stats: { born: true, name, version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 4, intention_count: 2, experience_count: 0, reflection_count: 0 } });
   status('Mira');
   sockets[0].say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 40, review_at: '09:00', review_status: 'clear' } });
   const day = 86400000, due = Date.now() + day;
@@ -268,7 +266,7 @@ async function run() {
   check(/standard/.test(text('.who__levels')) && /ask first/.test(text('.who__levels')), 'how far they act is not said');
   // The state of their record is Technical → Verification's, not hers (the first-ten-minutes walk).
   check(!document.querySelector('[data-continuity]') && !/ledger seq|keys escrowed|ticks/.test(text('#identity-stack')), 'About still shows the raw state of their record: ' + text('#identity-stack'));
-  status('Unnamed'); S.go('chat'); await tick(); S.go('identity'); await tick(); await tick();
+  status(''); S.go('chat'); await tick(); S.go('identity'); await tick(); await tick();
   check(text('#who-portrait') === 'How they describe themselves', 'before a name it does not say "they": ' + text('#who-portrait'));
   report(problems.length ? 'FAIL: ' + problems.join('\n  - ') : 'OK');
 }
@@ -315,24 +313,36 @@ window.fetch = (url, init) => {
   return realFetch(url, init);
 };
 const cited = () => [...document.querySelectorAll('[aria-labelledby="who-portrait"] a')].map(a => a.getAttribute('href'));
+const portrait = () => ((document.querySelector('.who__portrait') || {}).textContent || '').trim();
+// shownAndRead waits, bounded, for these words to be the portrait shown and for the
+// record to have been read for them; a check after it says if either did not happen,
+// so "nothing dates it" is never read off a page that had not yet looked.
+const shownAndRead = async (words, readsBefore) => {
+  await until(() => portrait() === words && reads > readsBefore, 5000);
+  await tick(); await tick(); // as before the read was waited on: two ticks after it, never fewer
+  check(portrait() === words && reads > readsBefore, 'the portrait "' + words + '" was not shown and looked up: ' + portrait() + ', ' + (reads - readsBefore) + ' reads');
+};
 const identity = synthesis => sockets[0].say({ type: 'identity', identity: { synthesis, beliefs: [], intentions: [], experiences: [], brief: '', charter: '', trust_level: '', autonomy_level: '' } });
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   identity('I work on writing.');
   S.go('identity');
   await until(() => cited().length > 0, 5000);
   check(cited().join() === '#/identity/record/7', 'the portrait is not cited by the entry that wrote it: ' + cited().join());
   // Rewritten, but the record still answers with the old entry: no date is lent.
-  identity('I work on writing and on the build.'); await tick(); await tick();
+  let was = reads;
+  identity('I work on writing and on the build.'); await shownAndRead('I work on writing and on the build.', was);
   check(cited().length === 0, 'an entry that did not write the portrait shown dates it: ' + cited().join());
   // An older entry whose words begin the new portrait is not its writer.
-  identity('I work on writing. I also build tools.'); await tick(); await tick();
+  was = reads;
+  identity('I work on writing. I also build tools.'); await shownAndRead('I work on writing. I also build tools.', was);
   check(cited().length === 0, 'an older entry that is a prefix of the portrait dates it: ' + cited().join());
   // The record answers with the new entry: the date is read with it.
   entry = { seq: '9', text: 'I work on writing and on the build.' };
-  identity('I work on writing and on the build. '); identity('I work on writing and on the build.'); await tick(); await tick();
+  identity('I work on writing and on the build. '); identity('I work on writing and on the build.');
+  await until(() => cited().join() === '#/identity/record/9', 5000);
   check(cited().join() === '#/identity/record/9', 'the rewritten portrait is not cited by its own entry: ' + cited().join());
   // A head the record cut: read whole, then it dates the portrait it wrote.
   entry = { seq: '11', text: 'I work on writing, on the build, and on the long tail of the release notes. 😀' }; cut = 40;

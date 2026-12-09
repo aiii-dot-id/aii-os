@@ -15,7 +15,7 @@ type emptiedError struct {
 
 func (e *emptiedError) Error() string {
 	return fmt.Sprintf("%v — the file is left holding %d of the %d bytes of this write, and nothing of what it held before",
-		e.err, e.wrote, e.of)
+		pathFree(e.err), e.wrote, e.of)
 }
 
 func (e *emptiedError) Unwrap() error { return e.err }
@@ -57,7 +57,7 @@ func writeFileNoFollowSame(path string, data []byte, perm os.FileMode, measured 
 		}
 		there = true
 	}
-	return false, nil, fmt.Errorf("%s was made and removed by something else each time this write tried it; nothing was written", path)
+	return false, nil, errors.New("the path was made and removed by something else each time this write tried it; nothing was written")
 }
 
 func openForCopy(path string, perm os.FileMode, fresh bool, held func(string, os.FileInfo, *os.File) error) (*os.File, os.FileInfo, error) {
@@ -76,7 +76,7 @@ func openForCopy(path string, perm os.FileMode, fresh bool, held func(string, os
 	}
 	f, st, err := openHeld(path, perm, true, held)
 	if errors.Is(err, fs.ErrExist) {
-		return nil, nil, fmt.Errorf("%s appeared while it was being copied to: nothing was copied, and what is there was not touched", path)
+		return nil, nil, errors.New("the destination appeared while it was being copied to: nothing was copied, and what is there was not touched")
 	}
 	if err != nil {
 		return nil, st, err

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/fileperm"
@@ -64,6 +65,28 @@ func operatorHome() (string, error) {
 }
 
 var ErrNotRunning = errors.New("not running")
+
+var ErrStillRunning = errors.New("asked to stop; still running")
+
+var ErrStopUnknown = errors.New("whether it stopped is not known")
+
+type StopError struct {
+	Err   error
+	Asked bool
+	Seen  string
+	Cause error
+}
+
+func (e *StopError) Error() string { return e.Err.Error() + ": " + e.Seen }
+
+func (e *StopError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{e.Err, e.Cause}
+	}
+	return []error{e.Err}
+}
+
+var StopWait = 30 * time.Second
 
 func SlotName(n int) string { return slotPrefix + strconv.Itoa(n) }
 

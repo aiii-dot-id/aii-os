@@ -1240,3 +1240,89 @@ func TestBringAlarmForwardRefusesWhilePaused(t *testing.T) {
 		t.Fatalf("a refused press must leave the deadline where it was: %d, want %d", row.Deadline, future)
 	}
 }
+
+type recordingPlatformWake struct {
+	mu    sync.Mutex
+	wakes []int64
+}
+
+func (w *recordingPlatformWake) WakeAt(at time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.wakes = append(w.wakes, at.UnixMilli())
+	return nil
+}
+
+func (w *recordingPlatformWake) WakeClear() {}
+
+func (w *recordingPlatformWake) snapshot() (last int64, n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.wakes) == 0 {
+		return 0, 0
+	}
+	return w.wakes[len(w.wakes)-1], len(w.wakes)
+}
+
+// While quiesced, the background scheduler arms no process timer and never
+// dispatches a due alarm on its own; only an invited TimeWake evaluates the
+// due recurring alarm and rearms the platform wake slot ahead.
+func TestInvitedWakeRearmsTheSlotWhileQuiesced(t *testing.T) {
+	tm, st := newTIME(t)
+	wake := &recordingPlatformWake{}
+	tm.SetPlatformWake(wake)
+	owner := &recordingOwner{name: "wallowner", accepted: true, fired: make(chan int64, 2)}
+	tm.RegisterOwner(owner)
+	period := int64(3_600_000)
+	dueAt := WallNow() - 1000
+	if err := st.SetAlarm("due", "wallowner", "wall", dueAt, &period, ""); err != nil {
+		t.Fatal(err)
+	}
+	g := quiesce.NewGate()
+	g.Pause()
+	tm.SetQuiesceGate(g)
+	tm.Start(context.Background())
+	defer tm.Stop()
+
+	parkedDeadline := time.Now().Add(3 * time.Second)
+	for {
+		last, n := wake.snapshot()
+		if n > 0 && last == dueAt {
+			break
+		}
+		if time.Now().After(parkedDeadline) {
+			t.Fatalf("parked start did not arm the initial due deadline (arms=%d last=%d want=%d)", n, last, dueAt)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-owner.fired:
+		t.Fatal("quiesced scheduler dispatched a due alarm without TimeWake")
+	default:
+	}
+	if last, _ := wake.snapshot(); last != dueAt {
+		t.Fatalf("quiesced scheduler rearmed the slot without TimeWake: last=%d want=%d", last, dueAt)
+	}
+
+	beforeWake := WallNow()
+	tm.TimeWake()
+
+	select {
+	case <-owner.fired:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TimeWake while quiesced did not dispatch the due alarm")
+	}
+
+	rearmDeadline := time.Now().Add(3 * time.Second)
+	for {
+		last, n := wake.snapshot()
+		if n > 1 && last >= beforeWake+period {
+			return
+		}
+		if time.Now().After(rearmDeadline) {
+			t.Fatalf("TimeWake did not rearm the platform slot ahead from Go (arms=%d last=%d want>=%d)", n, last, beforeWake+period)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

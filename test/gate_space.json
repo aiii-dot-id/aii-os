@@ -1,0 +1,7 @@
+{
+  "source": "Measured Linux gate disk-usage headroom (working room above sampled gate draws while retaining the store floor in internal/pluginhost/free_disk.go).",
+  "working_bytes": 6442450944,
+  "runtime_bytes": 1073741824,
+  "store_percent": 15,
+  "store_cap_bytes": 2147483648
+}

@@ -373,7 +373,11 @@ func identityIDFor(mlFingerprint string, canonicalEnvelope []byte) string {
 }
 
 func SignRequest(key IdentityKey, env *PublicKeyEnvelope, req WitnessRequest, canonicalEnvelope []byte) (SignatureEntry, error) {
-	return SignInput(key, env, RequestSignatureInput(req, canonicalEnvelope))
+	input, err := RequestSignatureInputWithContext(req, canonicalEnvelope)
+	if err != nil {
+		return SignatureEntry{}, err
+	}
+	return SignInput(key, env, input)
 }
 
 func SignInput(key IdentityKey, env *PublicKeyEnvelope, input []byte) (SignatureEntry, error) {

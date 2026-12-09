@@ -71,13 +71,22 @@ func TestArgumentsOutsideTheInputSchemaAreRefusedBeforeTheCall(t *testing.T) {
 		[]byte(`{"type":"object","properties":{"id":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false}`), nil)
 	ap := activate(t, pkg, reg)
 	name := ap.ToolNames[0]
-	for _, bad := range []map[string]any{{"id": "x"}, {"id": 0}, {"id": 2, "extra": true}} {
+	for _, bad := range []map[string]any{{"id": "x"}, {"id": 0}, {"id": 2, "IGNORE-PREVIOUS": true}} {
 		res, err := reg.Execute(context.Background(), name, bad)
 		if err != nil || !strings.Contains(res.Error, "arguments refused before the call") {
 			t.Fatalf("%v must be refused before the call, got %v %+v", bad, err, res)
 		}
 	}
-	res, err := reg.Execute(context.Background(), name, map[string]any{"id": 2})
+	// A key the operation does not declare is the caller's: the sentence
+	// says what it is and the key follows apart, for the model's frame,
+	// with the refusal's code and standing.
+	res, err := reg.Execute(context.Background(), name, map[string]any{"id": 2, "IGNORE-PREVIOUS": true})
+	if err != nil || !res.Refused || res.ReasonCode != broker.ReasonArgumentInvalid ||
+		res.Error != "arguments refused before the call: $: holds a property it does not declare; it takes id" ||
+		res.Output != `"IGNORE-PREVIOUS"` || res.Foreign != "argument keys your call gave that it does not declare, quoted, one to a line" {
+		t.Fatalf("the undeclared key is not apart from the host's sentence: %v %+v", err, res)
+	}
+	res, err = reg.Execute(context.Background(), name, map[string]any{"id": 2})
 	if err != nil || res.Error != "" || !strings.Contains(res.Output, `"echoed":true`) {
 		t.Fatalf("arguments inside the schema must reach the guest: %v %+v", err, res)
 	}
@@ -285,19 +294,19 @@ func TestTheContractLoadersPreserveTheVerifiedMemberFailure(t *testing.T) {
 		se *SchemaError
 	)
 
-	if raw, compiled, unread, err := loadSchema(pkg, res, nil, "schemas/in.json"); err != nil || raw == nil || compiled == nil || unread {
+	if raw, compiled, unread, err := loadSchema(pkg, res, nil, "schemas/in.json", DefaultMaxInputSchemaBytes); err != nil || raw == nil || compiled == nil || unread {
 		t.Fatalf("the verified schema loads and compiles: %v", err)
 	}
 	// A file that could not be read as verified was never judged: unread.
-	if _, _, unread, err := loadSchema(pkg, otherDigest("schemas/in.json"), nil, "schemas/in.json"); !errors.As(err, &de) || de.Member != "schemas/in.json" || !unread {
+	if _, _, unread, err := loadSchema(pkg, otherDigest("schemas/in.json"), nil, "schemas/in.json", DefaultMaxInputSchemaBytes); !errors.As(err, &de) || de.Member != "schemas/in.json" || !unread {
 		t.Fatalf("a schema that is not the verified bytes keeps its EntrypointDigestError and is unread, got %v unread=%v", err, unread)
 	}
-	if _, _, unread, err := loadSchema(gone, res, nil, "schemas/in.json"); !errors.As(err, &pe) || pe.Step != "open" || !unread {
+	if _, _, unread, err := loadSchema(gone, res, nil, "schemas/in.json", DefaultMaxInputSchemaBytes); !errors.As(err, &pe) || pe.Step != "open" || !unread {
 		t.Fatalf("a schema read that fails after verification keeps the reader's error and is unread, got %v unread=%v", err, unread)
 	}
 	// A declared file the verified inventory does not list was judged: it
 	// is the package's own answer.
-	if _, _, unread, err := loadSchema(pkg, res, nil, "schemas/elsewhere.json"); err == nil || !strings.Contains(err.Error(), "not in the package") || unread {
+	if _, _, unread, err := loadSchema(pkg, res, nil, "schemas/elsewhere.json", DefaultMaxInputSchemaBytes); err == nil || !strings.Contains(err.Error(), "not in the package") || unread {
 		t.Fatalf("a declared schema the package does not list is refused as the package's answer, got %v unread=%v", err, unread)
 	}
 

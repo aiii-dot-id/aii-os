@@ -47,21 +47,27 @@ func (s *Server) runOutboxPump(ctx context.Context) {
 
 			continue
 		}
-		s.carryOutbox(ctx, h, conns, false)
+		s.carryOutbox(ctx, h, conns, false, "")
 	}
 }
 
-func (s *Server) carryOutbox(ctx context.Context, h *WSHandler, conns []carrier, answer bool) {
+func (s *Server) carryOutbox(ctx context.Context, h *WSHandler, conns []carrier, answer bool, requestID string) {
 	if h.TakeOutbox == nil {
 		return
 	}
 	items, settle, err := h.TakeOutbox()
 	if err != nil {
+		logsink.Warn("dashboard.error", "outbox read failed: %v", err)
+		if answer {
+			for _, c := range conns {
+				s.sendErrorFor(ctx, c, requestID, "outbox read failed: "+err.Error())
+			}
+		}
 		return
 	}
 	shown := false
 	if len(items) > 0 || answer {
-		shown = s.fanOut(ctx, conns, ServerMessage{Type: "outbox", Outbox: items})
+		shown = s.fanOut(ctx, conns, ServerMessage{RequestID: requestID, Type: "outbox", Outbox: items})
 	}
 	settle(shown)
 }
@@ -141,8 +147,8 @@ func (s *Server) BroadcastResponse(role, message string) {
 
 func (s *Server) BroadcastSteering() { s.broadcast(s.steeringMessage(s.currentHandler())) }
 
-func (s *Server) sendOutbox(ctx context.Context, conn carrier, h *WSHandler) {
-	s.carryOutbox(ctx, h, []carrier{conn}, true)
+func (s *Server) sendOutbox(ctx context.Context, conn carrier, h *WSHandler, requestID string) {
+	s.carryOutbox(ctx, h, []carrier{conn}, true, requestID)
 }
 
 func (s *Server) sendSandbox(ctx context.Context, conn carrier, h *WSHandler, requestID string) {
@@ -172,23 +178,23 @@ func (s *Server) broadcastSandbox(ctx context.Context, skip carrier) {
 	s.fanOut(ctx, s.conns(func(c carrier, _ *wsClient) bool { return c != skip }), ServerMessage{Type: "sandbox", Sandbox: sb})
 }
 
-func (s *Server) sendWorkspace(ctx context.Context, conn carrier, h *WSHandler, id string) {
+func (s *Server) sendWorkspace(ctx context.Context, conn carrier, h *WSHandler, id, requestID string) {
 	if h.GetWorkspace == nil {
-		s.sendError(ctx, conn, "not available")
+		s.sendErrorFor(ctx, conn, requestID, "not available")
 		return
 	}
 	if id == "" {
-		s.sendError(ctx, conn, "workspace query requires a project id")
+		s.sendErrorFor(ctx, conn, requestID, "workspace query requires a project id")
 		return
 	}
 	ws, err := h.GetWorkspace(id)
 	if err != nil {
-		s.sendError(ctx, conn, err.Error())
+		s.sendErrorFor(ctx, conn, requestID, err.Error())
 		return
 	}
 	if ws == nil {
 
-		s.sendError(ctx, conn, "project not found: "+id)
+		s.sendErrorFor(ctx, conn, requestID, "project not found: "+id)
 		return
 	}
 
@@ -239,6 +245,15 @@ func (s *Server) BroadcastConfig() {
 	s.broadcast(ServerMessage{Type: "config", Config: state})
 }
 
+func (s *Server) sendConfig(ctx context.Context, conn carrier, reqID string, read func() *ConfigState) {
+	if s.configSendHook != nil {
+		s.configSendHook(reqID)
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.sendMsg(ctx, conn, ServerMessage{RequestID: reqID, Type: "config", Config: read()})
+}
+
 func (s *Server) BroadcastAsks() {
 	h := s.currentHandler()
 	if h == nil || h.GetAsks == nil {
@@ -258,15 +273,17 @@ func (s *Server) BroadcastSystemLine(text string) {
 func providersMessage(requestID string, d ProviderDirectory) ServerMessage {
 	skip := d.SkipSignInWithValidToken
 	return ServerMessage{RequestID: requestID, Type: "providers", Providers: d.Providers,
-		BrokenProviders: d.Broken, SkipSignInWithValidToken: &skip, LocalModels: d.Local}
+		BrokenProviders: d.Broken, ProvidersError: d.Error, ProvidersUnchecked: d.ProvidersUnchecked,
+		SkipSignInWithValidToken: &skip, LocalModels: d.Local}
 }
 
 func (s *Server) replyConfig(ctx context.Context, conn carrier, reqID string, h *WSHandler) {
-	var state *ConfigState
-	if h.GetConfig != nil {
-		state = h.GetConfig()
-	}
-	s.sendMsg(ctx, conn, ServerMessage{RequestID: reqID, Type: "config", Config: state})
+	s.sendConfig(ctx, conn, reqID, func() *ConfigState {
+		if h.GetConfig == nil {
+			return nil
+		}
+		return h.GetConfig()
+	})
 }
 
 func (s *Server) replyProviders(ctx context.Context, conn carrier, reqID string, h *WSHandler) {
@@ -280,10 +297,23 @@ func (s *Server) BroadcastProviders() {
 	if h == nil || h.GetProviders == nil {
 		return
 	}
-	s.broadcast(providersMessage("", h.GetProviders()))
+	s.BroadcastProviderDirectory(h.GetProviders)
+}
+
+func (s *Server) BroadcastProviderDirectory(get func() ProviderDirectory) {
+	if get == nil || len(s.conns(nil)) == 0 {
+		return
+	}
+	s.broadcast(providersMessage("", get()))
 }
 
 func (s *Server) BroadcastContinuity() {
+	s.continuityMu.Lock()
+	defer s.continuityMu.Unlock()
+	clients := s.conns(nil)
+	if len(clients) == 0 {
+		return
+	}
 	h := s.currentHandler()
 	if h == nil || h.GetContinuity == nil {
 		return
@@ -292,7 +322,7 @@ func (s *Server) BroadcastContinuity() {
 	if err != nil {
 		return
 	}
-	s.broadcast(ServerMessage{Type: "continuity", Continuity: cont})
+	s.fanOut(context.Background(), clients, ServerMessage{Type: "continuity", Continuity: cont})
 }
 
 func (s *Server) BroadcastProjects() {

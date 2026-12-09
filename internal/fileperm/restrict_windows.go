@@ -21,7 +21,7 @@ func CreateTempForReplacement(path string) (*os.File, error) {
 	path = filepath.Clean(path)
 	label, err := LabelOf(path)
 	if errors.Is(err, os.ErrNotExist) || err == nil && label == "" {
-		return os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+		return os.CreateTemp(filepath.Dir(path), StagingPrefix(path)+"*")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read replacement label: %w", err)
@@ -57,7 +57,7 @@ func createTempWithLabel(path, label string) (*os.File, error) {
 	sa.Length = uint32(unsafe.Sizeof(sa))
 
 	for range 10000 {
-		name := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp-"+rand.Text())
+		name := filepath.Join(filepath.Dir(path), StagingPrefix(path)+rand.Text())
 		wide, err := windows.UTF16PtrFromString(longPath(name))
 		if err != nil {
 			return nil, err
@@ -148,6 +148,10 @@ func IsClosedToOthers(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return closedToOthersDescriptor(sd)
+}
+
+func closedToOthersDescriptor(sd *windows.SECURITY_DESCRIPTOR) (bool, error) {
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return false, err

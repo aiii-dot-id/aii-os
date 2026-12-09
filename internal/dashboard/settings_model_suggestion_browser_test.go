@@ -1,27 +1,13 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// A MODEL BEING PICKED IS NOT TAKEN AWAY BY AN ANSWER. Settings is drawn again
-// on every config, tools, sandbox or choices frame, and a field taken out of
-// the document even for a moment loses its open native suggestion list: on
-// Windows a model highlighted with the arrow keys was cancelled by a config
-// reply landing before Enter (a beta user, 2026-10-30; reproduced by a review in
-// installed 0.2.0 with native keys, four config replies within about 97 ms of
-// opening Settings). A page cannot open the browser's own
-// suggestion list, so this test holds what that list depends on: through the
-// frames the focused model field and its list are the same nodes and are
-// never taken out and put back, the typed text and the caret stay, the list
-// follows the provider, the rest of the page follows the frame, and the model
-// picked is the one saved.
 const settingsModelSuggestionPage = substratePageMarkup + `<script type="module">
 import { S } from './state.js';
 import { frames } from './ws.js';
 import { renderSettings } from './views/settings.js';
 import { assert, run } from './__harness.js';
-run(() => {
+run(async () => {
   const el = id => document.getElementById(id);
   S.identityExists = true;
   S.view = 'settings';
@@ -91,73 +77,49 @@ func TestAModelBeingPickedIsNotTakenAwayByAnAnswer(t *testing.T) {
 	runPageInEngines(t, settingsModelSuggestionPage, settingsDraftModules(t))
 }
 
-// THE KEEPING ITSELF (keep.js), on a page of its own: a kept field and its
-// list stay the same nodes and take their twins' attributes and options but
-// not the typed value; the nodes around them follow the markup and a status
-// line that changed is announced; a kept node the new markup no longer has, or
-// a path that changed shape, draws the whole as before.
-const keepInPlacePage = `<!doctype html><div id="root"></div>
+const keepInPlacePage = `<!doctype html><div id="root"></div><div id="announce" role="status" aria-live="polite"></div>
 <script type="module">
-import { said } from './announce.js';
-import { renderKeeping } from './views/settings/keep.js';
+import { renderInto } from './announce.js';
 import { assert, run } from './__harness.js';
-run(() => {
+run(async () => {
   const root = document.getElementById('root'), el = id => document.getElementById(id);
   const page = (models, note) => '<div class="card"><label>MODEL</label><div class="f"><input id="m" list="m-list" value="base" placeholder="' + note + '">' +
     '<button type="button">Refresh</button><datalist id="m-list">' + models.map(m => '<option value="' + m + '"></option>').join('') + '</datalist></div>' +
     '<p data-announce>' + note + '</p></div>';
-  root.innerHTML = page(['a', 'b'], 'one');
-  const input = el('m'), list = input.list, button = root.querySelector('button');
+  renderInto(root, page(['a', 'b'], 'one'), true);
+  const input = el('m'), list = input.list;
   input.focus();
   input.value = 'typed';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
   const watch = new MutationObserver(() => {});
   watch.observe(root, { childList: true, subtree: true });
-  const twins = renderKeeping(root, page(['a', 'b', 'c'], 'two'), false, [input, list]);
+  renderInto(root, page(['a', 'b', 'c'], 'two'), false);
   const putBack = watch.takeRecords().flatMap(r => [...r.addedNodes]).filter(n => n === input || n === list || (n.contains && (n.contains(input) || n.contains(list))));
-  assert(twins && twins.get(input) && twins.get(input).id === 'm', 'no twins for the kept field');
   assert(putBack.length === 0 && el('m') === input && input.list === list, 'the kept field or its list was taken out and put back');
   assert(document.activeElement === input && input.value === 'typed', 'focus or the typed value was lost');
-  assert(input.placeholder === 'two', 'the kept field did not take its twin\'s attributes');
-  assert([...list.options].map(o => o.value).join(',') === 'a,b,c', 'the kept list did not take its twin\'s options');
-  assert(root.querySelector('button') !== button && root.querySelector('p').textContent === 'two', 'the nodes around the kept ones did not follow the markup');
-  assert(said.join('|') === 'two', 'the changed status line was not announced: ' + said.join('|'));
-  assert(renderKeeping(root, '<p>gone</p>', true, [input, list]) === null && !input.isConnected && root.textContent === 'gone',
-    'a kept node the markup no longer has did not draw the whole');
-  root.innerHTML = page(['a'], 'three');
+  assert(input.placeholder === 'two', 'the kept field did not take its new attributes');
+  assert([...list.options].map(o => o.value).join(',') === 'a,b,c', 'the kept list did not take its new options');
+  assert(root.querySelector('p').textContent === 'two', 'the nodes around the kept ones did not follow the markup');
+  assert(el('announce').textContent.trim() === 'two', 'the changed status line was not announced: ' + el('announce').textContent);
+  renderInto(root, '<p>gone</p>', true);
+  assert(!input.isConnected && root.textContent === 'gone', 'a field the markup no longer has was not detached');
+  renderInto(root, page(['a'], 'three'), true);
   const again = el('m');
-  assert(renderKeeping(root, '<section>' + page(['a'], 'four') + '</section>', true, [again, again.list]) === null && !again.isConnected,
-    'a path that changed shape did not draw the whole');
+  renderInto(root, '<section>' + page(['a'], 'four') + '</section>', true);
+  assert(!again.isConnected && el('m') && el('m') !== again, 'a path that changed shape did not replace cleanly');
 });
 </script>`
 
 func TestARebuildKeepsTheFieldInUseWhereItStands(t *testing.T) {
-	keep, err := staticFS.ReadFile("static/views/settings/keep.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runPageInEngines(t, keepInPlacePage, map[string][]byte{
-		"/views/settings/keep.js": keep,
-		"/announce.js": []byte(`export const said = [];
-export function announce(text) { if (text) said.push(text); }
-export function renderInto(root, html) { root.innerHTML = html; }`),
-	})
+	runPageInEngines(t, keepInPlacePage, nil)
 }
 
-// AN UNSAVED PROVIDER KEEPS ITS OWN LIST. With provider A saved and B chosen
-// but not saved, the page shows B's models; a frame that changes nothing must
-// not write A's list under the open suggestion and then B's back (a review,
-// 2026-11-04 03:36Z: the markup built the list from the saved provider). The
-// list is drawn for the provider the page shows, so an unchanged frame writes
-// nothing, a change to B's models is followed, and Save sends B and the model.
-// Refresh models asks the provider shown from the moment it is chosen, the
-// default-flagged choice included (a review, 03:45Z: it asked the previous one
-// until something drew the page again).
 const settingsModelDraftProviderPage = substratePageMarkup + `<script type="module">
 import { S } from './state.js';
 import { frames } from './ws.js';
 import { renderSettings } from './views/settings.js';
 import { assert, run } from './__harness.js';
-run(() => {
+run(async () => {
   const el = id => document.getElementById(id);
   S.identityExists = true;
   S.view = 'settings';
@@ -210,19 +172,6 @@ func TestAnUnsavedProviderKeepsItsOwnList(t *testing.T) {
 	runPageInEngines(t, settingsModelDraftProviderPage, settingsDraftModules(t))
 }
 
-// REFRESH IS OFFERED ONLY FOR A PROVIDER THAT RESOLVES. The shipped
-// providers.json flags no entry as default, so the blank choice resolves no
-// provider (a review, 2026-11-04 03:54Z; host 03:54Z, carried in 15 Model).
-// Refresh was drawn only when a provider resolved and was never retargeted or
-// hidden after: choosing the blank entry left it asking the previous provider,
-// and on a page drawn with none, choosing one left it missing until the next
-// draw. With no provider resolved Refresh is not offered and sends nothing;
-// choosing one offers it at once, for that provider, the same button, no
-// redraw between. Each direction has its own page: a provider chosen on a
-// page is a draft the next draw keeps (substrateHTML), so a page drawn after
-// a choice is not one drawn with no provider. Each "sends nothing" press is
-// on a button never pressed before: a pressed button is disabled, and a
-// disabled button's click sends nothing whatever the code does.
 const settingsModelNoDefaultHead = substratePageMarkup + `<script type="module">
 import { S } from './state.js';
 import { frames } from './ws.js';
@@ -245,7 +194,6 @@ run(() => {
 const settingsModelNoDefaultTail = `});
 </script>`
 
-// Drawn with alpha, then the blank choice, then alpha again.
 const settingsModelNamedToBlankPage = settingsModelNoDefaultHead + `
   S.config = configWith('alpha');
   renderSettings();
@@ -263,7 +211,6 @@ const settingsModelNamedToBlankPage = settingsModelNoDefaultHead + `
   assert(asks().join(',') === 'alpha', 'Refresh after choosing alpha again asked ' + asks().join(','));
 ` + settingsModelNoDefaultTail
 
-// Drawn with no provider resolved, then beta.
 const settingsModelBlankToNamedPage = settingsModelNoDefaultHead + `
   S.config = configWith('');
   renderSettings();
@@ -284,22 +231,12 @@ func TestRefreshIsOfferedOnlyForAProviderThatResolves(t *testing.T) {
 	runPageInEngines(t, settingsModelBlankToNamedPage, settingsDraftModules(t))
 }
 
-// A QUESTION STILL OUT FOR ONE PROVIDER DOES NOT HOLD ANOTHER'S REFRESH
-// (a review 06:29Z on 3632c0f8b; host 06:29Z, carried into 15 Model b). The
-// server answers discovery off its read loop, by request id and provider
-// (ws_query.go), so the provider shown can change before an answer comes.
-// Pressed on alpha, then blank, then beta with alpha's answer still out, the
-// same button was still disabled and "Asking…" under beta, and nothing could
-// ask beta until something drew the page again. Now the pressed state is the
-// shown provider's own: beta is free and asks at once, alpha stays held until
-// its own answer (not another question's) comes, the same provider is never
-// asked twice, and a press that sent nothing (no connection) holds nothing.
 const settingsModelRefreshAcrossSwitchPage = substratePageMarkup + `<script type="module">
 import { S } from './state.js';
 import { frames, setConnected } from './ws.js';
 import { renderSettings, refreshAnswered, settingsConnectionLost } from './views/settings.js';
 import { assert, run } from './__harness.js';
-run(() => {
+run(async () => {
   const el = id => document.getElementById(id);
   S.identityExists = true;
   S.view = 'settings';

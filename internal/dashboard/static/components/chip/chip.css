@@ -10,4 +10,4 @@ button.c-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2
 .c-chip--good { color: var(--good); border-color: var(--good); }
 .c-chip--warn { color: var(--warn); border-color: var(--warn); }
 .c-chip--bad { color: var(--bad); border-color: var(--bad); }
-@media (max-width: 767px) { button.c-chip { min-height: var(--target-phone); } }
+@media not all and (min-width: 768px) { button.c-chip { min-height: var(--target-phone); } }

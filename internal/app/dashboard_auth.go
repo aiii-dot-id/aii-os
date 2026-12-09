@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/install"
@@ -156,6 +157,15 @@ func (a *App) newDashboard(handler *dashboard.WSHandler) (*dashboard.Server, err
 	d.SetOrigin(c.Origin)
 	d.SetAccessToken(a.embeddedAuthentication || c.RequireToken, c.AccessToken)
 	d.SetCarriedIdleSeconds(c.CarriedIdleSeconds)
+	retrySec := c.BindRetrySeconds
+	if retrySec <= 0 {
+		retrySec = dashboard.DefaultBindRetrySeconds
+	} else if retrySec < dashboard.MinBindRetrySeconds {
+		retrySec = dashboard.MinBindRetrySeconds
+	} else if retrySec > dashboard.MaxBindRetrySeconds {
+		retrySec = dashboard.MaxBindRetrySeconds
+	}
+	d.SetBindRetryInterval(time.Duration(retrySec) * time.Second)
 
 	a.dash.mu.Lock()
 	a.dash.servingUnkept = ""
@@ -166,8 +176,8 @@ func (a *App) newDashboard(handler *dashboard.WSHandler) (*dashboard.Server, err
 			if _, held := a.SafeMode(); !held {
 				return nil, err
 			}
-			unkept := fmt.Sprintf("This page's proof that it is this identity's was not kept (%v): the page serves with a proof held in this process alone, so aii init, aii register and the launcher, which read it from %s, will say another program holds the port until a start can write that file", err, install.ServingKeyName)
-			logsink.Warn("dashboard.error", "%s", unkept)
+			unkept, logged := servingUnkeptWords(identityHomeFromConfig(src), err)
+			logsink.Warn("dashboard.error", "%s", logged)
 			a.dash.mu.Lock()
 			a.dash.servingUnkept = unkept
 			a.dash.mu.Unlock()
@@ -408,4 +418,19 @@ func validScriptDigest(d string) bool {
 	}
 	_, err := hex.DecodeString(d)
 	return err == nil && strings.ToLower(d) == d
+}
+
+const (
+	unkeptOldKeySentence = "The dashboard could not remove the key an earlier version of aii left at %s, so it did not save its own key. Until it does, aii init, aii register and the launcher cannot confirm that this page is this identity's, and say that an aii from before the update may still be running: it is this start that answers, without its key. The reason is in the identity's log. Starting the identity again removes the old key and saves the new one, once that reason is gone."
+	unkeptSentence       = "The dashboard could not save its key in this identity's folder. Until it does, aii init, aii register and the launcher cannot confirm that this page is this identity's, and say that another program holds the port: it is this start that answers, without its key. The reason is in the identity's log. Starting the identity again saves the key, once that reason is gone."
+)
+
+func servingUnkeptWords(slot string, cause error) (page, logged string) {
+	old := filepath.Join(slot, install.ServingKeyName)
+	page = unkeptSentence
+	if _, err := os.Lstat(old); err == nil {
+		page = fmt.Sprintf(unkeptOldKeySentence, old)
+	}
+	first, rest, _ := strings.Cut(page, ". ")
+	return page, fmt.Sprintf("%s: %v. %s", first, cause, rest)
 }

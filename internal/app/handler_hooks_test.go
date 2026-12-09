@@ -14,18 +14,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 )
 
-// THE HANDLERS' WIRING, PINNED (T32). What a dashboard handler carries is
-// recorded field by field: every non-zero field of the WSHandler, and every
-// non-zero field of a nested hook struct as Outer.Field, each with what it
-// is bound to — the method a method value names, "closure" for a func
-// literal, a string's value, an interface's dynamic type. The pin is the
-// wiring's inventory, so a hook dropped, added, or bound to another method
-// of the same type (CancelSignIn and CancelProfileSignIn are both
-// func(string) error) fails here by its name, whichever file assigns it.
-//
-// SAFE serves the live handler (safeboot.go), so the live pin is SAFE's
-// too. FIRSTBOOT builds its own (ceremony.go) and keeps its own subset.
-
 func TestTheLiveHandlerCarriesItsPinnedHooks(t *testing.T) {
 	a := New(&Config{SourcePath: filepath.Join(t.TempDir(), "config.json")})
 	checkHookPin(t, "live", a.buildLiveHandler(), liveHookPin)
@@ -58,7 +46,7 @@ var liveHookPin = map[string]string{
 	"CatalogRefresh":             "closure",
 	"ChangeSandbox":              "app.(*App).changeSandboxRoot",
 	"Channels":                   "closure",
-	"ClearPluginKey":             "app.(*App).ClearPluginSecret",
+	"ClearPluginKey":             "app.(*App).ClearPluginSecretForSubject",
 	"CompleteProfileSignIn":      "app.(*App).CompleteProfileSignIn",
 	"CompleteSignIn":             "app.(*App).CompleteSignIn",
 	"Continuity":                 "*dashboard.ContinuityHooks",
@@ -66,15 +54,16 @@ var liveHookPin = map[string]string{
 	"Continuity.Download":        "continuity.(*Runtime).downloadSnapshot",
 	"Continuity.EscrowCheck":     "continuity.(*Runtime).escrowCheckHere",
 	"Continuity.EscrowCreate":    "continuity.(*Runtime).escrowCreateHere",
+	"Continuity.EscrowPutBack":   "continuity.(*Runtime).escrowPutBackHere",
 	"Continuity.KeyBack":         "continuity.(*Runtime).putBackKey",
 	"Continuity.Restore":         "continuity.(*Runtime).requestRestore",
 	"Continuity.RestorePlan":     "closure",
 	"Continuity.SnapshotKeyBack": "continuity.(*Runtime).putBackSnapshotKey",
+	"Continuity.SnapshotKeyNew":  "continuity.(*Runtime).startNewSnapshotKey",
 	"Continuity.Take":            "closure",
 	"Continuity.Verify":          "closure",
 	"Continuity.View":            "continuity.(*Runtime).continuityView",
 	"CopyAgentNotes":             "app.(*App).copyAgentNotesAsked",
-	"DatabaseExport":             "continuity.(*Runtime).ExportDatabase",
 	"DeleteAuthProfile":          "app.(*App).DeleteAuthProfile",
 	"DeleteProvider":             "app.(*App).deleteProvider",
 	"DeviceSignInProfile":        "app.(*App).DeviceSignInProfile",
@@ -105,6 +94,7 @@ var liveHookPin = map[string]string{
 	"Messages":                   "app.(*App).messagesPage",
 	"OAuthCallback":              "app.(*App).OAuthCallback",
 	"ObserveChat":                "app.(*App).observeChat",
+	"OpenFile":                   "app.(*App).openShown",
 	"PagesClosed":                "app.(*App).pokeOutbox",
 	"PendingSteers":              "app.(*App).PendingSteers",
 	"PluginAct":                  "closure",
@@ -132,9 +122,9 @@ var liveHookPin = map[string]string{
 	"Sent":                       "*llm.SentRequests",
 	"SessionServers":             "publicname.(*Runtime).sessionServers",
 	"SetAuthProfile":             "app.(*App).SetAuthProfile",
-	"SetConfig":                  "app.(*App).applyConfigChange",
+	"SetConfig":                  "app.(*App).applyWSConfigChange",
 	"SetEffort":                  "app.(*App).setActiveEffort",
-	"SetPluginKey":               "app.(*App).SetPluginSecret",
+	"SetPluginKey":               "app.(*App).SetPluginSecretForSubject",
 	"SetProvider":                "app.(*App).setProviderInfo",
 	"SetSandboxOff":              "app.(*App).setSandboxOff",
 	"SettingsInForce":            "app.(*App).settingsInForce",
@@ -155,6 +145,7 @@ var liveHookPin = map[string]string{
 	"TailLogs":                   "app.(*App).tailLogs",
 	"TakeOutbox":                 "app.(*App).takeOutbox",
 	"Thinking":                   "app.(*App).thinkingOfTurn",
+	"ReceiptSpend":               "app.(*App).receiptSpend",
 	"ToldPath":                   "app.(*App).toldPath",
 	"TurnActive":                 "app.(*App).TurnActive",
 	"Uninstall":                  "app.(*App).openUninstallApp",
@@ -171,15 +162,12 @@ var liveHookPin = map[string]string{
 }
 
 var firstbootHookPin = map[string]string{
-	"Background":          "app.(*App).runBackground",
-	"CancelProfileSignIn": "app.(*App).CancelProfileSignIn",
-	"CancelSignIn":        "app.(*App).CancelSignIn",
-	"CompleteSignIn":      "app.(*App).CompleteSignIn",
-	"DeleteProvider":      "app.(*App).deleteProvider",
-	"DiscoverModels":      "app.(*App).discoverModels",
-	// First run's one setting, the notes choice (spec step 7): its own
-	// narrow door, never the live handler's applyConfigChange.
-	"GetConfig":             "app.(*App).firstbootConfig",
+	"Background":            "app.(*App).runBackground",
+	"CancelProfileSignIn":   "app.(*App).CancelProfileSignIn",
+	"CancelSignIn":          "app.(*App).CancelSignIn",
+	"CompleteSignIn":        "app.(*App).CompleteSignIn",
+	"DeleteProvider":        "app.(*App).deleteProvider",
+	"DiscoverModels":        "app.(*App).discoverModels",
 	"GetProviders":          "app.(*App).providerDirectory",
 	"GetStats":              "closure",
 	"HandleGenesis":         "app.(*App).handleGenesis",
@@ -195,7 +183,6 @@ var firstbootHookPin = map[string]string{
 	"RestoreNew.Upload":     "continuity.(*Runtime).NewMachineUpload",
 	"RestoreNew.UploadIdle": "continuity.(*Runtime).NewMachineUploadIdle",
 	"RestoreNew.Withdraw":   "continuity.(*Runtime).NewMachineWithdraw",
-	"SetConfig":             "app.(*App).firstbootSetConfig",
 	"SetProvider":           "app.(*App).setProviderInfo",
 	"SignInProvider":        "app.(*App).SignInProvider",
 	"Speaker":               "\"system\"",
@@ -247,7 +234,6 @@ func sortedKeys(m map[string]string) []string {
 	return out
 }
 
-// handlerWiring records what h carries; see the file's head.
 func handlerWiring(t *testing.T, h *dashboard.WSHandler) map[string]string {
 	t.Helper()
 	got := map[string]string{}
@@ -265,7 +251,7 @@ func handlerWiring(t *testing.T, h *dashboard.WSHandler) map[string]string {
 			case reflect.Pointer:
 				got[name] = fv.Type().String()
 				if fv.Elem().Kind() == reflect.Struct {
-					walk(name+".", fv.Elem()) // a nested hook struct
+					walk(name+".", fv.Elem())
 				}
 			case reflect.Interface:
 				got[name] = fv.Elem().Type().String()
@@ -280,14 +266,8 @@ func handlerWiring(t *testing.T, h *dashboard.WSHandler) map[string]string {
 	return got
 }
 
-// closureName matches a func literal's symbol, wherever it was declared or
-// inlined: …buildLiveHandler.func3, …startLive.func1.2.
 var closureName = regexp.MustCompile(`\.func\d+(\.\d+)*$`)
 
-// funcTarget names what a func value runs: a method value is its method's
-// wrapper (…(*App).setActiveEffort-fm), named without the suffix; a func
-// literal is only "closure", since its symbol names the function that
-// declares it, and moving a literal between wire funcs changes no hook.
 func funcTarget(v reflect.Value) string {
 	fn := runtime.FuncForPC(v.Pointer())
 	if fn == nil {

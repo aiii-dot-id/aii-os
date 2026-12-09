@@ -439,6 +439,24 @@ func serveModes(mode string) {
 			}
 			writeFrame(os.Stdout, respond(id, fmt.Sprintf(`{"upstream_bytes":%d}`, len(reply))))
 
+		case "read-on-request":
+			// Reads the file a call names (params.path) and answers with
+			// what it holds, or with why it could not: a native child that
+			// reads what its wall shows it (SAFE's stop, D436.3, is proven
+			// against it).
+			var req struct {
+				Params struct {
+					Path string `json:"path"`
+				} `json:"params"`
+			}
+			_ = json.Unmarshal(frame, &req)
+			body, rerr := os.ReadFile(req.Params.Path)
+			out, _ := json.Marshal(map[string]string{"read": string(body)})
+			if rerr != nil {
+				out, _ = json.Marshal(map[string]string{"refused": rerr.Error()})
+			}
+			writeFrame(os.Stdout, respond(id, string(out)))
+
 		case "die-on-request":
 			// Take the request and exit without answering it: a death
 			// the host notices while it is invoking.

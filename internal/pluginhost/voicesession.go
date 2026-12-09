@@ -147,6 +147,8 @@ type VoiceSession struct {
 	untrusted  bool
 	untrustWhy string
 
+	untrustKind HostFaultKind
+
 	check       bool
 	checkEvents chan Event
 
@@ -166,6 +168,7 @@ type VoiceSession struct {
 	wireCompletion, reconciledCompletion bool
 	terminated                           bool
 	faultCh                              chan struct{}
+	outcome                              *InstanceOutcome
 	faulted                              bool
 	endedCh                              chan struct{}
 	endOnce                              sync.Once
@@ -212,24 +215,29 @@ func (v *VoiceSession) markTerminalLocked() {
 }
 
 func (v *VoiceSession) releaseAudioLocked() {
-	if v.pumpCancel != nil {
-		v.pumpCancel()
-		v.pumpCancel = nil
-	}
-	if v.audioCancel != nil {
-
-		v.audioCancel()
-		v.audioCancel = nil
-	}
+	v.stopAudioLocked()
 	if v.binding != nil {
 		v.binding.Release()
 	}
 }
 
-func (v *VoiceSession) markFaultLocked(why string) {
-	if !v.untrusted {
-		v.untrusted, v.untrustWhy = true, why
+func (v *VoiceSession) stopAudioLocked() {
+	if v.pumpCancel != nil {
+		v.pumpCancel()
+		v.pumpCancel = nil
 	}
+	if v.audioCancel != nil {
+		v.audioCancel()
+		v.audioCancel = nil
+	}
+}
+
+func (v *VoiceSession) markFaultLocked(kind HostFaultKind, why string) {
+	if !v.untrusted {
+		v.untrusted, v.untrustWhy, v.untrustKind = true, why, kind
+		v.outcome.setHostFault(kind, why)
+	}
+	v.stopAudioLocked()
 	if !v.faulted {
 		v.faulted = true
 		close(v.faultCh)
@@ -240,6 +248,85 @@ func (v *VoiceSession) terminal() <-chan struct{} {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.terminalCh
+}
+
+type HostFaultKind string
+
+const (
+	FaultUnattributable HostFaultKind = "unattributable"
+
+	FaultInconsistent HostFaultKind = "inconsistent"
+
+	FaultRecord HostFaultKind = "record"
+
+	FaultFormat HostFaultKind = "format"
+
+	FaultAudio HostFaultKind = "audio"
+
+	FaultTransport HostFaultKind = "transport"
+)
+
+type InstanceOutcome struct {
+	mu                   sync.Mutex
+	failReason, faultWhy string
+	failed, faulted      bool
+	faultKind            HostFaultKind
+}
+
+func (o *InstanceOutcome) Failure() (string, bool) {
+	if o == nil {
+		return "", false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.failReason, o.failed
+}
+
+func (o *InstanceOutcome) HostFault() (string, bool) {
+	if o == nil {
+		return "", false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.faultWhy, o.faulted
+}
+
+func (o *InstanceOutcome) HostFaultKind() (HostFaultKind, bool) {
+	if o == nil {
+		return "", false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.faultKind, o.faulted
+}
+
+func (o *InstanceOutcome) setFailure(why string) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.failed, o.failReason = true, why
+}
+
+func (o *InstanceOutcome) setHostFault(kind HostFaultKind, why string) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.faulted {
+		o.faulted, o.faultWhy, o.faultKind = true, why, kind
+	}
+}
+
+func (v *VoiceSession) OutcomeFor(sessionID string) *InstanceOutcome {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if sessionID == "" || v.sessionID != sessionID {
+		return nil
+	}
+	return v.outcome
 }
 
 func (v *VoiceSession) Untrusted() <-chan struct{} {
@@ -293,7 +380,7 @@ func (v *VoiceSession) consume() {
 			if names && v.pair != nil {
 
 				if err := v.pair.disown(named); err != nil {
-					v.markFaultLocked(err.Error())
+					v.markFaultLocked(FaultUnattributable, err.Error())
 				}
 			}
 			v.mu.Unlock()
@@ -312,7 +399,7 @@ func (v *VoiceSession) consume() {
 		}
 		if inputEventTypes[ev.Type] && v.binding != nil && !v.binding.HasInput() {
 
-			v.markFaultLocked(fmt.Sprintf("the engine reported %s on a session that was opened output-only — there is no input to hear or finish", ev.Type))
+			v.markFaultLocked(FaultUnattributable, fmt.Sprintf("the engine reported %s on a session that was opened output-only — there is no input to hear or finish", ev.Type))
 			v.mu.Unlock()
 			continue
 		}
@@ -321,7 +408,7 @@ func (v *VoiceSession) consume() {
 		}
 		if names && ev.SessionID == "" {
 
-			v.markFaultLocked(fmt.Sprintf("the engine named output stream %d without a session_id — the host will not guess whose audio it is", named))
+			v.markFaultLocked(FaultUnattributable, fmt.Sprintf("the engine named output stream %d without a session_id — the host will not guess whose audio it is", named))
 			names = false
 		}
 		if names {
@@ -331,7 +418,7 @@ func (v *VoiceSession) consume() {
 				refused = v.pair.bind(named, v.owner, namedSynthesis)
 			}
 			if refused != nil {
-				v.markFaultLocked(refused.Error())
+				v.markFaultLocked(FaultUnattributable, refused.Error())
 			} else {
 				v.streams[named] = namedSynthesis
 			}
@@ -343,6 +430,7 @@ func (v *VoiceSession) consume() {
 				if ev.Reason != "" {
 					v.failReason = ev.Reason
 				}
+				v.outcome.setFailure(v.failReason)
 			} else {
 				v.closed, v.closeWhy = true, "engine reported "+ev.Type
 			}
@@ -361,6 +449,10 @@ func (v *VoiceSession) consume() {
 			}
 		}
 		e := Event{Type: ev.Type, SessionID: ev.SessionID, Sequence: ev.Sequence, Raw: raw}
+		if isTerminal && ev.Type == EventFailure && e.SessionID == "" {
+
+			e.SessionID = v.sessionID
+		}
 		if v.check {
 
 			if !telemetryTypes[ev.Type] {
@@ -382,7 +474,7 @@ func (v *VoiceSession) consume() {
 		case v.observer <- e:
 		default:
 
-			v.markFaultLocked("observer overflow: the application did not consume critical events")
+			v.markFaultLocked(FaultRecord, "observer overflow: the application did not consume critical events")
 		}
 		v.mu.Unlock()
 	}
@@ -399,7 +491,7 @@ func (v *VoiceSession) deliverCheckLocked(e Event) {
 	select {
 	case v.checkEvents <- e:
 	default:
-		v.markFaultLocked("check overflow: the check did not consume its session's critical events")
+		v.markFaultLocked(FaultRecord, "check overflow: the check did not consume its session's critical events")
 	}
 }
 
@@ -438,7 +530,7 @@ func (v *VoiceSession) withhold(err error) {
 				select {
 				case v.observer <- notice:
 				default:
-					v.markFaultLocked("observer overflow: the application did not consume critical events")
+					v.markFaultLocked(FaultRecord, "observer overflow: the application did not consume critical events")
 				}
 			}
 		}
@@ -470,7 +562,7 @@ func (v *VoiceSession) reconcileWithheldCompletion(inst uint64) {
 	if v.inst != inst || v.inputFinished || v.closed || v.failed {
 		return
 	}
-	v.markFaultLocked("input_finished without an exact cutoff")
+	v.markFaultLocked(FaultInconsistent, "input_finished without an exact cutoff")
 }
 
 func (v *VoiceSession) noteUnread(ev VoiceFrame) {
@@ -499,7 +591,7 @@ func (v *VoiceSession) transportEnded() {
 		if r := v.c.FaultReason(); r != "" {
 			why = r
 		}
-		v.markFaultLocked(why)
+		v.markFaultLocked(FaultTransport, why)
 	}
 	v.mu.Unlock()
 	v.endOnce.Do(func() { close(v.endedCh) })
@@ -574,11 +666,13 @@ func (v *VoiceSession) open(ctx context.Context, sessionID string, args map[stri
 	v.finishCutoff, v.finishStream, v.inputFinished, v.inputEnd = -1, "", false, 0
 	v.streams, v.reported = map[uint32]string{}, map[uint32]int64{}
 	v.failed, v.failReason, v.untrusted, v.untrustWhy = false, "", false, ""
+	v.untrustKind = ""
 	v.lastSnapshot = Snapshot{}
 	v.terminalCh, v.terminated = make(chan struct{}), false
 	v.inputClosedCh, v.inputReason, v.completion = make(chan struct{}), "", nil
 	v.wireCompletion, v.reconciledCompletion = false, false
 	v.faultCh, v.faulted = make(chan struct{}), false
+	v.outcome = &InstanceOutcome{}
 	v.mu.Unlock()
 
 	if args == nil {
@@ -636,23 +730,23 @@ func (v *VoiceSession) applyInputFinishedLocked(f VoiceFrame) {
 
 func (v *VoiceSession) admitInputCompletionLocked(c InputCompletion, source string) bool {
 	if !c.hasEnd {
-		v.markFaultLocked(source + " without an exact cutoff")
+		v.markFaultLocked(FaultInconsistent, source+" without an exact cutoff")
 		return false
 	}
 	if v.finishCutoff >= 0 && v.finishStream != "" && c.StreamID != v.finishStream {
-		v.markFaultLocked(fmt.Sprintf("%s names input handle %q; the registered Finish named %q", source, c.StreamID, v.finishStream))
+		v.markFaultLocked(FaultInconsistent, fmt.Sprintf("%s names input handle %q; the registered Finish named %q", source, c.StreamID, v.finishStream))
 		return false
 	}
 	if v.inputFinished {
 		if c.EndSample != v.inputEnd {
-			v.markFaultLocked(fmt.Sprintf("a second %s names cutoff %d; the first completion named %d", source, c.EndSample, v.inputEnd))
+			v.markFaultLocked(FaultInconsistent, fmt.Sprintf("a second %s names cutoff %d; the first completion named %d", source, c.EndSample, v.inputEnd))
 		}
 		return false
 	}
 
 	if v.finishCutoff >= 0 && c.EndSample != v.finishCutoff {
 		if c.EndSample > v.finishCutoff || v.finishedIn {
-			v.markFaultLocked(fmt.Sprintf("%s names cutoff %d; the host registered %d", source, c.EndSample, v.finishCutoff))
+			v.markFaultLocked(FaultInconsistent, fmt.Sprintf("%s names cutoff %d; the host registered %d", source, c.EndSample, v.finishCutoff))
 			return false
 		}
 	}
@@ -667,13 +761,13 @@ func (v *VoiceSession) queueReconciledCompletionLocked(c InputCompletion) {
 		InputCompletion
 	}{EventInputFinished, v.sessionID, c})
 	if err != nil {
-		v.markFaultLocked("the reconciled input completion could not be encoded: " + err.Error())
+		v.markFaultLocked(FaultRecord, "the reconciled input completion could not be encoded: "+err.Error())
 		return
 	}
 	select {
 	case v.reconciled <- [][]byte{raw}:
 	default:
-		v.markFaultLocked("the reconciled input completion could not be queued for the observer")
+		v.markFaultLocked(FaultRecord, "the reconciled input completion could not be queued for the observer")
 	}
 }
 
@@ -1032,7 +1126,7 @@ func (v *VoiceSession) Status(ctx context.Context) (Snapshot, error) {
 		if c := snap.InputCompletion; c != nil {
 			if v.binding != nil && !v.binding.HasInput() {
 
-				v.markFaultLocked("the engine's status carries an input_completion on a session that was opened output-only — there is no input to finish")
+				v.markFaultLocked(FaultUnattributable, "the engine's status carries an input_completion on a session that was opened output-only — there is no input to finish")
 			} else if v.admitInputCompletionLocked(*c, "status") {
 				v.queueReconciledCompletionLocked(*c)
 			}
@@ -1043,6 +1137,7 @@ func (v *VoiceSession) Status(ctx context.Context) (Snapshot, error) {
 			v.markTerminalLocked()
 		case "failed":
 			v.failed, v.failReason = true, "engine snapshot reports failed"
+			v.outcome.setFailure(v.failReason)
 			v.markTerminalLocked()
 		case "opening", "open", "draining":
 			if v.admission == "unknown" {
@@ -1149,6 +1244,25 @@ func (v *VoiceSession) Faulted() bool {
 	defer v.mu.Unlock()
 	return v.failed || v.untrusted || v.c.Faulted()
 }
+
+func (v *VoiceSession) EngineFailure() (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.failReason, v.failed
+}
+
+func (v *VoiceSession) HostFaultKind() HostFaultKind {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	switch {
+	case v.untrusted:
+		return v.untrustKind
+	case v.c.Faulted():
+		return FaultTransport
+	}
+	return ""
+}
+
 func (v *VoiceSession) FaultReason() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()

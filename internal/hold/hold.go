@@ -4,9 +4,15 @@ type Hold struct {
 	Reason string
 
 	Waiting bool
+
+	Own string
 }
 
 func Safe(reason string) Hold { return Hold{Reason: reason} }
+
+func (h Hold) HostOwned() Hold {
+	return Hold{Reason: h.Own, Waiting: h.Waiting, Own: h.Own}
+}
 
 func (h Hold) Name() string {
 	if h.Waiting {

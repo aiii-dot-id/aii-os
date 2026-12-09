@@ -2,6 +2,7 @@ package updates
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -45,17 +46,39 @@ func errBareBinaryIntoBundle(bundlePath string) error {
 var exchangeBundles = swapBundles
 
 func (r recovery) exchangeBack(pend updatePending) string {
-	live, err := imageHash(r.tgt.path)
+	live, err := readImageHash(r.tgt.path)
 	if err != nil {
 		logsink.Error("updates.error", "ROLLBACK FAILED — cannot read the installed bundle %s: %v; the previous bundle and the record are kept, and the next boot tries again", r.tgt.path, err)
 		return ""
 	}
 	if live != pend.NewSHA256 {
+		if !pend.rollbackCommitted() && pend.BackupSHA256 != "" && pend.BackupSHA256 != pend.NewSHA256 && live == pend.BackupSHA256 {
+			r.settleInterruptedPrePublish(pend)
+			return ""
+		}
 		logsink.Info("updates.decision", "rollback skipped — %s is not the bundle the update installed (the previous one is back already, or was never exchanged out, or the bundle was replaced by hand); retiring update state", r.tgt.path)
-		r.retire(pend)
+		restoredPrev := isRestoredAfterRollback(pend, live)
+		if !restoredPrev {
+			if err := markAbortedPrePublish(r.record, &pend); err != nil {
+				logsink.Warn("updates.error", "rollback check could not mark %s aborted (%v) — keeping backup bundle and record for retry", r.record, err)
+				return ""
+			}
+		}
+		if err := withdrawBackup(r.tgt); err != nil {
+			if restoredPrev {
+				_ = r.recordFailedOutcome(pend, false)
+			}
+			logsink.Warn("updates.error", "rollback check could not retire backup bundle %s (%v) — keeping update record %s for retry", r.backup, err, r.record)
+			return ""
+		}
+		if restoredPrev {
+			r.settleRestoredRecord(pend)
+		} else {
+			r.settleCarriedBarsOnly(pend)
+		}
 		return ""
 	}
-	kept, err := imageHash(r.backup)
+	kept, err := readImageHash(r.backup)
 	if err == nil && kept != pend.BackupSHA256 {
 		err = fmt.Errorf("it hashes to %.12s, the install recorded %.12s", kept, pend.BackupSHA256)
 	}
@@ -63,20 +86,41 @@ func (r recovery) exchangeBack(pend updatePending) string {
 		logsink.Error("updates.refusal", "ROLLBACK REFUSED — the bundle kept at %s is not the one the update displaced (%v); the installed bundle stays", r.backup, err)
 		return ""
 	}
-	noted := r.noteFailed(pend)
+	if !r.markRollbackStarted(&pend) {
+		return ""
+	}
+	priorFailed, priorErr := atomicfile.ReadFile(r.tgt.failed)
+	preOutcome := r.recordFailedOutcome(pend, false)
 	if err := exchangeBundles(r.tgt.path, r.backup); err != nil {
-		if noted {
-			_ = withdraw(r.tgt.failed)
+		if preOutcome == failedBarWritten {
+			if priorErr == nil {
+				_ = writeFailedFile(r.tgt.failed, priorFailed, 0o644)
+			} else {
+				_ = withdraw(r.tgt.failed)
+			}
 		}
 		logsink.Error("updates.error", "ROLLBACK FAILED — %v; the installed bundle is unchanged, and the next boot tries again", err)
 		return ""
 	}
-	if err := atomicfile.SyncDir(filepath.Dir(r.tgt.path)); err != nil {
+	if err := syncDirFunc(filepath.Dir(r.tgt.path)); err != nil {
 
 		logsink.Error("updates.error", "ROLLBACK exchanged the previous bundle back but could not make the exchange durable — keeping both bundles and the record: %v", err)
 		return r.tgt.path
 	}
-	r.retire(pend)
+	if werr := withdrawBackup(r.tgt); werr != nil {
+		if preOutcome != failedBarNone && preOutcome != failedBarWritten {
+			_ = r.recordFailedOutcome(pend, false)
+		}
+		logsink.Warn("updates.error", "ROLLBACK exchanged the previous bundle back but could not withdraw backup %s (%v) — keeping %s for retry", r.backup, werr, r.record)
+		return r.tgt.path
+	}
+	switch preOutcome {
+	case failedBarNone, failedBarWritten:
+		_ = os.Remove(r.record)
+	default:
+
+		r.settleRestoredRecord(pend)
+	}
 	logsink.Warn("updates.end", "ROLLBACK — exchanged the previous bundle back into %s (update failed to boot)", r.tgt.path)
 	return r.tgt.path
 }

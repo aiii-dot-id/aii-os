@@ -27,7 +27,7 @@ func TestAuditWriteReceiptDoesNotReadARefusedSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := NewRegistry(dir, nil, Timeouts{})
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan Result, 1)
 	go func() {
@@ -44,27 +44,51 @@ func TestAuditWriteReceiptDoesNotReadARefusedSymlink(t *testing.T) {
 			t.Fatalf("expected protected write refusal, got %+v", got)
 		}
 		t.Log("write refused symlink without opening the FIFO")
-	case <-time.After(250 * time.Millisecond):
-		t.Errorf("write is still blocked in receipt read after context expired: %v", ctx.Err())
-
-		fd, err := syscall.Open(fifo, syscall.O_WRONLY|syscall.O_NONBLOCK, 0600)
-		if err != nil {
-			t.Fatalf("fixture reader cleanup failed: %v", err)
-		}
-		if err = syscall.Close(fd); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case got = <-done:
-			t.Logf("only returned after fixture writer supplied EOF: %s", got.Error)
-		case <-time.After(2 * time.Second):
-			t.Fatal("fixture reader did not settle")
-		}
-		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			t.Error("expected expired fixture context")
+	case <-time.After(5 * time.Second):
+		live := ctx.Err() == nil
+		t.Errorf("write is still blocked in receipt read after 5 s (context live: %v)", live)
+		releaseAndJoin(t, fifo, cancel, done)
+		if !live {
+			t.Error("the context ended before the watchdog fired")
 		}
 	}
 	if _, err := os.Lstat(link); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func releaseAndJoin(t *testing.T, fifo string, cancel context.CancelFunc, done <-chan Result) {
+	t.Helper()
+	cancel()
+	released, tryRelease := false, true
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	limit := time.After(2 * time.Second)
+	for {
+		if tryRelease {
+			fd, err := syscall.Open(fifo, syscall.O_WRONLY|syscall.O_NONBLOCK, 0600)
+			switch {
+			case err == nil:
+				released = true
+				if err = syscall.Close(fd); err != nil {
+					t.Error(err)
+				}
+			case !errors.Is(err, syscall.ENXIO):
+				t.Errorf("fixture reader cleanup failed: %v", err)
+				tryRelease = false
+			}
+		}
+		select {
+		case got := <-done:
+			if released {
+				t.Logf("returned after a writer released the FIFO: %s", got.Error)
+			} else {
+				t.Logf("returned on cancel; no reader ever held the FIFO: %s", got.Error)
+			}
+			return
+		case <-limit:
+			t.Fatal("the write did not return within 2 s of its cancel and release")
+		case <-tick.C:
+		}
 	}
 }

@@ -11,6 +11,8 @@ const MaxTurnsPerPass = 256
 
 var ErrRefused = errors.New("refused")
 
+var ErrWorkExhausted = errors.New("work item firing exhausted retries")
+
 type Alarm struct {
 	AlarmID     string
 	OwnerName   string
@@ -18,6 +20,8 @@ type Alarm struct {
 	Deadline    int64
 	RepeatEvery *int64
 	Payload     string
+
+	ScheduleID string
 }
 
 type Experience struct {
@@ -50,6 +54,8 @@ type WorkItem struct {
 	MaxRetries int
 	Error      string
 	CreatedMs  int64
+
+	TerminalDisposition string
 }
 
 type ToolCall struct {
@@ -72,7 +78,7 @@ type Belief struct {
 	Statement        string
 	Ring             int
 	NodeType         string
-	Confidence       float64
+	Confidence       *float64
 	EvidenceCount    int
 	FirstSeq         uint64
 	LastSeq          uint64

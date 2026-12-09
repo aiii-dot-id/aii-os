@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"time"
 
@@ -82,4 +83,41 @@ func spendRole(r store.SpendRow) string {
 		return "sub-agent:" + r.Name
 	}
 	return "turns"
+}
+
+func (a *App) receiptSpend(ctx context.Context, identity, source, incarnation string, ids []string) (map[string]dashboard.ReceiptSpend, bool, error) {
+	if a.keyPair == nil || a.keyPair.Fingerprint() != identity {
+		return nil, false, nil
+	}
+	var owner string
+	switch source {
+	case "recorded":
+		if a.store != nil {
+			owner = a.store.InteractionIncarnation()
+		}
+	case "transient":
+		if a.engine != nil {
+			owner = a.engine.TransientIncarnation()
+		}
+	}
+	if owner == "" || owner != incarnation {
+		return nil, false, nil
+	}
+	out := make(map[string]dashboard.ReceiptSpend)
+	if a.store == nil {
+		return out, true, nil
+	}
+	rows, err := a.store.SpendForTurns(ctx, ids)
+	if err != nil {
+		return nil, true, err
+	}
+	for id, row := range rows {
+		v := dashboard.ReceiptSpend{Complete: row.Complete}
+		if row.Known {
+			tokens := row.Tokens
+			v.Tokens = &tokens
+		}
+		out[id] = v
+	}
+	return out, true, nil
 }

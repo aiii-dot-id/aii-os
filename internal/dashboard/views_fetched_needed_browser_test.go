@@ -1,22 +1,17 @@
-//go:build !windows
-
 package dashboard
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
-// ABOUT, STATUS AND FIRST RUN ARE FETCHED WHEN FIRST NEEDED, WITH THEIR
-// STYLESHEETS (step 22). The shipped page, in every engine. Home opens
-// without About's modules, Status's or first run's, and without their
-// sheets. Opened, About and Status are each fetched with their sheets,
-// placed before custom.css so an identity's own styles still come last,
-// and drawn styled, and what they export is offered to the socket. A page
-// that finds no identity fetches first run, which draws the services the
-// page already held before it arrived; and a first run or a Search that
-// does not arrive says so.
 const viewsNeededHeadJS = `import { report, until } from '/__harness.js';
 import { S } from '/state.js';
 const sockets = window.__sockets;
@@ -26,7 +21,7 @@ const fetched = path => performance.getEntriesByType('resource').some(e => new U
 const before = href => { const l = document.querySelector('link[href="./' + href + '"]'), c = document.querySelector('link[href="./custom.css"]'); return !!(l && c && (l.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING)); };
 // What About draws from: an identity with nothing in it yet.
 const IDENTITY = { beliefs: [], intentions: [], experiences: [], synthesis: '', brief: '', charter: '' };
-const stats = name => ({ name, version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 });
+const stats = (name, born = true) => ({ born, name, version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 });
 `
 
 const viewsNeededOpenJS = viewsNeededHeadJS + `async function run() {
@@ -68,7 +63,7 @@ const viewsNeededFirstRunJS = viewsNeededHeadJS + `async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
   sockets[0].say({ type: 'providers', providers: [{ name: 'Alpha Cloud', chat: true, models: ['a-1'] }, { name: 'Beta Local', chat: true, models: ['b-1'] }] });
-  sockets[0].say({ type: 'status', stats: stats('(not born)') });
+  sockets[0].say({ type: 'status', stats: stats('', false) });
   await until(() => document.getElementById('fb-provider') && document.getElementById('fb-provider').options.length > 1, 6000).catch(() => {});
   check(fetched('/views/firstrun/start.js') && fetched('/views/firstrun/start.css') && before('views/firstrun/start.css'), 'first run was not fetched with its sheet, before custom.css, when no identity was found');
   const names = [...((document.getElementById('fb-provider') || {}).options || [])].map(o => o.textContent);
@@ -79,18 +74,14 @@ const viewsNeededFirstRunJS = viewsNeededHeadJS + `async function run() {
 run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e) + (problems.length ? '\n  - ' + problems.join('\n  - ') : '')));
 `
 
-// A part that does not arrive says so (recovery.js): first run, the whole
-// page until an identity is born, in the boot alert's own words; Search, as
-// any part does. Each module is served as one that throws as it starts, as
-// a stale copy of it would.
 const viewsNeededBrokenJS = viewsNeededHeadJS + `async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: stats('(not born)') });
+  sockets[0].say({ type: 'status', stats: stats('', false) });
   await until(() => document.getElementById('boot-failure'), 6000).catch(() => {});
   const boot = document.getElementById('boot-failure');
   check(boot && boot.textContent.includes('This page could not load.'), 'a first run that did not arrive was not said: ' + (boot && boot.textContent));
-  sockets[0].say({ type: 'status', stats: stats('(not born)') });
+  sockets[0].say({ type: 'status', stats: stats('', false) });
   // waits by design: an absence is read, after the next frame has had the
   // time to ask for first run again and be refused again.
   await new Promise(r => setTimeout(r, 300));
@@ -117,14 +108,6 @@ func TestAboutStatusAndFirstRunAreFetchedWhenFirstNeeded(t *testing.T) {
 	})
 }
 
-// A VIEW'S SHEET IS READY ONLY ONCE IT HAS LOADED (step 22, round one). On
-// the real page: a sheet the Record and About share is still loading when
-// the operator leaves the Record for About, and About waits for that load,
-// not for the link being there; a sheet that does not load is said as a
-// part that does not arrive is, leaves no link behind, and is fetched again
-// when the view is opened again. The page's own load and error events are
-// what is held or sent, so the case is the page's readiness and not the
-// network's timing.
 const viewsSheetSharedJS = viewsNeededHeadJS + `let release = null;
 new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
   if (n.tagName === 'LINK' && n.getAttribute('href') === './components/filter/filter.css' && n.onload) {
@@ -183,11 +166,6 @@ async function run() {
 run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e) + (problems.length ? '\n  - ' + problems.join('\n  - ') : '')));
 `
 
-// A VIEW'S REDRAWS WAIT FOR ITS SHEETS, frames from the real socket through the
-// real dispatcher. A module installs its own redraw as it runs, before its sheets
-// are in, and the socket calls that directly: while a sheet is held nothing is
-// drawn, and the latest frame is what is drawn when it is in; after a sheet fails
-// nothing is drawn, and opening the view again fetches it and draws.
 const viewsRedrawHeadJS = viewsNeededHeadJS + `let release = null, failing = '', asked = 0;
 const holding = href => new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
   if (n.tagName !== 'LINK' || n.getAttribute('href') !== './' + href) continue;
@@ -320,10 +298,6 @@ async function run() {
 run().catch(failed);
 `
 
-// PROJECTS COMES WITH ITS SHEET (step 12b), as About does: a frame while the
-// sheet is held draws nothing and offers nothing, and the page draws what it
-// then holds once the sheet is in; a sheet that failed is said, and the next
-// opening asks for it again.
 const viewsProjectsHeadJS = viewsRedrawHeadJS + `holding('views/projects.css');
 const projectsFrame = name => ({ type: 'projects', projects: [{ id: 'p1', name, state: 'open', dir: '/p/one' }] });
 const projectsView = () => document.getElementById('view-projects');
@@ -371,11 +345,6 @@ async function run() {
 run().catch(failed);
 `
 
-// SETTINGS COMES WITH ACCESS'S AND PEOPLE'S SHEETS (step 17b): held, nothing of it
-// is drawn or offered, whatever frame arrives, even when Search has already
-// fetched its module and its redraws stand; once they are in it draws what the
-// page then holds, each sheet before custom.css. A sheet that failed is said, and
-// the next opening asks for it again.
 const viewsSettingsHeadJS = viewsRedrawHeadJS + `const settingsConfig = { type: 'config', config: { llm: {}, speech: { stt: {}, tts: {}, services: [] }, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, identity: {}, public_name: {}, contacts: [], channels: [], restart_required: [], dashboard: { host: '127.0.0.1', port: 1, tls: false } } };
 const settingsStack = () => document.getElementById('settings-stack');
 `
@@ -384,7 +353,7 @@ const viewsSettingsHeldJS = viewsSettingsHeadJS + `holding(HELD);
 async function run() {
   await start();
   sockets[0].say(settingsConfig);
-  location.hash = '#/settings/messages';
+  location.hash = PAGE;
   await until(() => release, 6000).catch(() => {});
   check(release, 'rig: the sheet was not asked for with Settings');
   await until(() => S.settingsSection, 6000).catch(() => {});
@@ -395,10 +364,10 @@ async function run() {
   check(!settingsStack().children.length, 'a frame drew Settings before its sheet had loaded: ' + settingsStack().textContent);
   check(!S.later?.renderSettings, 'Settings was offered to the socket before its sheet had loaded');
   if (release) release();
-  await until(() => settingsStack().querySelector('.settings-people'), 6000).catch(() => {});
-  const part = settingsStack().querySelector('.settings-people');
+  await until(() => settingsStack().querySelector(PART), 6000).catch(() => {});
+  const part = settingsStack().querySelector(PART);
   check(part, 'Settings was not drawn once its sheet had loaded: ' + settingsStack().textContent);
-  check(part && getComputedStyle(part).display === 'flex', 'Settings was drawn without People\'s sheet');
+  check(part && getComputedStyle(part).display === 'flex', 'Settings was drawn without ' + HELD);
   const link = document.querySelector('link[href="./' + HELD + '"]'), last = document.querySelector('link[href="./custom.css"]');
   check(link && last && (link.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING), 'the sheet does not stand before custom.css');
   finish();
@@ -456,9 +425,6 @@ async function run() {
 run().catch(failed);
 `
 
-// PLUGINS AND PERMISSIONS COMES WITH ITS PARTS' SHEET (step 16b), as Projects
-// does: a configuration while the sheet is held draws nothing and offers
-// nothing; a sheet that failed is said, and the next opening asks again.
 const viewsPluginsHeadJS = viewsRedrawHeadJS + `holding('views/settings/permissions.css');
 const pluginsFrame = title => ({ type: 'config', config: { plugins: { autoload: 'T1', catalog: [], pending: [], skips: [], stored: [],
   installed: [{ id: 'org.example.one', title, version: '1.0.0', tier: 'T1', kind: 'plugin', mode: 'wasm', variant: 'wasm', settings: [], grants: {} }] } } });
@@ -529,9 +495,14 @@ run().catch(failed);
 `
 
 func TestAViewsRedrawsWaitForItsSheets(t *testing.T) {
-	for _, held := range []struct{ name, sheet string }{{"Access's", "views/settings/access.css"}, {"People's", "views/settings/people.css"}} {
+
+	for _, held := range []struct{ name, sheet, page, part string }{
+		{"Access's", "views/settings/access.css", "#/settings/messages", ".settings-people"},
+		{"People's", "views/settings/people.css", "#/settings/messages", ".settings-people"},
+		{"App's", "views/settings/app.css", "#/settings/app", ".settings-app"},
+	} {
 		t.Run("Settings, a frame while "+held.name+" sheet is held", func(t *testing.T) {
-			runRealPage(t, statusFakeSocketJS, "const HELD = '"+held.sheet+"';\n"+viewsSettingsHeldJS, homeStyles)
+			runRealPage(t, statusFakeSocketJS, "const HELD = '"+held.sheet+"', PAGE = '"+held.page+"', PART = '"+held.part+"';\n"+viewsSettingsHeldJS, homeStyles)
 		})
 	}
 	t.Run("Settings, a redraw while its sheet is held after Search fetched its module", func(t *testing.T) {
@@ -569,8 +540,6 @@ func TestAViewsRedrawsWaitForItsSheets(t *testing.T) {
 	})
 }
 
-// EVERY REDRAW A LAZY VIEW INSTALLS IS NAMED FOR ITS BUNDLE, so it waits for the
-// sheets. One added to such a module and not named would draw before them.
 func TestEveryRedrawALazyViewInstallsWaitsForItsSheets(t *testing.T) {
 	views, err := staticFS.ReadFile("static/views.js")
 	if err != nil {
@@ -582,8 +551,7 @@ func TestEveryRedrawALazyViewInstallsWaitsForItsSheets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A redraw is a render* hook, or any one-line hook that draws a view
-		// (S.framePagesChanged, step 16b).
+
 		for _, m := range regexp.MustCompile(`(?m)^S\.(render\w+) = |^S\.(\w+) = .*\brender\w*\(`).FindAllSubmatch(src, -1) {
 			if len(m[1]) == 0 {
 				m[1] = m[2]
@@ -605,5 +573,550 @@ func TestAViewsSheetIsReadyOnlyOnceItHasLoaded(t *testing.T) {
 	})
 	t.Run("that did not load, then opened again", func(t *testing.T) {
 		runRealPage(t, statusFakeSocketJS, viewsSheetFailedJS, homeStyles)
+	})
+}
+
+const partFailureRetryViewsJS = viewsNeededHeadJS + `let asked = 0;
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+  if (n.tagName === 'LINK' && n.getAttribute('href') === './views/identity/who.css' && !asked++) n.dispatchEvent(new Event('error'));
+} }).observe(document.head, { childList: true });
+async function run() {
+  await until(() => sockets.length > 0);
+  sockets[0].open();
+  sockets[0].say({ type: 'status', stats: stats('Mira') });
+  sockets[0].say({ type: 'identity', identity: IDENTITY });
+  await until(() => S.connected && S.identityExists && S.view === 'chat', 4000);
+
+  location.hash = '#/identity';
+  await until(() => document.getElementById('part-failure'), 6000).catch(() => {});
+  const bar = document.getElementById('part-failure');
+  check(bar && bar.textContent.includes('Identity did not open.'), 'failed About did not show #part-failure: ' + (bar && bar.textContent));
+
+  // Opening an unrelated healthy view must not clear About's alert.
+  location.hash = '#/settings/status';
+  await until(() => {
+    const el = document.getElementById('view-status');
+    return S.view === 'status' && el && el.classList.contains('on') && !el.inert && el.getAttribute('aria-hidden') === 'false' && document.getElementById('status-heading');
+  }, 6000).catch(() => {});
+  const statusView = document.getElementById('view-status');
+  check(S.view === 'status' && statusView && statusView.classList.contains('on') && !statusView.inert && statusView.getAttribute('aria-hidden') === 'false' && document.getElementById('status-heading'), 'unrelated Status did not finish drawing as active view');
+  const barStill = document.getElementById('part-failure');
+  check(barStill && barStill.textContent.includes('Identity did not open.'), 'opening unrelated Status cleared or changed About\'s #part-failure: ' + (barStill && barStill.textContent));
+
+  // Reopening About retries the failed bundle, draws styled, and clears #part-failure.
+  location.hash = '#/identity';
+  await until(() => document.querySelector('.who__part') && !document.getElementById('part-failure'), 6000).catch(() => {});
+  check(asked === 2, 'About sheet was not retried: asked=' + asked);
+  check(document.querySelector('.who__part'), 'About did not draw on retry');
+  check(!document.getElementById('part-failure'), 'stale #part-failure remained after About opened on retry');
+  report(problems.length ? 'FAIL: ' + problems.join('\n  - ') : 'OK');
+}
+run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e) + (problems.length ? '\n  - ' + problems.join('\n  - ') : '')));
+`
+
+const partFailureLaterPanelReportedJS = viewsNeededHeadJS + `let whoAsked = 0, menuAsked = 0, failMenu = true;
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+  if (n.tagName === 'LINK' && n.getAttribute('href') === './views/identity/who.css' && !whoAsked++) n.dispatchEvent(new Event('error'));
+  if (n.tagName === 'LINK' && n.getAttribute('href') === './shell/menu.css') { menuAsked++; if (failMenu) n.dispatchEvent(new Event('error')); }
+} }).observe(document.head, { childList: true });
+async function run() {
+  await until(() => sockets.length > 0);
+  sockets[0].open();
+  sockets[0].say({ type: 'status', stats: stats('Mira') });
+  sockets[0].say({ type: 'identity', identity: IDENTITY });
+  await until(() => S.connected && S.identityExists && S.view === 'chat', 4000);
+
+  // First panel (Identity) fails; leave its #part-failure notice shown.
+  location.hash = '#/identity';
+  await until(() => document.getElementById('part-failure')?.textContent.includes('Identity did not open.'), 6000).catch(() => {});
+  check(document.getElementById('part-failure')?.textContent.includes('Identity did not open.'), 'first failure (Identity) not shown');
+
+  // Without dismissing Identity's alert, fail a second panel (Search): it must be reported.
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.getElementById('part-failure')?.textContent.includes('Search did not open.'), 6000).catch(() => {});
+  const second = document.getElementById('part-failure');
+  check(second && second.textContent.includes('Search did not open.'), 'later failure (Search) was suppressed while earlier notice stayed shown: ' + (second && second.textContent));
+
+  // Retrying Search opens Search and clears its notice.
+  failMenu = false;
+  const beforeRetry = menuAsked;
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.querySelector('dialog.c-menu[open]') && !document.getElementById('part-failure'), 6000).catch(() => {});
+  check(menuAsked === beforeRetry + 1, 'Search sheet was not retried: before=' + beforeRetry + ' after=' + menuAsked);
+  check(document.querySelector('dialog.c-menu[open]'), 'Search dialog did not open on retry');
+  check(!document.getElementById('part-failure'), 'stale #part-failure remained after Search opened on retry');
+  report(problems.length ? 'FAIL: ' + problems.join('\n  - ') : 'OK');
+}
+run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e) + (problems.length ? '\n  - ' + problems.join('\n  - ') : '')));
+`
+
+const partFailureRetrySearchDriverJS = shellDriver + `
+import { S } from '/state.js';
+const sockets = window.__sockets;
+const problems = [];
+const check = (ok, what) => { if (!ok) problems.push(what); };
+let asked = 0, failMenu = true;
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+  if (n.tagName === 'LINK' && n.getAttribute('href') === './shell/menu.css') { asked++; if (failMenu) n.dispatchEvent(new Event('error')); }
+} }).observe(document.head, { childList: true });
+(async () => {
+  await until(() => sockets && sockets.length > 0, 6000);
+  sockets[0].open();
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], retired: [] } });
+  await until(() => S.connected && S.identityExists && S.view === 'chat', 4000);
+
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.getElementById('part-failure'), 6000);
+  const bar = document.getElementById('part-failure');
+  check(bar && bar.textContent.includes('Search did not open.'), 'failed Search did not show #part-failure: ' + (bar && bar.textContent));
+
+  failMenu = false;
+  const beforeRetry = asked;
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.querySelector('dialog.c-menu[open]') && !document.getElementById('part-failure'), 6000);
+  check(asked === beforeRetry + 1, 'Search sheet was not retried: before=' + beforeRetry + ' after=' + asked);
+  check(document.querySelector('dialog.c-menu[open]'), 'Search dialog did not open on retry');
+  check(!document.getElementById('part-failure'), 'stale #part-failure remained after Search opened on retry');
+  report(problems.length ? 'FAIL: ' + problems.join('\n  - ') : 'OK');
+})().catch(e => fail((e && e.message) || String(e)));
+`
+
+const partFailureRetrySearchModuleDriverJS = shellDriver + `
+import { S } from '/state.js';
+const sockets = window.__sockets;
+const problems = [];
+const check = (ok, what) => { if (!ok) problems.push(what); };
+(async () => {
+  await until(() => sockets && sockets.length > 0, 6000);
+  sockets[0].open();
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], retired: [] } });
+  await until(() => S.connected && S.identityExists && S.view === 'chat', 4000);
+
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.getElementById('part-failure'), 6000);
+  const bar = document.getElementById('part-failure');
+  check(bar && bar.textContent.includes('Search did not open.'), 'failed Search module did not show #part-failure: ' + (bar && bar.textContent));
+
+  await fetch('/__allow_menu_js', { method: 'POST' });
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.querySelector('dialog.c-menu[open]') && !document.getElementById('part-failure'), 6000);
+  check(document.querySelector('dialog.c-menu[open]'), 'Search dialog did not open on retry');
+  check(!document.getElementById('part-failure'), 'stale #part-failure remained after Search opened on retry');
+  report(problems.length ? 'FAIL: ' + problems.join('\n  - ') : 'OK');
+})().catch(e => fail((e && e.message) || String(e)));
+`
+
+const partFailureRetryTechnicalJS = viewsRedrawHeadJS + `let peopleAsked = 0;
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+  if (n.tagName === 'LINK' && n.getAttribute('href') === './views/settings/people.css' && !peopleAsked++) n.dispatchEvent(new Event('error'));
+} }).observe(document.head, { childList: true });
+async function run() {
+  await start();
+  sockets[0].say({ type: 'config', config: { witness: { url: 'https://witness.test', interval_events: 100 }, logs: { dir: 'log' }, restart_required: [], agency: {}, llm: {}, speech: { stt: {}, tts: {}, services: [] }, prompt: {}, plugins: {}, identity: {}, public_name: {}, contacts: [], channels: [], dashboard: { host: '127.0.0.1', port: 1, tls: false } } });
+  location.hash = '#/settings/technical/storage';
+  await until(() => document.getElementById('part-failure'), 6000).catch(() => {});
+  const bar = document.getElementById('part-failure');
+  check(bar && bar.textContent.includes('Technical did not open.'), 'failed Technical form did not show #part-failure: ' + (bar && bar.textContent));
+
+  location.hash = '#/chat';
+  await until(() => S.view === 'chat', 4000);
+  location.hash = '#/settings/technical/storage';
+  await until(() => document.querySelector('.technical__pane[data-panel="storage"] #cfg-db-format') && !document.getElementById('part-failure'), 6000).catch(() => {});
+  check(peopleAsked === 2, 'Technical dependency sheet was not retried: asked=' + peopleAsked);
+  check(document.querySelector('.technical__pane[data-panel="storage"] #cfg-db-format'), 'Technical storage form (#cfg-db-format) did not draw on retry');
+  check(!document.getElementById('part-failure'), 'stale #part-failure remained after Technical form opened on retry');
+  finish();
+}
+run().catch(failed);
+`
+
+const partFailureRetryBeliefsDriverJS = shellDriver + `
+import { S } from '/state.js';
+const sockets = window.__sockets;
+const problems = [];
+const check = (ok, what) => { if (!ok) problems.push(what); };
+(async () => {
+  await until(() => sockets && sockets.length > 0, 6000);
+  sockets[0].open();
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 1, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'identity', identity: { beliefs: [{ id: 'b1', statement: 'Keep promises.', confidence: 0.9, changed_at: '2026-11-01T00:00:00Z' }], intentions: [], experiences: [], retired: [{ id: 'r1', statement: 'Old habit.', retired_at: '2026-10-01T00:00:00Z' }] } });
+  await until(() => S.connected && S.identityExists && S.view === 'chat', 4000);
+
+  location.hash = '#/identity/beliefs';
+  await until(() => document.getElementById('part-failure'), 6000);
+  const bar = document.getElementById('part-failure');
+  check(bar && bar.textContent.includes('Beliefs did not open.'), 'failed beliefs-show did not show #part-failure: ' + (bar && bar.textContent));
+
+  S.renderBeliefs?.();
+  await until(() => document.querySelector('#beliefs-view .c-chip') && !document.getElementById('part-failure'), 6000);
+  check(document.querySelector('#beliefs-view .c-chip'), 'beliefs-show chips did not draw on retry');
+  check(!document.getElementById('part-failure'), 'stale #part-failure remained after Beliefs opened on retry');
+  report(problems.length ? 'FAIL: ' + problems.join('\n  - ') : 'OK');
+})().catch(e => fail((e && e.message) || String(e)));
+`
+
+const partFailurePreChangeUtilOverlayDriverJS = `
+const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
+const fail = m => report('FAIL: ' + m);
+const until = async (cond, what, ms = 6000) => {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting for ' + what);
+    await new Promise(r => setTimeout(r, 25));
+  }
+};
+(async () => {
+  const { ready } = await import('./recovery.js');
+  await ready;
+  if (document.getElementById('boot-failure')) return fail('pre-change approved util.js overlay broke boot: ' + document.getElementById('boot-failure').textContent);
+  const u = await import('./util.js');
+  if (u.__preChangeOverlayMarker !== 'approved-pre-change-util') return fail('approved pre-change util.js overlay was not served');
+  if ('reportPartFailure' in u || 'clearPartFailure' in u) return fail('pre-change util.js fixture must not carry part-failure exports');
+  const { S } = await import('./state.js');
+  await until(() => window.__sockets && window.__sockets.length > 0, 'fake socket');
+  window.__sockets[0].open();
+  window.__sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  window.__sockets[0].say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], retired: [] } });
+  await until(() => S.connected && S.identityExists && S.view === 'chat', 'chat view');
+  location.hash = '#/settings/status';
+  await until(() => document.getElementById('status-heading'), 'Status view');
+  if (document.getElementById('part-failure')) return fail('unexpected #part-failure opening Status under pre-change util.js');
+  // Also prove a failing part shows #part-failure and clears on retry while the pre-change util.js overlay stays active.
+  let asked = 0;
+  new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+    if (n.tagName === 'LINK' && n.getAttribute('href') === './views/identity/who.css' && !asked++) n.dispatchEvent(new Event('error'));
+  } }).observe(document.head, { childList: true });
+  location.hash = '#/identity';
+  await until(() => S.view === 'identity' && document.getElementById('part-failure')?.textContent.includes('Identity did not open.'), 'Identity failure under pre-change util.js');
+  location.hash = '#/settings/status';
+  await until(() => S.view === 'status' && document.getElementById('status-heading'), 'Status revisit');
+  location.hash = '#/identity';
+  await until(() => S.view === 'identity' && document.querySelector('.who__part'), 'Identity retry open under pre-change util.js');
+  await until(() => !document.getElementById('part-failure'), 'Identity retry clear under pre-change util.js');
+  if (asked !== 2) return fail('Identity sheet was not retried: asked=' + asked);
+  report('OK');
+})().catch(e => fail((e && e.message) || String(e)));
+`
+
+const partFailurePreChangeRecoveryOverlayDriverJS = `
+const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
+const fail = m => report('FAIL: ' + m);
+const until = async (cond, what, ms = 6000) => {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting for ' + what);
+    await new Promise(r => setTimeout(r, 25));
+  }
+};
+(async () => {
+  const r = await import('./recovery.js');
+  await r.ready;
+  if (document.getElementById('boot-failure')) return fail('pre-change approved recovery.js overlay broke boot: ' + document.getElementById('boot-failure').textContent);
+  if (r.__preChangeRecoveryMarker !== 'approved-pre-change-recovery') return fail('approved pre-change recovery.js overlay was not served');
+  if ('partOpened' in r) return fail('pre-change recovery.js fixture must not export partOpened');
+  const { S } = await import('./state.js');
+  let whoAsked = 0, menuAsked = 0, failMenu = true;
+  new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+    if (n.tagName === 'LINK' && n.getAttribute('href') === './views/identity/who.css' && !whoAsked++) n.dispatchEvent(new Event('error'));
+    if (n.tagName === 'LINK' && n.getAttribute('href') === './shell/menu.css') { menuAsked++; if (failMenu) n.dispatchEvent(new Event('error')); }
+  } }).observe(document.head, { childList: true });
+  await until(() => window.__sockets && window.__sockets.length > 0, 'fake socket');
+  window.__sockets[0].open();
+  window.__sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  window.__sockets[0].say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], retired: [] } });
+  await until(() => S.connected && S.identityExists && S.view === 'chat', 'chat view');
+  // 1. Identity fails -> notice appears.
+  location.hash = '#/identity';
+  await until(() => document.getElementById('part-failure')?.textContent.includes('Identity did not open.'), 'Identity failure under pre-change recovery.js');
+  // 2. Without dismissing, Search fails -> later failure must still be reported under pre-change recovery.js.
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.getElementById('part-failure')?.textContent.includes('Search did not open.'), 'Search failure replacing Identity under pre-change recovery.js');
+  // 3. Retrying Search opens Search and clears #part-failure even without recovery.js partOpened.
+  failMenu = false;
+  const beforeRetry = menuAsked;
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.querySelector('dialog.c-menu[open]') && !document.getElementById('part-failure'), 'Search retry clear under pre-change recovery.js');
+  if (menuAsked !== beforeRetry + 1) return fail('Search sheet was not retried: before=' + beforeRetry + ' after=' + menuAsked);
+  report('OK');
+})().catch(e => fail((e && e.message) || String(e)));
+`
+
+func TestAPartFailureNoticeClearsWhenTheFailedPartOpensOnRetry(t *testing.T) {
+	t.Run("views bundle retry and unrelated view isolation", func(t *testing.T) {
+		runRealPage(t, statusFakeSocketJS, partFailureRetryViewsJS, homeStyles)
+	})
+	t.Run("later failure of another panel is reported while earlier notice shown", func(t *testing.T) {
+		runRealPage(t, statusFakeSocketJS, partFailureLaterPanelReportedJS, homeStyles)
+	})
+	t.Run("search retry clears notice", func(t *testing.T) {
+		runDashboardInEachEngine(t, func(t *testing.T) *Server {
+			s := New("127.0.0.1", 0, &WSHandler{})
+			var menuJSAsked atomic.Int32
+			inner := s.server.Handler
+			s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/__socket.js":
+					w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+					_, _ = io.WriteString(w, statusFakeSocketJS)
+					return
+				case "/":
+					rec := httptest.NewRecorder()
+					r.Header.Del("Accept-Encoding")
+					inner.ServeHTTP(rec, r)
+					for k, v := range rec.Header() {
+						if k != "Content-Length" && k != "Etag" {
+							w.Header()[k] = v
+						}
+					}
+					w.WriteHeader(rec.Code)
+					body := strings.Replace(rec.Body.String(), `<script src="./theme-boot.js"></script>`, `<script src="/__socket.js"></script><script src="./theme-boot.js"></script>`, 1)
+					_, _ = io.WriteString(w, body)
+					return
+				case "/shell/menu.js":
+					menuJSAsked.Add(1)
+				}
+				inner.ServeHTTP(w, r)
+			})
+			t.Cleanup(func() {
+				if !t.Failed() && menuJSAsked.Load() != 1 {
+					t.Errorf("CSS-only failure re-fetched menu.js: asked=%d, want 1", menuJSAsked.Load())
+				}
+			})
+			return s
+		}, "/", partFailureRetrySearchDriverJS)
+	})
+	t.Run("search module retry clears notice", func(t *testing.T) {
+		runDashboardInEachEngine(t, func(t *testing.T) *Server {
+			s := New("127.0.0.1", 0, &WSHandler{})
+			var menuJSAsked, failedBeforeAllow atomic.Int32
+			var allowMenuJS atomic.Bool
+			inner := s.server.Handler
+			s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/__socket.js":
+					w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+					_, _ = io.WriteString(w, statusFakeSocketJS)
+					return
+				case "/__allow_menu_js":
+					failedBeforeAllow.Store(menuJSAsked.Load())
+					allowMenuJS.Store(true)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				case "/":
+					rec := httptest.NewRecorder()
+					r.Header.Del("Accept-Encoding")
+					inner.ServeHTTP(rec, r)
+					for k, v := range rec.Header() {
+						if k != "Content-Length" && k != "Etag" {
+							w.Header()[k] = v
+						}
+					}
+					w.WriteHeader(rec.Code)
+					body := strings.Replace(rec.Body.String(), `<script src="./theme-boot.js"></script>`, `<script src="/__socket.js"></script><script src="./theme-boot.js"></script>`, 1)
+					_, _ = io.WriteString(w, body)
+					return
+				case "/shell/menu.js":
+					menuJSAsked.Add(1)
+					if !allowMenuJS.Load() {
+						http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+						return
+					}
+				}
+				inner.ServeHTTP(w, r)
+			})
+			t.Cleanup(func() {
+				if !t.Failed() {
+					got, prev := menuJSAsked.Load(), failedBeforeAllow.Load()
+					if prev < 1 || got <= prev {
+						t.Errorf("menu.js was not re-fetched after module failure: failed=%d total=%d", prev, got)
+					}
+				}
+			})
+			return s
+		}, "/", partFailureRetrySearchModuleDriverJS)
+	})
+	t.Run("technical lazy form retry clears notice", func(t *testing.T) {
+		runRealPage(t, statusFakeSocketJS, partFailureRetryTechnicalJS, homeStyles)
+	})
+	t.Run("beliefs retry clears notice", func(t *testing.T) {
+		runDashboardInEachEngine(t, func(t *testing.T) *Server {
+			s := New("127.0.0.1", 0, &WSHandler{})
+			var asked atomic.Int32
+			inner := s.server.Handler
+			s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/__socket.js":
+					w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+					_, _ = io.WriteString(w, statusFakeSocketJS)
+					return
+				case "/":
+					rec := httptest.NewRecorder()
+					r.Header.Del("Accept-Encoding")
+					inner.ServeHTTP(rec, r)
+					for k, v := range rec.Header() {
+						if k != "Content-Length" && k != "Etag" {
+							w.Header()[k] = v
+						}
+					}
+					w.WriteHeader(rec.Code)
+					body := strings.Replace(rec.Body.String(), `<script src="./theme-boot.js"></script>`, `<script src="/__socket.js"></script><script src="./theme-boot.js"></script>`, 1)
+					_, _ = io.WriteString(w, body)
+					return
+				case "/views/identity/beliefs-show.js":
+					if asked.Add(1) == 1 {
+						http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+						return
+					}
+				}
+				inner.ServeHTTP(w, r)
+			})
+			t.Cleanup(func() {
+				if !t.Failed() && asked.Load() < 2 {
+					t.Errorf("beliefs-show.js was not re-fetched on retry: asked=%d", asked.Load())
+				}
+			})
+			return s
+		}, "/", partFailureRetryBeliefsDriverJS)
+	})
+	t.Run("pre-change approved util.js overlay loads and opens views", func(t *testing.T) {
+		shippedUtil, err := staticFS.ReadFile("static/util.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		preChangeUtil := string(shippedUtil) + "\nexport const __preChangeOverlayMarker = 'approved-pre-change-util';\n"
+		if strings.Contains(preChangeUtil, "reportPartFailure") || strings.Contains(preChangeUtil, "clearPartFailure") {
+			t.Fatal("shipped util.js must not add part-failure exports; approved pre-change util.js overlays would break boot")
+		}
+		runDashboardInEachEngine(t, func(t *testing.T) *Server {
+			dir := filepath.Join(t.TempDir(), "ui")
+			writeOverlay(t, dir, "util.js", preChangeUtil)
+			writeOverlay(t, dir, "custom.js", partFailurePreChangeUtilOverlayDriverJS)
+			s := New("127.0.0.1", 0, &WSHandler{})
+			s.SetUIOverlay(dir)
+			approveOverlay(t, s, dir, "util.js", "custom.js")
+			var servedUtil atomic.Int32
+			inner := s.server.Handler
+			s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/__socket.js":
+					w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+					_, _ = io.WriteString(w, statusFakeSocketJS)
+					return
+				case "/":
+					rec := httptest.NewRecorder()
+					r.Header.Del("Accept-Encoding")
+					inner.ServeHTTP(rec, r)
+					for k, v := range rec.Header() {
+						if k != "Content-Length" && k != "Etag" {
+							w.Header()[k] = v
+						}
+					}
+					w.WriteHeader(rec.Code)
+					body := strings.Replace(rec.Body.String(), `<script src="./theme-boot.js"></script>`, `<script src="/__socket.js"></script><script src="./theme-boot.js"></script>`, 1)
+					_, _ = io.WriteString(w, body)
+					return
+				case "/util.js":
+					rec := httptest.NewRecorder()
+					r.Header.Del("Accept-Encoding")
+					inner.ServeHTTP(rec, r)
+					if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "approved-pre-change-util") {
+						servedUtil.Add(1)
+					}
+					for k, v := range rec.Header() {
+						if k != "Content-Length" {
+							w.Header()[k] = v
+						}
+					}
+					w.WriteHeader(rec.Code)
+					_, _ = w.Write(rec.Body.Bytes())
+					return
+				}
+				inner.ServeHTTP(w, r)
+			})
+			t.Cleanup(func() {
+				if !t.Failed() && servedUtil.Load() < 1 {
+					t.Errorf("approved pre-change util.js overlay was never served")
+				}
+			})
+			return s
+		}, "/", "")
+	})
+	t.Run("pre-change approved recovery.js overlay clears on retry and reports later failures", func(t *testing.T) {
+		shippedRecovery, err := staticFS.ReadFile("static/recovery.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		preChangeRecovery := string(shippedRecovery)
+		if idx := strings.Index(preChangeRecovery, "export function partOpened("); idx >= 0 {
+			if end := strings.Index(preChangeRecovery[idx:], "export function startFailed("); end >= 0 {
+				preChangeRecovery = preChangeRecovery[:idx] + preChangeRecovery[idx+end:]
+			}
+		}
+		preChangeRecovery = regexp.MustCompile(`(?s)export function partFailed\([^)]*\)\s*\{.*?const why =`).ReplaceAllString(
+			preChangeRecovery,
+			"export function partFailed(title, err) {\n  if (document.getElementById('part-failure')) return;\n  const why =",
+		)
+		preChangeRecovery = regexp.MustCompile(`(?m)^\s*if \(part\) \{\n\s*const box = document\.getElementById\('part-failure'\);\n\s*if \(box\) box\.dataset\.part = part;\n\s*\}\n`).ReplaceAllString(preChangeRecovery, "")
+		preChangeRecovery += "\nexport const __preChangeRecoveryMarker = 'approved-pre-change-recovery';\n"
+		if strings.Contains(preChangeRecovery, "partOpened") {
+			t.Fatal("pre-change recovery.js fixture must not contain partOpened")
+		}
+		runDashboardInEachEngine(t, func(t *testing.T) *Server {
+			dir := filepath.Join(t.TempDir(), "ui")
+			writeOverlay(t, dir, "recovery.js", preChangeRecovery)
+			writeOverlay(t, dir, "custom.js", partFailurePreChangeRecoveryOverlayDriverJS)
+			s := New("127.0.0.1", 0, &WSHandler{})
+			s.SetUIOverlay(dir)
+			approveOverlay(t, s, dir, "recovery.js", "custom.js")
+			var servedRecovery atomic.Int32
+			inner := s.server.Handler
+			s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/__socket.js":
+					w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+					_, _ = io.WriteString(w, statusFakeSocketJS)
+					return
+				case "/":
+					rec := httptest.NewRecorder()
+					r.Header.Del("Accept-Encoding")
+					inner.ServeHTTP(rec, r)
+					for k, v := range rec.Header() {
+						if k != "Content-Length" && k != "Etag" {
+							w.Header()[k] = v
+						}
+					}
+					w.WriteHeader(rec.Code)
+					body := strings.Replace(rec.Body.String(), `<script src="./theme-boot.js"></script>`, `<script src="/__socket.js"></script><script src="./theme-boot.js"></script>`, 1)
+					_, _ = io.WriteString(w, body)
+					return
+				case "/recovery.js":
+					rec := httptest.NewRecorder()
+					r.Header.Del("Accept-Encoding")
+					inner.ServeHTTP(rec, r)
+					if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "approved-pre-change-recovery") {
+						servedRecovery.Add(1)
+					}
+					for k, v := range rec.Header() {
+						if k != "Content-Length" {
+							w.Header()[k] = v
+						}
+					}
+					w.WriteHeader(rec.Code)
+					_, _ = w.Write(rec.Body.Bytes())
+					return
+				}
+				inner.ServeHTTP(w, r)
+			})
+			t.Cleanup(func() {
+				if !t.Failed() && servedRecovery.Load() < 1 {
+					t.Errorf("approved pre-change recovery.js overlay was never served")
+				}
+			})
+			return s
+		}, "/", "")
 	})
 }

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -26,16 +24,22 @@ const text = sel => (st.querySelector(sel) || { textContent: '' }).textContent;
 const view = over => Object.assign({ enabled: true, backup_keep: 8, next_pass: '2026-09-21T08:00:00Z',
   snapshots: [{ name: 'ledger-20260920T080005Z-seq1402', at: '2026-09-20T08:00:05Z', record: 1402 }],
   last_pass: { at: '2026-09-20T08:00:10Z', outcome: 'ok' }, encrypting: false, unencrypted: 'no_escrow_checked',
-  unencrypted_text: 'Snapshots are not encrypted: no checked recovery copy of the snapshot key is recorded. To encrypt them, make an escrow file below and check it.', escrow_covers: false, secrets_ok: true, export_ok: true }, over || {});
+  unencrypted_text: 'No new snapshot can be made yet. Make an escrow file below and check that it holds the snapshot key.', escrow_covers: false, secrets_ok: true, export_ok: true }, over || {});
 
 run(async () => {
   applyBackups({ action: 'status', view: view() });
   assert(/through record 1402/.test(text('[data-snapshot]')) && !/asked for/.test(text('[data-snapshot]')) && /not encrypted/.test(text('[data-snapshot]')), 'the snapshot row: ' + text('[data-snapshot]'));
   assert(/proved to restore/.test(text('[data-lastpass]')), 'the last pass: ' + text('[data-lastpass]'));
-  assert(/not encrypted/.test(text('[data-encrypting]')) && text('[data-why]') === view().unencrypted_text, 'encryption status is shown factually');
+  assert(/No new snapshot can be made yet/.test(text('[data-encrypting]')) && text('[data-why]') === view().unencrypted_text, 'encryption status is shown factually');
   // The aii command is lower case; AII OS, the name the page says, is not one.
   assert(!/\baii\s/.test(st.textContent) && !/\/data\/|\.sec|command/i.test(st.textContent), 'the page tells nobody to use a terminal: ' + st.textContent);
 
+  for (const status of ['escrow coverage cannot be confirmed while the original snapshot key is missing', 'escrow coverage cannot be confirmed because snapshot key history could not be established']) {
+    applyBackups({ action: 'status', view: view({ escrow_status: status }) });
+    assert(text('[data-escrow-line]') === status, 'escrow history was misreported: ' + text('[data-escrow-line]'));
+  }
+  applyBackups({ action: 'status', view: view() });
+  // BACK UP NOW. One press; the button waits; the list gains the one that was asked for.
   document.getElementById('bk-take').click();
   assert(last().type === 'backups' && last().backups.action === 'take', 'Make a backup now sends take: ' + JSON.stringify(last()));
   assert(document.getElementById('bk-take').disabled && /Taking/.test(document.getElementById('bk-take').textContent), 'the button waits while the snapshot is taken');
@@ -73,7 +77,7 @@ run(async () => {
   assert(st.querySelector('[data-step="2"]') && /pick the file you just saved/i.test(text('[data-step="2"]')), 'the card moves to step 2 and says why');
   assert(!st.innerHTML.includes('correct horse battery'), 'THE PASSPHRASE IS NEVER RENDERED');
   assert(backupsHolding().holding, 'the page holds the passphrase for step 2, in memory only');
-  assert(/not encrypted/.test(text('[data-encrypting]')), 'making the file turns nothing on: no receipt is signed until the saved file is picked back');
+  assert(/No new snapshot can be made yet/.test(text('[data-encrypting]')), 'making the file turns nothing on: no receipt is signed until the saved file is picked back');
 
   const pick = (id, bytes) => { const dt = new DataTransfer(); dt.items.add(new File([bytes], 'escrow.age')); document.getElementById(id).files = dt.files; };
   pick('bk-file2', new Uint8Array([1, 2, 3, 250]));
@@ -136,10 +140,6 @@ run(async () => {
 	runPageInEngines(t, page, modules)
 }
 
-// VERIFICATION SAYS WHETHER THERE IS A WAY BACK, in two lines, and takes the
-// operator to the page that does something about it, by its address. (The
-// state of their record was beside Who they are on About; it is Technical →
-// Verification's now.)
 func TestVerificationSaysWhetherThereIsAWayBack(t *testing.T) {
 	page := `<!doctype html>
 <div data-record-state></div>
@@ -161,6 +161,10 @@ run(() => {
   const snap = st.querySelector('[data-id-snapshot]').textContent, esc = st.querySelector('[data-id-escrow]').textContent;
   assert(/record 1402/.test(snap) && /not encrypted/.test(snap) && /FAILED/.test(snap), 'the last snapshot line: ' + snap);
   assert(/no/.test(esc), 'keys escrowed: ' + esc);
+  for (const status of ['original snapshot key missing', 'snapshot key history could not be established']) {
+    applyBackups({ action: 'status', view: { escrow_status: status, escrow_covers: false, snapshots: [] } });
+    assert(st.querySelector('[data-id-escrow]').textContent.includes(status), 'verification lost the escrow history: ' + st.textContent);
+  }
   assert(st.querySelector('[data-open-backups]').getAttribute('href') === '#/settings/backups', 'the link does not open Settings at Backups');
   applyBackups({ action: 'status', view: { enabled: false, snapshots: [], escrow_covers: true, escrow_checked_at: '2026-09-20T18:20:00Z' } });
   assert(/switched off/.test(st.querySelector('[data-id-snapshot]').textContent) && /checked/.test(st.querySelector('[data-id-escrow]').textContent), 'a switched-off pass and a checked escrow are said');
@@ -169,8 +173,6 @@ run(() => {
 	runPageInEngines(t, page, recordStateModules(t))
 }
 
-// recordStateModules serves Technical → Verification's record-state part with
-// what it reads: Backups' view and the strings real, the rest stood in.
 func recordStateModules(t *testing.T) map[string][]byte {
 	t.Helper()
 	modules := map[string][]byte{}
@@ -353,8 +355,8 @@ run(async () => {
 	}
 	modules["/firstboot-restore.js"] = data
 	modules["/state.js"] = []byte(`export const S = { providers: [] };`)
-	modules["/util.js"] = utilStub(`export const $ = id => document.getElementById(id); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');`)
-	modules["/ws.js"] = []byte(`export const frames = []; export function send(f) { frames.push(f); return 'req-1'; }`)
+	modules["/util.js"] = utilStub(`export const $ = id => document.getElementById(id); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); export const hueOf = () => 0; export const copyText = async () => true;`)
+	modules["/ws.js"] = []byte(`export const frames = []; export function send(f) { frames.push(f); return 'req-1'; } export function query() { return 'req-query'; }`)
 	runPageInEngines(t, page, modules)
 }
 
@@ -398,14 +400,13 @@ run(async () => {
 	}
 	modules["/firstboot-restore.js"] = data
 	modules["/state.js"] = []byte(`export const S = { providers: [] };`)
-	modules["/util.js"] = utilStub(`export const $ = id => document.getElementById(id); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');`)
-	modules["/ws.js"] = []byte(`export const frames = []; export function send(f) { frames.push(f); return 'req-1'; }`)
+	modules["/util.js"] = utilStub(`export const $ = id => document.getElementById(id); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); export const hueOf = () => 0; export const copyText = async () => true;`)
+	modules["/ws.js"] = []byte(`export const frames = []; export function send(f) { frames.push(f); return 'req-1'; } export function query() { return 'req-query'; }`)
 	runPageInEngines(t, page, modules)
 }
 
 func TestAPersonDownloadsAnEncryptedSnapshotFromThePage(t *testing.T) {
-	// The probe is a module of its own: the shipped policy admits no inline
-	// script, and it is the policy the form is held to.
+
 	page := `<!doctype html>
 <div id="settings-stack"></div>
 <script type="module" src="/probe.js"></script>`

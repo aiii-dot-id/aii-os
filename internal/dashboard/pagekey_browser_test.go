@@ -1,7 +1,3 @@
-//go:build !windows
-
-// Runs through the unix browser-engine rig (browserengine_test.go, same tag).
-
 package dashboard
 
 import (
@@ -20,13 +16,6 @@ import (
 	"time"
 )
 
-// keyRig serves s to one engine at its own loopback port, signs the browser
-// in by an access code's link (the real link page, as a launcher and a
-// scanned code open it), and answers what the rig's own paths say:
-// /__result fills results, /__harness.js and /__driver.js are the page's
-// test modules, and "/" is the driver's page when driver is not empty, the
-// dashboard's own index.html otherwise. stubs, when given, stand in for the
-// dashboard's own modules of those paths.
 func keyRig(t *testing.T, s *Server, driver string, results chan string, stubs ...map[string]string) (bound, start string) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -77,7 +66,7 @@ func keyRig(t *testing.T, s *Server, driver string, results chan string, stubs .
 }
 
 func TestAPageOnAnotherPortGetsTheCookieAndCannotAct(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -87,8 +76,6 @@ func TestAPageOnAnotherPortGetsTheCookieAndCannotAct(t *testing.T) {
 			s.SetAccessToken(true, pageKeyTestToken)
 			s.refusedPause = func(time.Duration) {}
 
-			// The listener on another port: it keeps the cookie the browser
-			// sends it, and its page reports what its own storage holds.
 			results := make(chan string, 4)
 			var mu sync.Mutex
 			var given []*http.Cookie
@@ -164,15 +151,8 @@ import { pageKey, signedFetch } from '/pagekey.js';
 	}
 }
 
-// THE REAL PAGE SIGNS IN BY ITS LINK AND KEEPS ITS SIGN-IN. A browser that
-// opens an access code's link (as the desktop launchers do every time) on a
-// dashboard that asks for its token arrives on the dashboard's own page with
-// no form shown: the page's socket is admitted with the page key the link
-// page kept. When every session is closed under it (a restart, a dropped
-// network) the page reconnects with the key from its storage and is admitted
-// again.
 func TestTheRealPageSignsInByItsLinkAndKeepsItsSignIn(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -208,12 +188,8 @@ func TestTheRealPageSignsInByItsLinkAndKeepsItsSignIn(t *testing.T) {
 	}
 }
 
-// A DRAWN PICTURE CARRIES A TICKET THAT OPENS IT ONCE. A reply that names a
-// picture of the identity's world draws it, from an address that carries a
-// ticket minted when the picture came into view; the same address asked
-// again opens nothing, and says why in words.
 func TestADrawnPictureCarriesATicketThatOpensItOnce(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -227,7 +203,8 @@ func TestADrawnPictureCarriesATicketThatOpensItOnce(t *testing.T) {
 	}
 	for _, found := range engines {
 		t.Run(found.engine.name, func(t *testing.T) {
-			s := New("127.0.0.1", 0, &WSHandler{AdmitFile: func(p string) (string, string, bool) { return world, p, p == filepath.Base(p) }})
+			admit := func(p string) (string, string, bool) { return world, p, p == filepath.Base(p) }
+			s := New("127.0.0.1", 0, &WSHandler{AdmitFile: admit, OpenFile: openAdmitted(admit)})
 			s.SetAccessToken(true, pageKeyTestToken)
 			driver := `
 import { run, assert, until } from '/__harness.js';
@@ -247,17 +224,13 @@ run(async () => {
 });
 `
 			results := make(chan string, 4)
-			// The chat's own toast is the page's; this page has none.
+
 			_, start := keyRig(t, s, driver, results, map[string]string{"/app.js": "export function toast() {}"})
 			runServerInOneEngine(t, found.engine, found.path, start, results, 0, 0, 0)
 		})
 	}
 }
 
-// A SIGN-IN WITH STORAGE REFUSED LASTS THE PAGE AND SAYS SO. A browser that
-// refuses the dashboard's storage (both kinds) still signs in: the page key is
-// held in the page's memory, sent with every request, and the page knows to
-// say that the sign-in lasts until the tab is reloaded or closed.
 func TestASignInWithStorageRefusedLastsThePageAndSaysSo(t *testing.T) {
 	runPageInEngines(t, `<!doctype html><script type="module">
 import { run, assert } from '/__harness.js';
@@ -280,21 +253,12 @@ run(async () => {
 </script>`, nil)
 }
 
-// A BROWSER HOLDING THE COOKIE AND NO PAGE KEY CAN SIGN IN, on the real server
-// and the real page. The browser is signed in by the app's link, its page key
-// is then taken away and the page loaded again: the state of a Windows beta
-// user's Edge (2026-11-02), whose page redrew "Loading conversation…" and the
-// sign-in form about once a second and could not be signed in. The form must
-// stand still for five seconds with what was typed, never mention a token, be
-// the only message (no "Reconnecting…" above it or in the reply box), and sign
-// the page in from what is typed into it.
 func TestABrowserWithTheCookieAndNoPageKeySignsIn(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
-	// custom.js is the page's own last module, loaded on every load; here it
-	// drives the page through the three loads.
+
 	const driver = `
 const phase = sessionStorage.getItem('rig.phase') || '';
 const say = verdict => fetch('/__result', { method: 'POST', body: verdict });

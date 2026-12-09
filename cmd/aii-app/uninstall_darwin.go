@@ -82,7 +82,7 @@ func sheetText(r uninstall.Report, bundle string) string {
 	var folders []string
 	for _, s := range r.Stays {
 		if s.What == uninstall.StayIdentity {
-			line := "• " + nameOr(s.Name, filepath.Base(s.Path)) + ": " + s.Path
+			line := "• " + nameOr(s.Name, filepath.Base(s.Path), s.Birth) + ": " + s.Path
 			if s.RealPath != "" && s.RealPath != s.Path {
 				line += " (on " + s.RealPath + ")"
 			}
@@ -107,14 +107,18 @@ func stoppedText(r uninstall.Report) string {
 }
 
 func identityLine(id uninstall.Identity) string {
-	return nameOr(id.Name, id.Slot) + " (" + id.Path + ")"
+	return nameOr(id.Name, id.Slot, id.Birth) + " (" + id.Path + ")"
 }
 
-func nameOr(name, other string) string {
-	if name == "" {
-		return other + ", not yet born"
+func nameOr(name, other, birth string) string {
+	switch {
+	case name != "":
+		return name
+	case birth == "":
+		return other
+	default:
+		return other + ", " + birth
 	}
-	return name
 }
 
 func samePathName(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }

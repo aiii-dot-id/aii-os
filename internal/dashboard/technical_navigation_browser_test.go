@@ -1,5 +1,3 @@
-//go:build !windows
-
 // Runs through the unix browser-engine rig (browserengine_test.go, same tag).
 package dashboard
 

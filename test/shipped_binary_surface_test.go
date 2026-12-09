@@ -71,7 +71,7 @@ func TestTheRuntimeOffersVerifyAndNotDevsign(t *testing.T) {
 		// run below would return nothing, as if no verb existed.
 		bin += ".exe"
 	}
-	build := exec.Command(goTool, "build", "-o", bin, "./cmd/aii")
+	build := exec.Command(goTool, "build", "-buildvcs=false", "-o", bin, "./cmd/aii")
 	build.Dir = root
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build aii: %v: %s", err, out)

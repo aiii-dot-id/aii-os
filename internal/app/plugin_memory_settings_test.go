@@ -98,11 +98,14 @@ func TestAPluginsMemoryCeilingAndWindowAreTheOperators(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := New(live)
-	opts, err := a.buildPluginOptions(newAdmissionStore(t, t.TempDir()), tools.NewRegistry(t.TempDir(), nil, tools.Timeouts{}), nil)
+	st := newAdmissionStore(t, t.TempDir())
+	a.store = st
+	bindTestAppGrant(t, a, "org.example.notes", packagefmt.TierT1, "notes.test", "")
+	opts, err := a.buildPluginOptions(st, tools.NewRegistry(t.TempDir(), nil, tools.Timeouts{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := opts.Broker.Bind("org.example.notes", packagefmt.TierT1, []string{"ring4.memory"})
+	b := opts.Broker.BindRelease("org.example.notes", packagefmt.TierT1, []string{"ring4.memory"}, broker.Release{PublisherID: "notes.test"})
 	remember := func(arguments string) string {
 		t.Helper()
 		reply, err := b.Dispatch(t.Context(), "invoke-call", []byte(`{"operation":"memory.remember","arguments":`+arguments+`}`))

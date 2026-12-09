@@ -50,7 +50,7 @@ func fakeUninstall(t *testing.T) (calls *[]string, mdir string) {
 				return nil, nil
 			},
 			SlotDirs:    install.SlotDirs,
-			Name:        func(string) string { return "Example" },
+			Born:        func(string) install.Birth { return install.Birth{State: install.BornNamed, Name: "Example"} },
 			SlotKey:     func(string) (*crypto.KeyPair, error) { return nil, os.ErrNotExist },
 			SlotService: func(string) (string, error) { return "", nil },
 			SlotRunning: func(string) (bool, error) { return registered, nil },

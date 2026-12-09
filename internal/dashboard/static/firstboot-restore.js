@@ -1,9 +1,11 @@
 import { S } from './state.js';
 import { $, esc, b64 } from './util.js';
+import { morphHTML, afterMorph } from './dom.js';
 import { renderInto } from './announce.js';
 import { send } from './ws.js';
 import { holdReloadWhile } from './overlay.js';
 import { signedFetch } from './pagekey.js';
+import { settingName } from './views/settings/technical/setting-names.js';
 
 let step = 'closed';
 let back = 'keys';
@@ -15,6 +17,7 @@ let keys = null;
 let snapshot = '';
 let progress = '';
 let secretsOK = true;
+let restoreRequest = '', restoreProvider = '';
 holdReloadWhile(() => busy || step === 'snapshot' || step === 'restoring' || !!(document.getElementById('fbr-pass') || {}).value);
 
 const body = () => $('fb-restore-body');
@@ -34,7 +37,7 @@ function render() {
   const open = $('fb-restore-open');
   if (open) open.hidden = step !== 'closed' || !!S.identityExists;
   el.hidden = step === 'closed' || !!S.identityExists;
-  if (el.hidden) { el.innerHTML = ''; return; }
+  if (el.hidden) { morphHTML(el, ''); return; }
   let html = '<h2 style="margin-top:6px">Restore an identity</h2>' +
     '<p class="lead">Moving an identity here from another computer? You need the backup file and its passphrase.</p>';
   if (!secretsOK) {
@@ -73,7 +76,7 @@ function render() {
   if (keys || begun) html += '<div style="margin-top:14px"><button class="btn ghost" id="fbr-withdraw" type="button"' + (busy ? ' disabled' : '') + '>' + (step === 'withdrawing' ? 'Withdrawing…' : 'Withdraw these keys') + '</button></div>';
   html += '<div style="margin-top:14px"><button class="btn ghost" id="fbr-close" type="button"' + (busy ? ' disabled' : '') + '>Back to Birth</button></div>';
   renderInto(el, html);
-  wire();
+  afterMorph(el, wire);
 }
 
 function readB64(file, then) {
@@ -127,9 +130,12 @@ function wire() {
   if (r) r.onclick = () => {
     const p = S.providers[parseInt(($('fb-provider') || {}).value, 10)];
     if (!p) return say('err', 'Choose the provider and model above first: a restored identity needs a mind to run on.');
+    S.fbKeyRefusal?.('');
     busy = true; act = 'restoring'; step = 'restoring'; said = null; render();
-    const provider = { provider: p.name, model: $('fb-model').value, api_key: $('fb-apikey').value.trim(), endpoint: p.local ? $('fb-url').value.trim() : p.endpoint };
-    if (!send({ type: 'restore_new', restore_new: { action: 'restore', snapshot, provider } })) { busy = false; step = 'snapshot'; say('err', 'Not connected — nothing was sent.'); }
+    const provider = { provider: p.name, model: $('fb-model').value, api_key: $('fb-apikey').value, endpoint: p.local ? $('fb-url').value.trim() : p.endpoint };
+    restoreProvider = p.name;
+    restoreRequest = send({ type: 'restore_new', restore_new: { action: 'restore', snapshot, provider } }) || '';
+    if (!restoreRequest) { restoreProvider = ''; busy = false; step = 'snapshot'; say('err', 'Not connected — nothing was sent.'); }
   };
   const w = $('fbr-withdraw');
   if (w) w.onclick = () => {
@@ -152,7 +158,7 @@ function received() {
   return got;
 }
 
-export function applyRestoreNew(reply) {
+export function applyRestoreNew(reply, requestID) {
   if (!reply) return;
   secretsOK = reply.secrets_ok !== false;
   if (reply.action === 'hello') {
@@ -162,21 +168,180 @@ export function applyRestoreNew(reply) {
     }
     render(); return;
   }
+  if (reply.action === 'restore') {
+    if (requestID && (!restoreRequest || requestID !== restoreRequest)) return;
+    if (reply.key_refused && (!restoreRequest || !requestID || requestID !== restoreRequest)) return;
+    const ownerProvider = restoreProvider;
+    restoreRequest = '';
+    restoreProvider = '';
+    const wasRestoring = step === 'restoring';
+    busy = false;
+    if (reply.error) {
+      if (wasRestoring) step = 'snapshot';
+      const cur = S.providers[parseInt(($('fb-provider') || {}).value, 10)];
+      const sameProvider = !!(cur && cur.name === ownerProvider);
+      if (reply.key_refused && wasRestoring && sameProvider && S.fbKeyRefusal?.(reply.error)) {
+        said = null; render(); return;
+      }
+      if (sameProvider) S.fbKeyRefusal?.('');
+      say('err', reply.error);
+      return;
+    }
+    S.fbKeyRefusal?.('');
+    if (reply.done) {
+      step = 'done';
+      const carried = reply.done.portable;
+      if (!carried) {
+        say('ok', 'Restored through record ' + reply.done.restored_to + '. Opening the identity\'s page…');
+        setTimeout(() => location.reload(), 1200);
+        return;
+      }
+      say('ok', 'Restored through record ' + reply.done.restored_to + '.');
+      const el = $('fb-result');
+      if (el) {
+        morphHTML(el, portableSummary(carried) + '<p><button class="btn" data-open-identity>Open the identity\'s page</button></p>');
+        afterMorph(el, () => {
+          const openBtn = el.querySelector('[data-open-identity]');
+          if (openBtn) openBtn.onclick = () => location.reload();
+          wireInstallOffered(el);
+        });
+      }
+    }
+    return;
+  }
   busy = false;
-  if (reply.error) { if (step === 'restoring') step = 'snapshot'; else if (step === 'withdrawing') step = back; say('err', reply.error); return; }
+  if (reply.error) {
+    if (step === 'withdrawing') step = back;
+    say('err', reply.error);
+    return;
+  }
   if (reply.action === 'withdraw' && reply.withdrawn) {
     begun = null; keys = null; snapshot = ''; progress = ''; said = null; step = 'closed';
+    restoreRequest = ''; restoreProvider = '';
     render();
     const el = $('fb-result');
-    if (el) el.innerHTML = '<div class="ok" data-withdrawn>' + esc('This identity\'s keys were removed from this computer. Your escrow file still holds them. You can birth a new identity here now, or restore one.') + '</div>';
+    if (el) morphHTML(el, '<div class="ok" data-withdrawn>' + esc('This identity\'s keys were removed from this computer. Your escrow file still holds them. You can birth a new identity here now, or restore one.') + '</div>');
     return;
   }
   if (reply.action === 'keys' && reply.keys) { keys = reply.keys; begun = { identity: keys.identity, received: (begun && begun.received) || [] }; step = 'snapshot'; said = null; render(); return; }
-  if (reply.action === 'restore' && reply.done) {
-    step = 'done';
-    say('ok', 'Restored through record ' + reply.done.restored_to + '. Opening the identity\'s page…');
-    setTimeout(() => location.reload(), 1200);
-  }
 }
+
+const PLUGINS_PAGE = 'Settings → Plugins and permissions';
+const notCarriedGroups = [
+  { keys: ['plugins.grants'], thing: 'Plugin permissions', page: PLUGINS_PAGE },
+  { keys: ['plugins.settings'], thing: 'Plugin settings', page: PLUGINS_PAGE },
+  { keys: ['plugins.auth_profiles'], thing: 'Plugin sign-ins', page: PLUGINS_PAGE },
+  { keys: ['tools.extra_roots', 'projects.root'], thing: 'The folders the tools could reach', page: PLUGINS_PAGE },
+  { keys: ['speech.stt.api_key_env', 'speech.tts.api_key_env'], thing: 'The keys for listening and speaking', page: 'Settings → Voice' },
+  { keys: ['speech.speakers', 'speech.operator_speakers'], thing: 'The people known by their voice', page: 'Settings → Voice' },
+  { keys: ['llm.api_key_env'], thing: 'The name of the model key\'s variable', page: 'Settings → Model' },
+  { keys: ['dashboard.'], thing: 'How this page is reached and signed in to', page: 'Settings → Access' },
+  { keys: ['updates.'], thing: 'Where updates come from and how often they are looked for', page: 'Settings → App' },
+];
+const settingPage = k => k.startsWith('llm.') ? 'Settings → Model' : k.startsWith('speech.') ? 'Settings → Voice'
+  : k.startsWith('maintenance.') ? 'Settings → Backups' : (k === 'timezone' || k.startsWith('updates.')) ? 'Settings → App' : 'Settings → Technical';
+const matches = (key, prefix) => prefix.endsWith('.') ? key.startsWith(prefix) : (key === prefix || key.startsWith(prefix + '.'));
+
+export function portableSummary(p) {
+  const lines = [];
+  const readErrors = Object.entries(p.read_errors || {});
+  if (readErrors.length) {
+    lines.push(esc('What the snapshot carried could not be read, so nothing carried was applied yet; it is kept on disk to retry on the next start:') +
+      '<ul>' + readErrors.map(([k, why]) => '<li>' + esc(k + ': ' + why) + '</li>').join('') + '</ul>');
+  }
+  const applied = (p.settings_applied || []).length;
+  if (applied) lines.push(esc(applied === 1 ? '1 setting came back.' : applied + ' settings came back. Some take effect the next time the identity starts.'));
+  if (p.settings_durability_warning) lines.push(esc(p.settings_durability_warning));
+  const refused = Object.entries(p.settings_refused || {});
+  if (refused.length) {
+    lines.push(esc('These settings did not come back:') + '<ul>' + refused.map(([k, why]) => {
+      const n = settingName(k);
+      return '<li>' + esc((n.words || k) + ': ' + why + '. Set it again in ' + (n.page || settingPage(k)) + '.') + (n.words ? ' <small>' + esc(k) + '</small>' : '') + '</li>';
+    }).join('') + '</ul>');
+  }
+  const plugins = p.plugins || [];
+  const installed = plugins.filter(x => x.outcome === 'installed');
+  if (installed.length) {
+    lines.push(esc('Plugins installed again:') + '<ul>' + installed.map(x => '<li>' + esc(x.id + ' ' + x.version + (x.waits_for_start ? ': it waits for you to press Start in ' + PLUGINS_PAGE + '.' : '.')) + '</li>').join('') + '</ul>');
+  }
+  const differs = plugins.filter(x => x.outcome === 'differs');
+  if (differs.length) {
+    lines.push(esc('Plugins not installed, because another version is available now:') + '<ul>' + differs.map(x => '<li>' + esc(x.same_version_diff
+      ? x.id + ' ' + x.version + ': The package offered now is not the one you had installed, though its version is the same. Install it in ' + PLUGINS_PAGE + '.'
+      : x.id + ': you had ' + x.version + '; ' + x.offered_version + ' available. Install it in ' + PLUGINS_PAGE + '.') +
+      ' <button class="btn sm" data-install-offered="' + esc(x.id) + '" data-version="' + esc(x.offered_version) + '" data-sha256="' + esc(x.offered_sha256 || '') + '">Install ' + esc(x.offered_version) + '</button></li>').join('') + '</ul>');
+  }
+  const missing = plugins.filter(x => x.outcome === 'not_restored');
+  if (missing.length) {
+    lines.push(esc('Plugins that did not come back:') + '<ul>' + missing.map(x => '<li>' + esc(x.id + (x.version ? ' ' + x.version : '') + ': ' + (x.why || 'not offered') + '. Install it again in ' + PLUGINS_PAGE + '.') + '</li>').join('') + '</ul>');
+  }
+  const notCarried = p.not_carried || [];
+  const named = notCarriedGroups.filter(g => notCarried.some(k => g.keys.some(prefix => matches(k, prefix))));
+  if (named.length) {
+    lines.push(esc('Set on the old computer and not carried:') + '<ul>' + named.map(g => '<li>' + esc(g.thing + ': give it again in ' + g.page + '.') + '</li>').join('') + '</ul>');
+  }
+  lines.push(esc('The model\'s keys are never carried in a snapshot: give them in Settings → Model.'));
+  if (notCarried.length) {
+    lines.push('<details><summary>' + esc('Everything the old computer had set that was not carried') + '</summary><ul>' + notCarried.map(k => '<li>' + esc(k) + '</li>').join('') + '</ul></details>');
+  }
+  return '<div class="ok" data-portable>' + lines.map(l => '<p>' + l + '</p>').join('') + '</div>';
+}
+
+export function wireInstallOffered(root) {
+  root.querySelectorAll('[data-install-offered]').forEach(btn => {
+    const label = btn.dataset.installLabel || btn.textContent;
+    btn.onclick = () => {
+      const plugin = { action: 'install', id: btn.dataset.installOffered, target_version: btn.dataset.version, target_sha256: btn.dataset.sha256 };
+      const said = btn.parentElement.querySelector('[data-install-said]');
+      if (said) said.remove();
+      const requestID = send({ type: 'plugin', plugin });
+      if (!requestID) {
+        sayBeside(btn, 'Not connected — nothing was sent. Press again once connected.');
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Installing…';
+      btn.dataset.installRequest = requestID;
+      btn.dataset.installLabel = label;
+    };
+  });
+}
+
+function pressFor(requestID) {
+  if (!requestID) return null;
+  return [...document.querySelectorAll('[data-install-request]')].find(b => b.dataset.installRequest === requestID) || null;
+}
+
+function sayBeside(btn, words) {
+  const el = document.createElement('span');
+  el.setAttribute('data-install-said', '');
+  el.textContent = ' ' + words;
+  btn.after(el);
+}
+
+S.restoreInstallDone = requestID => {
+  const btn = pressFor(requestID);
+  if (!btn) return false;
+  delete btn.dataset.installRequest;
+  btn.textContent = 'Installed';
+  return true;
+};
+S.restoreInstallLost = () => {
+  document.querySelectorAll('[data-install-request]').forEach(btn => {
+    delete btn.dataset.installRequest;
+    btn.disabled = false;
+    btn.textContent = btn.dataset.installLabel || btn.textContent;
+    sayBeside(btn, 'The connection dropped before the answer, so whether it installed is not known. Pressing again asks for exactly this release.');
+  });
+};
+S.restoreInstallRefused = (requestID, text) => {
+  const btn = pressFor(requestID);
+  if (!btn) return false;
+  delete btn.dataset.installRequest;
+  btn.disabled = false;
+  btn.textContent = btn.dataset.installLabel || btn.textContent;
+  sayBeside(btn, 'Not installed: ' + text);
+  return true;
+};
 
 export function restoreDoorState() { return { step, busy, begun, keys, snapshot, secretsOK }; }

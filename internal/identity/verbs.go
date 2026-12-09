@@ -9,7 +9,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/hold"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
 	"github.com/aiii-dot-id/aii-os/internal/limits"
-	"github.com/aiii-dot-id/aii-os/internal/llm/wire"
 	"github.com/aiii-dot-id/aii-os/internal/memory"
 	"github.com/aiii-dot-id/aii-os/internal/ring"
 	"github.com/aiii-dot-id/aii-os/internal/store"
@@ -254,10 +253,6 @@ func (e *Engine) ExecuteAction(ctx context.Context, actionType, name string, arg
 	}
 }
 
-func (e *Engine) append(ctx context.Context, eventType ledger.EventType, ring int, payload any) (*ledger.Event, error) {
-	return e.ledger.Append(eventType, ring, payload, wire.ModelIDFromContext(ctx))
-}
-
 type SubagentDepth struct{}
 
 type SubagentBudget struct{}
@@ -354,7 +349,8 @@ func (e *Engine) dispatchVerb(ctx context.Context, name string, args map[string]
 				return "", err
 			}
 		}
-		return v.Handler(e, ctx, args)
+		ctx, told := withRemovals(ctx)
+		return told.tell(v.Handler(e, ctx, args))
 	}
-	return "", fmt.Errorf("unknown verb: %s", name)
+	return "", errors.New("unknown verb")
 }

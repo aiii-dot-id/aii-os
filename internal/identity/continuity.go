@@ -37,5 +37,5 @@ func (e *Engine) verbContinuity(ctx context.Context, args map[string]any) (strin
 		name, _ := args["id"].(string)
 		return e.continuity.Verify(ctx, strings.TrimSpace(name))
 	}
-	return "", fmt.Errorf("continuity has three modes — recall source=continuity reads it, work action=backup.take makes a snapshot, work action=backup.verify proves one; %q is not one of them, and what is not here (your keys' escrow, a restore, what is kept and for how long) is your operator's to do", action)
+	return "", fmt.Errorf("continuity has three modes — recall source=continuity reads it, work action=backup.take makes a snapshot, work action=backup.verify proves one; the mode given is not one of them, and what is not here (your keys' escrow, a restore, what is kept and for how long) is your operator's to do")
 }

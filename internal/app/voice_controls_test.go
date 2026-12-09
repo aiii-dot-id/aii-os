@@ -21,7 +21,7 @@ func TestPlaybackControlsReachTheirPageWhileTheFanIsSaturated(t *testing.T) {
 		first = false
 		mu.Unlock()
 		if block {
-			<-release // a page that has stopped reading stalls the broadcast
+			<-release
 		}
 	}
 	a.voiceControlSink = func(ev dashboard.VoiceEvent) error {
@@ -32,7 +32,7 @@ func TestPlaybackControlsReachTheirPageWhileTheFanIsSaturated(t *testing.T) {
 	}
 	send, _ := observerWire(t, a)
 	for i := int64(1); a.voiceFanDropped.Load() == 0; i++ {
-		send("vad_probability", i) // replaceable telemetry, until the fan drops
+		send("vad_probability", i)
 	}
 	send("speech_start", 1001)
 	send("interruption_requested", 1002)
@@ -53,7 +53,11 @@ func TestPlaybackControlsReachTheirPageWhileTheFanIsSaturated(t *testing.T) {
 	holdWait(t, "the observer's terminal word", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(fanned) > 0 && (fanned[len(fanned)-1].Type == "closed" || fanned[len(fanned)-1].Type == "failed")
+		last := ""
+		if len(fanned) > 0 {
+			last = fanned[len(fanned)-1].Type
+		}
+		return last == "closed" || last == "failed" || last == "host_fault"
 	})
 	mu.Lock()
 	defer mu.Unlock()
@@ -67,8 +71,6 @@ func TestPlaybackControlsReachTheirPageWhileTheFanIsSaturated(t *testing.T) {
 	}
 }
 
-// A control for a session no page holds has no audio to stop: it is offered
-// to the pages (the dashboard counts it), and nothing waits.
 func TestAPlaybackControlNoPageHoldsIsCounted(t *testing.T) {
 	a := newVoiceApp(t)
 	a.voiceEventSink = func(dashboard.VoiceEvent) {}

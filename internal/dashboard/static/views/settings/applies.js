@@ -21,6 +21,8 @@ const COGNITION_APPLIES = {
   'plugins.runtime.hand_over_ms': 'applies from the next update',
   'plugins.runtime.session_control_ms': 'applies to each plugin from its next start',
   'plugins.runtime.restart_attempts': 'applies now, and to each plugin from its next start',
+  'plugins.runtime.disk_floor_percent': 'applies now: every plugin is checked again',
+  'plugins.runtime.disk_floor_cap_mb': 'applies now: every plugin is checked again',
 };
 export function cognitionApplies(key) {
   if (key === 'overrides') return 'the overrides apply from the next turn';

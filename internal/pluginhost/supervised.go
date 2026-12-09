@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/aiii-dot-id/aii-os/internal/bbb"
 	"github.com/aiii-dot-id/aii-os/internal/broker"
@@ -215,8 +216,25 @@ func startSupervisedNativeWith(ctx context.Context, res *packagefmt.Result, vari
 		if !errors.As(err, &cleanup) {
 			image.Close()
 			removeArtifactDir(dir)
+			return nil, "", false, err
 		}
-		return nil, "", false, err
+
+		return nil, "", false, retryThen(cleanup, func() { image.Close(); removeArtifactDir(dir) })
 	}
 	return sup, dir, sup.Containment().Isolated(), nil
+}
+
+func retryThen(cleanup *supervisor.ContainmentCleanupError, release func()) error {
+	retry := cleanup.Retry
+	if retry == nil {
+		return cleanup
+	}
+	var once sync.Once
+	return &supervisor.ContainmentCleanupError{PluginID: cleanup.PluginID, Err: cleanup.Err, Retry: func() error {
+		if err := retry(); err != nil {
+			return err
+		}
+		once.Do(release)
+		return nil
+	}}
 }

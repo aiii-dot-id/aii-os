@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
@@ -189,14 +190,25 @@ func TestNativePathsHandBackNoExceptionThatLeadsOutOfItsPlace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-
-	for _, target := range []string{"/", sibling, archive, sttq} {
-		ui := filepath.Join(data, "ui")
-		os.Remove(ui)
-		if err := os.Symlink(target, ui); err != nil {
+	// Out of the place, and inside it at a part it keeps that no rule names
+	// (the record's sealed archive, the speech queues).
+	// On Unix atomicfile.LinkDir creates a symlink; on Windows it creates an
+	// unprivileged NTFS directory junction (IO_REPARSE_TAG_MOUNT_POINT),
+	// exercising oswall.ExceptionInPlace's ModeSymlink|ModeIrregular refusal
+	// natively without elevated symlink privileges.
+	rootTarget := "/"
+	if runtime.GOOS == "windows" {
+		rootTarget = filepath.VolumeName(root) + string(filepath.Separator)
+	}
+	ui := filepath.Join(data, "ui")
+	t.Cleanup(func() { _ = os.Remove(ui) })
+	for _, target := range []string{rootTarget, sibling, archive, sttq} {
+		_ = os.Remove(ui)
+		if err := atomicfile.LinkDir(target, ui); err != nil {
 			t.Fatal(err)
 		}
 		paths, err := (nativeFiles{places: []*firewall.Rule{nativePlace(data, ui, filepath.Join(data, "theme"))}}).paths()
+		_ = os.Remove(ui)
 		if err != nil {
 			t.Fatal(err)
 		}

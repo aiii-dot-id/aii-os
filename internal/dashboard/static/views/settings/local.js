@@ -11,6 +11,8 @@ let found = null;
 let refusal = '';
 let adding = null;
 let models;
+let modelsBefore = null;
+let modelsDefaultModel = '';
 let reportAsked = false;
 const picked = new Map();
 
@@ -57,7 +59,7 @@ export function localModelHTML(c) {
     html += '<p class="settings-access__hint">' + esc(L.otherPort) + '</p>';
   }
   if (box.show) {
-    html += '<label class="settings-access__check"><input type="checkbox" id="local-roles-box" data-immediate' + (on ? ' checked' : '') + (configWaitingFor('local') ? ' disabled' : '') + '> ' + esc(L.checkbox) + '</label>' +
+    html += '<label class="settings-access__check"><input type="checkbox" id="local-roles-box" data-immediate data-authoritative' + (on ? ' checked' : '') + (configWaitingFor('local') ? ' disabled' : '') + '> ' + esc(L.checkbox) + '</label>' +
       '<div class="settings-access__' + (box.warn ? 'warn' : 'hint') + '" data-local-line data-announce>' + esc(configWaitingFor('local') ? L.saving : box.line) + '</div>';
   }
   if (configResult && configResult.section === 'local' && configResult.kind === 'bad') html += '<div class="config-result bad" data-announce>' + esc(configResult.text) + '</div>';
@@ -108,7 +110,32 @@ export function localConnectionLost() {
 export function localPart(msg) {
   if (msg.type === 'local_found') return localFoundAnswered(msg);
   if (msg.type === 'error') return localRefused(msg.request_id, msg.message || '');
-  if (msg.type === 'providers') { models = msg.local_models || null; localProvidersAnswered(msg.request_id, msg.providers); }
+  if (msg.type === 'providers') {
+    const next = msg.local_models || null;
+    const locals = (msg.providers || []).filter(p => p.local && p.chat !== false);
+    if (msg.providers_unchecked && !next) {
+    } else if (next && next.unchecked) {
+      const idx = models && models.provider && !models.problem
+        ? locals.findIndex(p => p.name === models.provider)
+        : -1;
+      const cur = idx >= 0 ? locals[idx] : null;
+      const earlierSame = !!(cur && modelsBefore !== null && idx === modelsBefore.length &&
+        modelsBefore.every((name, i) => locals[i].name === name && (locals[i].status_unchanged || (locals[i].status && locals[i].status !== 'ok'))));
+      const curSame = !!(cur && (cur.status_unchanged || cur.status === 'ok') &&
+        (cur.default_model || '') === modelsDefaultModel && (!cur.default_model || cur.default_model === models.model));
+      if (!earlierSame || !curSame) {
+        models = next;
+        modelsBefore = null;
+        modelsDefaultModel = '';
+      }
+    } else {
+      models = next;
+      const idx = next && next.provider && !next.problem ? locals.findIndex(p => p.name === next.provider) : -1;
+      modelsBefore = idx >= 0 ? locals.slice(0, idx).map(p => p.name) : null;
+      modelsDefaultModel = idx >= 0 ? (locals[idx].default_model || '') : '';
+    }
+    localProvidersAnswered(msg.request_id, msg.providers);
+  }
   return false;
 }
 

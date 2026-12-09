@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -41,6 +39,8 @@ func layoutTokens(t *testing.T) []string {
 	for _, m := range regexp.MustCompile(`var\((--[a-z0-9-]+)`).FindAllStringSubmatch(string(layout), -1) {
 		switch m[1] {
 		case "--hue", "--bg2": // per-card hue; a fallback-only token
+			continue
+		case "--view-bar": // measured at run time (viewbar.js), with its fallback
 			continue
 		}
 		seen[m[1]] = true

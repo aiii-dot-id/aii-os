@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aiii-dot-id/aii-os/internal/canonicaljson"
@@ -33,18 +34,30 @@ const (
 )
 
 type EmbedCallError struct {
-	PluginID string
-	Kind     string
-	Code     string
-	Said     string
-	Err      error
+	PluginID       string
+	Kind           string
+	Code           string
+	Said           string
+	Bound          time.Duration
+	CallerDeadline bool
+	CallerCanceled bool
+	Err            error
 }
 
 func (e *EmbedCallError) Error() string {
 	what := "the call to it failed"
 	switch e.Kind {
 	case EmbedTimedOut:
-		what = "it did not answer in the time a call is given, was stopped, and starts again"
+		switch {
+		case e.CallerCanceled || (!e.CallerDeadline && errors.Is(e.Err, context.Canceled)):
+			what = "its caller cancelled the call, so it was stopped and starts again"
+		case e.CallerDeadline:
+			what = "it did not answer before the caller's deadline expired, was stopped, and starts again"
+		case e.Bound > 0:
+			what = fmt.Sprintf("it did not answer within its fixed %s call bound, was stopped, and starts again", boundWords(e.Bound))
+		default:
+			what = "it did not answer in the time a call is given, was stopped, and starts again"
+		}
 	case EmbedNotAsked:
 		what = "it was busy for as long as a call may wait, and was handed nothing"
 	case EmbedSafe:

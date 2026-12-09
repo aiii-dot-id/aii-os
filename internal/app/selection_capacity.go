@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -25,8 +26,12 @@ import (
 )
 
 func pluginAdmissionPolicy(cfg Config) pluginfacility.AdmissionPolicy {
-	return pluginfacility.AdmissionPolicy{ReserveBytes: cfg.Plugins.Runtime.AdmissionMemoryReserveBytes,
-		BudgetBytes: cfg.Plugins.Runtime.AdmissionMemoryBudgetBytes, MaxConcurrentStarts: cfg.Plugins.Runtime.MaxConcurrentStarts}
+	return pluginfacility.AdmissionPolicy{
+		ReserveBytes:        cfg.Plugins.Runtime.AdmissionMemoryReserveBytes,
+		BudgetBytes:         cfg.Plugins.Runtime.AdmissionMemoryBudgetBytes,
+		MaxConcurrentStarts: cfg.Plugins.Runtime.MaxConcurrentStarts,
+		DeviceReserveBytes:  maps.Clone(cfg.Plugins.Runtime.AdmissionDeviceReserveBytes),
+	}
 }
 
 func measureSelectionResources(ctx context.Context, query time.Duration) (pluginfacility.Availability, error) {

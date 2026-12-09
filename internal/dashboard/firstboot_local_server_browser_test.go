@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -13,8 +11,7 @@ func shippedBirthForm(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// First run is drawn by views/firstrun/start.js into the shell's own
-	// #firstboot, which index.html must still hold where it always was.
+
 	if !strings.Contains(string(index), `<div class="fb" id="firstboot"></div>`) {
 		t.Fatal("index.html has no first-run screen to draw")
 	}
@@ -33,9 +30,6 @@ const discovery = () => frames.filter(f => f.type === 'query' && f.query === 'di
 const births = () => frames.filter(f => f.type === 'genesis');
 const retype = url => { $('fb-url').value = url; $('fb-url').dispatchEvent(new Event('change')); };
 run(() => {
-  // The notes choice as saved, which the box shows: Begin has nothing to
-  // save first, and asks for the birth at once (TestOnePressStart has the save).
-  S.config = { genesis: { agent_memory_off: false } };
   S.providers = [
     { name: 'Hosted', endpoint: 'https://hosted.test/v1', models: ['h1'], default_model: 'h1', chat: true },
     { name: 'Local server', endpoint: 'http://127.0.0.1:8080/v1', local: true, models: ['from-the-stored-address'], chat: true, status: 'unreachable', status_reason: 'stored address' },

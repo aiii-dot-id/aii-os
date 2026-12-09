@@ -1,23 +1,14 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// SETTINGS → APP IS THE BOARD, AND DOES WHAT IT SAYS (spec step 18, the
-// board SettingsApp). On the real Settings page: the heading and its
-// sentence, then Appearance, their mark, Notifications, Updates and Remove,
-// in the board's order. Choosing a theme sets it in this browser. The update
-// switch saves through the configuration door at once; a readback keeps
-// focus on it and draws what is configured; a press while a save is on its
-// way is taken back and says why. A withdrawn release is said beside the
-// state, never under Details. An unsaved cadence is kept through a readback.
 func TestSettingsAppIsTheBoardAndDoesWhatItSays(t *testing.T) {
 	page := `<!doctype html>
 <div class="app" id="frame"><div id="settings-stack"></div></div>
 <script type="module">
 import { S } from './state.js';
 import { renderSettings } from './views/settings.js';
+import { sheet } from './shell/sheet.js';
 import { frames } from './ws.js';
 import { assert, run, until } from './__harness.js';
 run(async () => {
@@ -33,8 +24,9 @@ run(async () => {
   const app = () => document.querySelector('[data-app]');
   assert(app() && app().querySelector('h2').textContent === 'App' && app().querySelector('.settings-app__intro').textContent === 'This browser, this computer, and the version of AII OS running.', 'the section and its sentence');
   // App's stylesheet shapes App alone: the page's frame (.app) keeps no width
-  // of App's once it has loaded.
-  await until(() => document.querySelector('link[data-app-css]')?.sheet);
+  // of App's once it has loaded. Settings' loader (views.js) asks for it on
+  // the real page; this page asks for it the same way.
+  await sheet('views/settings/app.css');
   assert(getComputedStyle(document.getElementById('frame')).maxWidth === 'none' && getComputedStyle(document.getElementById('frame')).display !== 'flex', 'App\'s stylesheet shaped the page\'s frame: max-width ' + getComputedStyle(document.getElementById('frame')).maxWidth + ', display ' + getComputedStyle(document.getElementById('frame')).display);
   assert(getComputedStyle(app()).maxWidth === '820px', 'App\'s stylesheet did not load: ' + getComputedStyle(app()).maxWidth);
   const heads = [...app().querySelectorAll('h3')].map(h => h.textContent);
@@ -90,8 +82,6 @@ run(async () => {
 	runPageInEngines(t, page, modules)
 }
 
-// settingsAppConfig is a configuration enough to draw Settings → App, with
-// updates.automatic as given and the cadence on the Updates part.
 func settingsAppConfig(automatic bool) string {
 	a := "false"
 	if automatic {
@@ -103,14 +93,6 @@ func settingsAppConfig(automatic bool) string {
     cognition: { settings: [{ key: 'updates.check_interval_minutes', min: 15, max: 1440, default: 60, unit: 'minutes', card: 'updates' }] } }`
 }
 
-// APP'S SAVES FINISH THROUGH THEIR OWN ANSWERS (a review 2026-11-01 08:50Z, the
-// three save paths). With the real pending slots and Settings' own answer
-// handlers: the update switch says beside itself that it is being checked,
-// ignores an answer to another request, says Saved on its own, says its
-// refusal, says a lost connection, and is taken back when nothing was sent.
-// The cadence form's Save sends the cadence alone; its matching answer
-// retires the draft, so a later configuration is drawn. On a build without
-// updates the cadence Save works and says there is nothing to save.
 func TestSettingsAppSavesFinishThroughTheirOwnAnswers(t *testing.T) {
 	page := `<!doctype html>
 <div id="settings-stack"></div>
@@ -190,13 +172,6 @@ export function query(name, e) { return send(Object.assign({ type: 'query', quer
 	runPageInEngines(t, page, modules)
 }
 
-// APP'S SWITCH IS ANSWERED THROUGH THE PAGE'S OWN DISPATCHER (the proof
-// carried from step 18's first slice, host 2026-11-01 09:04Z). Over the real
-// ws.js and a fake socket: a press is sent alone and held; an answer to
-// another request leaves it held; its own configuration answer says Saved and
-// gives the focus back to the switch; its own refusal is said beside it; a
-// lost connection is said; and a press with no socket sends nothing, is
-// taken back and says so.
 func TestAppsSwitchIsAnsweredThroughThePagesOwnDispatcher(t *testing.T) {
 	page := substratePageMarkup + `<script type="module">
 import { S } from './state.js';

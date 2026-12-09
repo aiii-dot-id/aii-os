@@ -9,6 +9,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/conversation"
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/install"
+	"math"
 	"path/filepath"
 
 	configdir "github.com/aiii-dot-id/aii-os/config"
@@ -57,6 +58,13 @@ type LLMConfig struct {
 
 	ModelListTimeoutSeconds int `json:"model_list_timeout_seconds,omitempty"`
 	ModelListCacheSeconds   int `json:"model_list_cache_seconds,omitempty"`
+
+	Failover []FailoverChoice `json:"failover,omitempty"`
+}
+
+type FailoverChoice struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
 }
 
 type SpeechConfig struct {
@@ -255,6 +263,8 @@ type DashboardConfig struct {
 
 	PortSearchSpan int `json:"port_search_span,omitempty"`
 
+	BindRetrySeconds int `json:"bind_retry_seconds,omitempty"`
+
 	Channels               *bool                  `json:"channels,omitempty"`
 	DirectWaitMS           int                    `json:"direct_wait_ms,omitempty"`
 	DirectReadyAllowanceMS int                    `json:"direct_ready_allowance_ms,omitempty"`
@@ -328,6 +338,7 @@ func (d DashboardConfig) inForce() []dashboard.SettingRead {
 		"dashboard.carried_idle_seconds":         number(held(d.CarriedIdleSeconds, dashboard.DefaultCarriedIdleSeconds, dashboard.MinCarriedIdleSeconds, dashboard.MaxCarriedIdleSeconds), "seconds"),
 		"dashboard.start_wait_seconds":           number(install.HeldStartWaitSeconds(d.StartWaitSeconds), "seconds"),
 		"dashboard.port_search_span":             number(install.HeldPortSearchSpan(d.PortSearchSpan), ""),
+		"dashboard.bind_retry_seconds":           number(held(d.BindRetrySeconds, dashboard.DefaultBindRetrySeconds, dashboard.MinBindRetrySeconds, dashboard.MaxBindRetrySeconds), "seconds"),
 		"dashboard.channels":                     dashboard.OnOff(!set.Off),
 		"dashboard.direct_wait_ms":               number(set.WaitMS, "ms"),
 		"dashboard.direct_ready_allowance_ms":    number(set.ReadyAllowanceMS, "ms"),
@@ -481,6 +492,8 @@ type CognitionConfig struct {
 
 	ConsolidateMaxOps int `json:"consolidate_max_ops,omitempty"`
 
+	FacilityMaxOutputTokens int `json:"facility_max_output_tokens,omitempty"`
+
 	ConsolidateSpacingSeconds int `json:"consolidate_spacing_seconds,omitempty"`
 
 	MorningBriefAt string `json:"morning_brief_at,omitempty"`
@@ -490,6 +503,19 @@ type CognitionConfig struct {
 
 	SelfModelEvidenceRows int `json:"self_model_evidence_rows,omitempty"`
 	SelfModelSpokenRows   int `json:"self_model_spoken_rows,omitempty"`
+}
+
+const defaultMaxParallelSubagents = 3
+
+func defaultQueueWorkers(childLimit int) int {
+	if childLimit == 0 {
+
+		return defaultMaxParallelSubagents
+	}
+	if childLimit == math.MaxInt {
+		return childLimit
+	}
+	return childLimit + 1
 }
 
 type AgencyConfig struct {
@@ -633,6 +659,27 @@ func (g GenesisConfig) client(life context.Context) *genesis.GenesisClient {
 		WithLifetime(life)
 }
 
+func (g GenesisConfig) clientForDataDir(life context.Context, dataDir string) *genesis.GenesisClient {
+	return g.client(life).WithRing5ObservedDir(dataDir)
+}
+
+func ring5ObservedDirFor(cfg Config) string {
+	if strings.TrimSpace(cfg.Identity.LedgerPath) == "" {
+		return ""
+	}
+	return filepath.Dir(cfg.Identity.LedgerPath)
+}
+
+func (a *App) ring5ObservedDir(cfg Config) string {
+	if strings.TrimSpace(cfg.Identity.LedgerPath) == "" {
+		return ""
+	}
+	if a.identityClaimDir != "" {
+		return a.identityClaimDir
+	}
+	return ring5ObservedDirFor(cfg)
+}
+
 type AgentMemoryConfig struct {
 	Off bool `json:"off,omitempty"`
 
@@ -762,11 +809,24 @@ type Config struct {
 
 	contactsPresent bool
 
+	chosenByLayout bool
+
+	agencyQueueWorkersStated          bool
+	agencySubagentMaxToolRoundsStated bool
+
 	cognitionHeld map[string]string
 
 	stated []byte
 
 	SourcePath string `json:"-"`
+
+	expectedFile *expectedConfigFile
+}
+
+type expectedConfigFile struct {
+	existed   bool
+	raw       []byte
+	forceKeys []string
 }
 
 func defaultConfig() *Config {
@@ -794,6 +854,8 @@ type PluginRuntimeConfig struct {
 	AdmissionMemoryBudgetBytes int64 `json:"admission_memory_budget_bytes,omitempty"`
 	MaxConcurrentStarts        int   `json:"max_concurrent_starts,omitempty"`
 
+	AdmissionDeviceReserveBytes map[string]int64 `json:"admission_device_reserve_bytes,omitempty"`
+
 	HardwareQueryMs int `json:"hardware_query_ms,omitempty"`
 
 	MaxMemories int `json:"max_memories,omitempty"`
@@ -808,6 +870,9 @@ type PluginRuntimeConfig struct {
 	HandOverMS       int `json:"hand_over_ms,omitempty"`
 	SessionControlMS int `json:"session_control_ms,omitempty"`
 	RestartAttempts  int `json:"restart_attempts,omitempty"`
+
+	DiskFloorPercent int `json:"disk_floor_percent,omitempty"`
+	DiskFloorCapMB   int `json:"disk_floor_cap_mb,omitempty"`
 }
 
 var r104ByteDefaults = struct{ installed, file, compressed int64 }{1 << 30, 512 << 20, 512 << 20}
@@ -921,15 +986,11 @@ func applyDefaults(cfg *Config) {
 	if cfg.Agency.MaxSubagentDepth == 0 {
 		cfg.Agency.MaxSubagentDepth = 3
 	}
-	if cfg.Agency.QueueWorkers == 0 {
-
-		cfg.Agency.QueueWorkers = -1
-	}
 	if cfg.Agency.MaxParallelSubagents == 0 {
-		cfg.Agency.MaxParallelSubagents = 3
+		cfg.Agency.MaxParallelSubagents = defaultMaxParallelSubagents
 	}
-	if cfg.Agency.QueueWorkers == -1 {
-		cfg.Agency.QueueWorkers = cfg.Agency.MaxParallelSubagents
+	if cfg.Agency.QueueWorkers == 0 || cfg.Agency.QueueWorkers == -1 {
+		cfg.Agency.QueueWorkers = defaultQueueWorkers(cfg.Agency.MaxParallelSubagents)
 	}
 	if cfg.Agency.SubagentWallSeconds == 0 {
 

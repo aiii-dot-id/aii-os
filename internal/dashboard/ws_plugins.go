@@ -52,9 +52,9 @@ func (s *Server) handlePluginKey(ctx context.Context, conn carrier, h *WSHandler
 		var err error
 		switch {
 		case kind == "plugin_key_set" && h.SetPluginKey != nil:
-			err = h.SetPluginKey(req.Plugin, req.Key, req.Secret)
+			err = h.SetPluginKey(req.Plugin, req.Key, req.Secret, req.ExpectSubject)
 		case kind == "plugin_key_clear" && h.ClearPluginKey != nil:
-			err = h.ClearPluginKey(req.Plugin, req.Key)
+			err = h.ClearPluginKey(req.Plugin, req.Key, req.ExpectSubject)
 		default:
 			err = fmt.Errorf("not available")
 		}
@@ -133,6 +133,8 @@ func pluginKeyRefusal(msg ClientMessage, secretsOK bool) string {
 		return "name the plugin and the setting"
 	case msg.Type == "plugin_key_set" && !secretsOK:
 		return "this connection isn't private, so the key wasn't saved. Use the AII OS computer, or turn on \"Serve over HTTPS\" in Settings → Access"
+	case (msg.Type == "plugin_key_set" || msg.Type == "plugin_key_clear") && strings.TrimSpace(pk.ExpectSubject) == "":
+		return "refresh the Plugins page before changing this key (missing plugin publisher binding)"
 	}
 	return ""
 }

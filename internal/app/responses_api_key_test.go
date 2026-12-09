@@ -14,10 +14,10 @@ func TestAnOpenAIKeyMaySelectTheResponsesShape(t *testing.T) {
 	entry := liveProvider(t, "OpenAI", "gpt-5.6-sol")
 	entry.APIKey = "fixture-key"
 	entry.APIType = "responses"
-	entry.ContextLength, entry.Models = 0, nil // as a file states them: lent, not written
+	entry.ContextLength, entry.Models = 0, nil
 	writeTestProviders(t, dir, entry)
 	a := resolverApp(dir, LLMConfig{Provider: "OpenAI"})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 
 	cc, _, err := a.resolveLLM()
 	if err != nil {
@@ -42,14 +42,11 @@ func TestAnOpenAIKeyMaySelectTheResponsesShape(t *testing.T) {
 	}
 }
 
-// A card save of the Responses shape is the operator's word and is written
-// as stated; any other api_type is still refused by name, with every value
-// there is.
 func TestTheResponsesShapeIsSavedAsStatedAndAnUnknownShapeIsRefusedByName(t *testing.T) {
 	dir := t.TempDir()
 	writeTestProviders(t, dir, providerEntry{Name: "alpha", APIType: "openai", URL: "https://alpha.example/v1", APIKey: "ka", DefaultModel: "am", Default: true})
 	a := resolverApp(dir, LLMConfig{Provider: "alpha"})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 
 	if err := a.setProvider(providerEntry{Name: "alpha", APIType: "responses", URL: "https://alpha.example/v1", DefaultModel: "am", Default: true}, true); err != nil {
 		t.Fatalf("the card could not save the Responses shape: %v", err)
@@ -64,5 +61,62 @@ func TestTheResponsesShapeIsSavedAsStatedAndAnUnknownShapeIsRefusedByName(t *tes
 	err = a.setProvider(providerEntry{Name: "alpha", APIType: "responsess", URL: "https://alpha.example/v1"}, true)
 	if err == nil || !strings.Contains(err.Error(), `unknown api_type "responsess" (want openai, anthropic, gemini or responses)`) {
 		t.Fatalf("an unknown api_type was not refused by name with the values there are: %v", err)
+	}
+}
+
+func TestShippedOpenAIDefaultsToResponsesWire(t *testing.T) {
+	shipped := shippedEntry(t, "OpenAI")
+	if shipped.APIType != "responses" {
+		t.Fatalf("shipped OpenAI api_type = %q, want %q", shipped.APIType, "responses")
+	}
+
+	t.Setenv("OPENAI_API_KEY", "sk-openai-default-responses-fixture")
+	dir := t.TempDir()
+	a := resolverApp(dir, LLMConfig{Provider: "OpenAI"})
+	t.Cleanup(func() { stopAppBackground(t, a) })
+
+	cc, _, err := a.resolveLLM()
+	if err != nil {
+		t.Fatalf("fresh OpenAI entry failed to resolve: %v", err)
+	}
+	if cc.Provider != "responses" || llm.DialectFor(cc.Provider) != llm.DialectResponses {
+		t.Fatalf("fresh OpenAI resolved to provider %q (%s), want responses", cc.Provider, llm.DialectFor(cc.Provider))
+	}
+	if cc.ExplicitCache || cc.MaxCompletionTokens {
+		t.Fatalf("fresh OpenAI Responses client carried chat flags: explicit_cache=%t max_completion_tokens=%t", cc.ExplicitCache, cc.MaxCompletionTokens)
+	}
+	reg, err := a.loadProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := entryNamed(reg, "OpenAI")
+	if got == nil || got.APIType != "responses" || got.ContextLength == 0 || len(got.Models) == 0 {
+		t.Fatalf("fresh scaffolded OpenAI entry missing responses default or vendor facts: %+v", got)
+	}
+
+	existingDir := t.TempDir()
+	writeTestProviders(t, existingDir, providerEntry{
+		Name:         "OpenAI",
+		APIType:      "openai",
+		URL:          shipped.URL,
+		DefaultModel: "gpt-5.6-sol",
+		Default:      true,
+	})
+	b := resolverApp(existingDir, LLMConfig{Provider: "OpenAI"})
+	t.Cleanup(func() { stopAppBackground(t, b) })
+	ccExisting, _, err := b.resolveLLM()
+	if err != nil {
+		t.Fatalf("existing explicit openai entry failed to resolve: %v", err)
+	}
+	if ccExisting.Provider != "openai" || llm.DialectFor(ccExisting.Provider) != llm.DialectOpenAI {
+		t.Fatalf("existing explicit openai entry resolved to %q (%s), want openai chat", ccExisting.Provider, llm.DialectFor(ccExisting.Provider))
+	}
+	regExisting, err := b.loadProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotExisting := entryNamed(regExisting, "OpenAI")
+	if gotExisting == nil || gotExisting.ContextLength == 0 || len(gotExisting.Models) == 0 || gotExisting.VendorKeyEnv != "OPENAI_API_KEY" {
+		t.Fatalf("existing explicit openai entry at vendor address lost vendor facts: %+v", gotExisting)
 	}
 }

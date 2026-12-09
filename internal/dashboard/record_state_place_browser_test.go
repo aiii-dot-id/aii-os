@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -18,7 +16,7 @@ const say = m => sockets[sockets.length - 1].say(m);
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 9, lifetime_ticks: 3, witness_url: 'https://witness.test' } });
   say({ type: 'config', config: { witness: { url: 'https://witness.test', interval_events: 100 }, logs: { dir: 'log' }, restart_required: [] } });
   await until(() => typeof S.go === 'function');
@@ -51,7 +49,7 @@ const asked = () => sent.filter(f => f.type === 'backups' && f.backups && f.back
 const part = () => document.querySelector('#views [data-record-state]');
 const CONTINUITY = { type: 'continuity', continuity: { mode: 'normal', ledger_seq: 9, lifetime_ticks: 3, witness_url: 'https://witness.test' } };
 const hello = () => {
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say(CONTINUITY);
   say({ type: 'config', config: { witness: { url: 'https://witness.test', interval_events: 100 }, logs: { dir: 'log' }, restart_required: [] } });
 };
@@ -155,7 +153,7 @@ const hold = () => {
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 9, lifetime_ticks: 3, witness_url: 'https://witness.test' } });
   say({ type: 'config', config: { witness: { url: 'https://witness.test', interval_events: 100 }, logs: { dir: 'log' }, restart_required: [] } });
   await until(() => typeof S.go === 'function');

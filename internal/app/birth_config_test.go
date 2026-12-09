@@ -114,7 +114,7 @@ func TestABirthRefusesAConfigThatDoesNotRead(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "config.json") {
 		t.Fatalf("a birth over a config.json that does not read was not refused by name: %v", err)
 	}
-	if fileExists(a.cfg.Identity.LedgerPath) {
+	if fileExists(a.configSnapshot().Identity.LedgerPath) {
 		t.Fatal("the refused birth minted an identity")
 	}
 	if raw, _ := os.ReadFile(a.cfg.SourcePath); string(raw) != `{"prompt": {"recent_turns": ` {
@@ -159,7 +159,7 @@ func TestABirthRefusesIdentityPathsEditedWhileTheFormShows(t *testing.T) {
 // directory is still refused.
 func TestTheBornIdentitysDirectoryIsTheOneTheFirstBootClaimed(t *testing.T) {
 	a, endpoint := formShown(t)
-	bootDir := filepath.Dir(a.cfg.Identity.LedgerPath)
+	bootDir := filepath.Dir(a.configSnapshot().Identity.LedgerPath)
 	if _, err := a.claimIdentity(bootDir); err != nil {
 		t.Fatal(err)
 	}

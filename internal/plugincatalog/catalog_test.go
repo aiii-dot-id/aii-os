@@ -127,7 +127,9 @@ func TestTheIndexIsFetchedThroughTheEgressGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// An https loopback server: an http address now fails the catalog's own
+	// address rule before the guard is asked.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		_, _ = w.Write(md)
 	}))

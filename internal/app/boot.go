@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aiii-dot-id/aii-os/internal/broker"
@@ -28,7 +29,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/prompt"
 	"github.com/aiii-dot-id/aii-os/internal/ring"
 	"github.com/aiii-dot-id/aii-os/internal/sections"
-	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 	"github.com/aiii-dot-id/aii-os/internal/updates"
@@ -42,8 +42,16 @@ func (a *App) ensureRing5Policy() *firewall.Policy {
 	return a.ring5Policy
 }
 
+func (f *foundingState) platformRing5() string {
+	if f.ring5Content != "" {
+		return f.ring5Content
+	}
+	return f.currentFounding().ring5Content
+}
+
 func (a *App) loadRing5() {
-	if a.ring5Content == "" {
+	platform := a.platformRing5()
+	if platform == "" {
 		if err := a.rings.Set(ring.Ring5, nil); err != nil {
 			logsink.Error("ring.refusal", "Ring 5 not cleared: %v", err)
 		}
@@ -54,10 +62,10 @@ func (a *App) loadRing5() {
 
 	size := 0
 	if err := a.rings.SetFrom(ring.Ring5, func() *ring.RingContent {
-		content := a.ring5Content + "\n\n" + policy.LocalFloor()
+		content := platform + "\n\n" + policy.LocalFloor()
 
 		if a.toolReg != nil {
-			if _, extra := a.toolReg.Roots(); len(extra) > 0 {
+			if extra := a.toolReg.RootsInForce(); len(extra) > 0 {
 				content += "\n\nGranted roots — your operator has widened your reach. You may also read and work under these directories (use ABSOLUTE paths):\n"
 				for _, root := range extra {
 					content += "- " + root + "\n"
@@ -123,7 +131,7 @@ func (a *App) couldNotStart(cfg Config, failed *error) bool {
 		return false
 	}
 
-	armed, moment := endsForRollback(cfg), mayPassByItself(step.err)
+	armed, moment := a.endsForRollback(cfg), mayPassByItself(step.err)
 
 	if (armed || moment) && endedStartsRestart {
 		return false
@@ -163,8 +171,8 @@ func mayPassByItself(err error) bool {
 	})
 }
 
-func endsForRollback(cfg Config) bool {
-	return updates.RollbackArmed(filepath.Dir(cfg.Identity.LedgerPath))
+func (a *App) endsForRollback(cfg Config) bool {
+	return updates.RollbackArmed(filepath.Dir(a.claimedLedgerPath(cfg)))
 }
 
 func witnessSafeTrigger(ce *witness.ConflictError) safeTrigger {
@@ -192,6 +200,11 @@ func keptWitnessAnswer(cfg Config) (safeTrigger, string, error) {
 	return t, fmt.Sprintf("witness rollback/fork conflict, kept beside the ledger (%s) since %s, when the record ended at record %d: %s", witness.ConflictFileName, kc.KeptAt, kc.Record, kc.Answer), nil
 }
 
+func applyRoots(reg *tools.Registry, cfg Config) {
+	reg.SetFirstBootRoots(defaultConfig().Tools.ExtraRoots)
+	reg.SetExtraRoots(cfg.Tools.ExtraRoots)
+}
+
 func (a *App) newToolRegistry(cfg Config) (*tools.Registry, error) {
 	reg := tools.NewRegistry(cfg.Tools.CWD, a.ensureRing5Policy(), tools.Timeouts{
 		ShellSeconds:    cfg.Tools.ShellTimeoutSeconds,
@@ -207,9 +220,7 @@ func (a *App) newToolRegistry(cfg Config) (*tools.Registry, error) {
 
 	reg.SetShellWallPlaces(func() ([]*firewall.Rule, error) {
 		cfg := a.configSnapshot()
-		active := a.activeConfig(cfg)
-		kept, _, err := sandboxOffPlaces(active, a.grantedRoots())
-		return append(shellSubstrateLabels(active, cfg.Tools.CWD), kept...), err
+		return shellWallPlaces(cfg.Tools.CWD, a.activeConfig(cfg), a.grantedRoots())
 	})
 
 	reg.SetShellWallSettings(func() tools.ShellWallSettings {
@@ -224,16 +235,37 @@ func (a *App) newToolRegistry(cfg Config) (*tools.Registry, error) {
 	return reg, nil
 }
 
-func (a *App) startLive() (retErr error) {
-	cfg := a.configSnapshot()
+func (a *App) wireVoiceSinks() {
+	a.voiceEventSink = a.dashboard.BroadcastVoiceEvent
+	a.voiceRetiredSink = a.dashboard.VoiceSessionRetired
+	a.voiceControlSink = a.dashboard.DeliverVoiceControl
+	a.voiceReplySink = a.dashboard.BroadcastVoiceReply
+	a.voiceHushSink = a.dashboard.BroadcastVoiceHush
+	a.voicePageLive = a.dashboard.LivePageVoiceSession
 
-	release, err := a.claimIdentity(filepath.Dir(cfg.Identity.LedgerPath))
+	a.dashboard.SetVoiceSessionsForgotten(a.forgetVoiceSessions)
+}
+
+func (a *App) startLive() error { return a.startLiveMode(false) }
+
+func (a *App) startLiveForSwap() error { return a.startLiveMode(true) }
+
+func (a *App) swapToLiveDashboard() {
+	a.dashboard.SwapHandler(a.buildLiveHandler())
+	a.dashboard.ReleasePendingConfigBroadcast(true)
+}
+
+func (a *App) startLiveMode(holdUntilSwap bool) (retErr error) {
+	s := liveStart{cfg: a.configSnapshot(), holdUntilSwap: holdUntilSwap}
+	a.birth, a.verifiedName, a.walkVerified = birthRead{}, birthRead{}, false
+
+	release, err := a.claimStartup(filepath.Dir(s.cfg.Identity.LedgerPath), s.cfg.Identity.DBPath)
 	if err != nil {
 		return err
 	}
 	defer func() {
 
-		if retErr != nil && a.couldNotStart(cfg, &retErr) {
+		if retErr != nil && a.couldNotStart(s.cfg, &retErr) {
 			return
 		}
 		if retErr != nil {
@@ -245,16 +277,88 @@ func (a *App) startLive() (retErr error) {
 			retErr = errors.Join(retErr, a.closeLiveResources())
 		}
 	}()
+	if holdUntilSwap && a.dashboard != nil {
+		s.releasePendingBroadcast = a.holdPendingConfigBroadcast()
+	}
+	defer func() {
+		if s.releasePendingBroadcast != nil {
+			s.releasePendingBroadcast(false)
+		}
+	}()
+
+	for _, step := range liveSteps {
+		done, err := step(a, &s)
+		if done || err != nil {
+			if err == nil && s.holdUntilSwap {
+				s.releasePendingBroadcast = nil
+			}
+			return err
+		}
+	}
+	if s.holdUntilSwap {
+		s.releasePendingBroadcast = nil
+	}
+	return nil
+}
+
+type liveStart struct {
+	cfg                     Config
+	kp                      *crypto.KeyPair
+	settle                  continuity.RestoreSettlement
+	owed                    bool
+	settledBefore           bool
+	lg                      *ledger.Ledger
+	birth                   *ledger.Event
+	st, opened              *store.Store
+	cc                      llm.ClientConfig
+	llmEntry                providerEntry
+	promptBudget            int
+	budgetSrc               budgetSource
+	toolReg                 *tools.Registry
+	door                    *ledgerAdapter
+	anchorer                *witness.Anchorer
+	bgCtx                   context.Context
+	holdUntilSwap           bool
+	releasePendingBroadcast func(broadcast bool)
+}
+
+var liveSteps = [...]func(*App, *liveStart) (bool, error){
+	(*App).settleUpdateAndConfig,
+	(*App).loadIdentityKey,
+	(*App).restoreAndFindRecord,
+	(*App).openRecord,
+	(*App).admitRing5,
+	(*App).openStore,
+	(*App).sealRing0,
+	(*App).activateStore,
+	(*App).restoreRings,
+	(*App).resolveSubstrate,
+	(*App).wireConversation,
+	(*App).openDoor,
+	(*App).wireWitness,
+	(*App).activatePlugins,
+	(*App).wireEngine,
+	(*App).settleBootState,
+	(*App).buildUpdateChecker,
+	(*App).startLiveDashboard,
+	(*App).wireCognition,
+	(*App).startBackgroundOwners,
+	(*App).goLiveAndWatch,
+	(*App).markBootHealthy,
+}
+
+func (a *App) settleUpdateAndConfig(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
 
 	if sr := hostcap.Can(hostcap.SelfReplace); sr.Available {
-		rolled := updates.CheckRollback(filepath.Dir(cfg.Identity.LedgerPath))
+		rolled := updates.CheckRollback(filepath.Dir(a.claimedLedgerPath(cfg)))
 
 		if rolled == "" {
-			keepConfigUnderUpdate(cfg.SourcePath, Current(), updates.UnsettledBesideProgram(filepath.Dir(cfg.Identity.LedgerPath)))
+			keepConfigUnderUpdate(cfg.SourcePath, Current(), updates.UnsettledBesideProgram(filepath.Dir(a.claimedLedgerPath(cfg))))
 		}
 		putBack := func() error { return putBackConfigKept(cfg.SourcePath, Current(), true) }
 		if err := afterRollback(rolled, putBack, a.releaseIdentityClaim, reexecSelf); err != nil {
-			return err
+			return true, err
 		}
 		if rolled != "" {
 
@@ -265,181 +369,187 @@ func (a *App) startLive() (retErr error) {
 	}
 
 	a.stripShipped()
-	cfg = a.configSnapshot()
+	s.cfg = a.configSnapshot()
 
 	a.seedHomeDocs()
+	return false, nil
+}
+
+func (a *App) loadIdentityKey(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
 
 	if n := takeStartAttempt(); n > 0 {
 		a.startAttempt = n
 	}
 
-	a.continuity.SweepKeyCheckScratch(continuitySettingsOf(cfg))
+	a.continuity.SweepKeyCheckScratch(a.claimedContinuitySettings(cfg))
 
-	if wrapped, err := crypto.WrapKeyFile(cfg.Identity.KeyPath); err != nil {
-		return fmt.Errorf("wrap the identity key: %w", err)
+	if wrapped, err := crypto.WrapKeyFile(a.claimedKeyPath(cfg)); err != nil {
+		return true, fmt.Errorf("wrap the identity key: %w", err)
 	} else if wrapped {
 		logsink.Warn("boot.decision", "the identity's key at %s is now wrapped by this phone's keystore (%s), and the copy in the clear is gone", cfg.Identity.KeyPath, crypto.DeviceKeyHolder())
 	}
-	kp, err := loadKeyPair(cfg.Identity.KeyPath)
+	kp, err := loadKeyPair(a.claimedKeyPath(cfg))
 
 	var custody *crypto.KeyCustodyError
 	if errors.As(err, &custody) && custody.Reason == crypto.KeystoreFailed {
-		return fmt.Errorf("load identity key: %w", err)
+		return true, fmt.Errorf("load identity key: %w", err)
 	}
 	if err != nil {
-
-		artifact, aerr := recordPlace(cfg.Identity.LedgerPath)
-
-		if aerr != nil {
-			return stopped("load identity key", errors.Join(err, fmt.Errorf("the record's place at %s cannot be inspected: %w", cfg.Identity.LedgerPath, aerr)))
-		}
-		if artifact != "" && !endsForRollback(cfg) {
-			logsink.Error("boot.refusal", "THE IDENTITY'S KEY DID NOT LOAD AND ITS RECORD IS HERE — entering BOOT-SAFE (minimal, read-only): %v", err)
-			detail := fmt.Sprintf("the key at %s did not load: %v; the record is at %s", cfg.Identity.KeyPath, err, artifact)
-
-			trigger, cause := safeKeyMissing, err
-			if _, _, nerr := namedKey(cfg.Identity.LedgerPath); nerr != nil {
-				if genesis.RecordUnread(nerr) {
-					detail += fmt.Sprintf("; the record does not read either: %v", nerr)
-					cause = errors.Join(err, nerr)
-				} else {
-					trigger = safeKeyUnnamed
-					detail += fmt.Sprintf("; the record does not name the key that signs it: %v", nerr)
-				}
-			}
-
-			var arm func()
-			if passesWithTime(cause) {
-				var retry string
-				retry, arm = a.planStartRetry(false)
-				detail += retry
-			}
-			if err := a.startSafeBoot(trigger, detail); err != nil {
-				return err
-			}
-			if arm != nil {
-				arm()
-			}
-			return nil
-		}
-
-		if artifact == "" && !endsForRollback(cfg) && a.continuity.HoldsRestoreSource(continuitySettingsOf(cfg)) {
-			logsink.Error("boot.refusal", "NO RECORD AT %s AND THE IDENTITY'S KEY DID NOT LOAD — entering BOOT-SAFE (minimal, read-only): a snapshot or a set kept aside is here: %v", cfg.Identity.LedgerPath, err)
-			return a.startSafeBoot(safeRecordAndKeyMissing, fmt.Sprintf("no record at %s, and the key at %s did not load: %v", cfg.Identity.LedgerPath, cfg.Identity.KeyPath, err))
-		}
-
-		if endsForRollback(cfg) {
-			return stopped("load identity key", err)
-		}
-		return fmt.Errorf("load identity key: %w", err)
+		return true, a.stopWithoutKey(cfg, err)
 	}
 	a.keyPair = kp
-	keyOrigin := cfg.Identity.KeyPath
+	keyOrigin := a.claimedKeyPath(cfg)
 	a.keyOrigin.Store(&keyOrigin)
+	s.kp = kp
+	return false, nil
+}
 
-	if err := a.continuity.PerformPendingRestore(context.Background(), continuitySettingsOf(cfg), kp); err != nil {
-		logsink.Error("boot.refusal", "A RESTORE DID NOT FINISH — entering BOOT-SAFE (minimal, read-only): %v", err)
-		return a.startSafeBoot(safeRestore, err.Error())
+func (a *App) stopWithoutKey(cfg Config, err error) error {
+
+	artifact, aerr := recordPlace(a.claimedLedgerPath(cfg))
+
+	if aerr != nil {
+		return stopped("load identity key", errors.Join(err, fmt.Errorf("the record's place at %s cannot be inspected: %w", cfg.Identity.LedgerPath, aerr)))
+	}
+	if artifact != "" && !a.endsForRollback(cfg) {
+		logsink.Error("boot.refusal", "THE IDENTITY'S KEY DID NOT LOAD AND ITS RECORD IS HERE — entering BOOT-SAFE (minimal, read-only): %v", err)
+		detail := fmt.Sprintf("the key at %s did not load: %v; the record is at %s", cfg.Identity.KeyPath, err, artifact)
+
+		trigger, cause := safeKeyMissing, err
+		if _, _, nerr := namedKey(a.claimedLedgerPath(cfg)); nerr != nil {
+			if genesis.RecordUnread(nerr) {
+				detail += fmt.Sprintf("; the record does not read either: %v", nerr)
+				cause = errors.Join(err, nerr)
+			} else {
+				trigger = safeKeyUnnamed
+				detail += fmt.Sprintf("; the record does not name the key that signs it: %v", nerr)
+			}
+		}
+
+		var arm func()
+		if trigger == safeKeyMissing && onlyFailedReads(cause) && passesWithTime(cause) {
+			var retry string
+			retry, arm = a.planStartRetry(false)
+			detail += retry
+		}
+		if err := a.startSafeBoot(trigger, detail); err != nil {
+			return err
+		}
+		if arm != nil {
+			arm()
+		}
+		return nil
 	}
 
-	settle, owed, err := continuity.ReadRestoreSettlement(continuitySettingsOf(cfg))
+	if artifact == "" && !a.endsForRollback(cfg) && a.continuity.HoldsRestoreSource(a.claimedContinuitySettings(cfg)) {
+		logsink.Error("boot.refusal", "NO RECORD AT %s AND THE IDENTITY'S KEY DID NOT LOAD — entering BOOT-SAFE (minimal, read-only): a snapshot or a set kept aside is here: %v", cfg.Identity.LedgerPath, err)
+		return a.startSafeBoot(safeRecordAndKeyMissing, fmt.Sprintf("no record at %s, and the key at %s did not load: %v", cfg.Identity.LedgerPath, cfg.Identity.KeyPath, err))
+	}
+
+	if a.endsForRollback(cfg) {
+		return stopped("load identity key", err)
+	}
+	return fmt.Errorf("load identity key: %w", err)
+}
+
+func (a *App) restoreAndFindRecord(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	kp := s.kp
+
+	if err := a.continuity.PerformPendingRestore(context.Background(), a.claimedContinuitySettings(cfg), kp); err != nil {
+		logsink.Error("boot.refusal", "A RESTORE DID NOT FINISH — entering BOOT-SAFE (minimal, read-only): %v", err)
+		return true, a.startSafeBoot(safeRestore, err.Error())
+	}
+
+	settle, owed, err := continuity.ReadRestoreSettlement(a.claimedContinuitySettings(cfg))
 	if err != nil {
 		logsink.Error("boot.refusal", "A RESTORE'S SETTLEMENT DOES NOT READ — entering BOOT-SAFE (minimal, read-only): %v", err)
-		return a.startSafeBoot(safeRestore, err.Error())
+		return true, a.startSafeBoot(safeRestore, err.Error())
 	}
 
-	if artifact, err := ledger.RecordArtifact(cfg.Identity.LedgerPath); err != nil {
-		return stopped("inspect the identity record", err)
+	if artifact, err := ledger.RecordArtifact(a.claimedLedgerPath(cfg)); err != nil {
+		return true, stopped("inspect the identity record", err)
 	} else if artifact == "" {
-		if endsForRollback(cfg) {
-			return stopped("inspect the identity record", fmt.Errorf("no record at %s, and an update installed this version just before this start: the next start restores the previous version", cfg.Identity.LedgerPath))
+		if a.endsForRollback(cfg) {
+			return true, stopped("inspect the identity record", fmt.Errorf("no record at %s, and an update installed this version just before this start: the next start restores the previous version", cfg.Identity.LedgerPath))
 		}
 		logsink.Error("boot.refusal", "NO RECORD AT %s — entering BOOT-SAFE (minimal, read-only): the key is here, and a snapshot or a set kept aside can be restored from the page", cfg.Identity.LedgerPath)
-		return a.startSafeBoot(safeRecordMissing, fmt.Sprintf("no record at %s", cfg.Identity.LedgerPath))
+		return true, a.startSafeBoot(safeRecordMissing, fmt.Sprintf("no record at %s", cfg.Identity.LedgerPath))
 	}
+	s.settle, s.owed = settle, owed
+	return false, nil
+}
 
-	lg, err := a.openVerifiedRecord(cfg, kp)
+func (a *App) openRecord(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	kp := s.kp
+	lg, birth, err := a.openVerifiedRecord(cfg, kp)
 	if lg == nil {
-		return err
+		return true, err
 	}
 
-	if t, detail, err := keptWitnessAnswer(cfg); err != nil {
-		return stopped("read the witness's answer kept beside the ledger", err)
+	if t, detail, err := keptWitnessAnswer(a.claimedIdentityConfig(cfg)); err != nil {
+		return true, stopped("read the witness's answer kept beside the ledger", err)
 	} else if t != 0 {
 		logsink.Error("boot.refusal", "THE WITNESS'S ANSWER THAT THIS RECORD MOVED BACK OR SPLIT IS KEPT BESIDE THE LEDGER — entering BOOT-SAFE (minimal, read-only): %s", detail)
-		return a.holdOnKeptWitnessAnswer(cfg, kp, t, detail)
+		return true, a.holdOnKeptWitnessAnswer(a.claimedIdentityConfig(cfg), kp, t, detail)
 	}
+	s.lg, s.birth = lg, birth
+	return false, nil
+}
 
-	if a.ring5Content == "" {
+func (a *App) admitRing5(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+
+	if a.platformRing5() == "" {
 		if cfg.Genesis.FirewallURL == "" {
-			return a.startSafeBoot(safeRing5, "security_posture.absent: no Ring 5 server is configured")
+			return true, a.startSafeBoot(safeRing5, "security_posture.absent: no Ring 5 server is configured")
 		}
-		gc := cfg.Genesis.client(a.lifetime())
-		r5, err := gc.FetchRing5()
+		gc := cfg.Genesis.clientForDataDir(a.lifetime(), a.ring5ObservedDir(cfg))
+		r5, manifest, err := gc.FetchRing5WithRetirement()
 		if err != nil && a.lifetime().Err() != nil {
 
-			return fmt.Errorf("the start ended before Ring 5 was fetched: %w", errStopping)
+			return true, fmt.Errorf("the start ended before Ring 5 was fetched: %w", errStopping)
 		}
 		if err != nil {
 			detail := fmt.Sprintf("security_posture.verify_fail: required Ring 5 unavailable or unverifiable: %v", err)
 
 			if refusedCertificate(err) {
-				return a.startSafeBoot(safeRing5Refused, detail)
+				return true, a.startSafeBoot(safeRing5Refused, detail)
 			}
 
 			if notAnswered(err) {
-				if endsForRollback(cfg) {
-					return stopped("fetch Ring 5", err)
+				if a.endsForRollback(cfg) {
+					return true, stopped("fetch Ring 5", err)
 				}
-				return a.waitForRing5(cfg, detail)
+				return true, a.waitForRing5(cfg, detail)
 			}
 
-			return a.startSafeBoot(safeRing5, detail)
+			return true, a.startSafeBoot(safeRing5, detail)
 		}
 		a.ring5Content = r5.Content
-		logsink.Info("ring.start", "Ring 5 fetched from %s (%d bytes)", cfg.Genesis.FirewallURL, len(a.ring5Content))
+		logsink.Info("ring.start", "Ring 5 fetched from %s (%d bytes), version %s, bundle %s", cfg.Genesis.FirewallURL, len(a.ring5Content), manifest.ArtifactVersion, manifest.ArtifactHash)
 	}
+	return false, nil
+}
 
-	st, err := openForStartup(context.Background(), cfg.Identity.DBPath,
+func (a *App) openStore(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	lg := s.lg
+
+	st, err := openForStartup(context.Background(), a.claimedDBPath(cfg),
 		store.MirrorHead{Seq: lg.LastSeq(), Hash: lg.LastHash()},
-		func(yield func(*ledger.Event) error) error { return recordStream(cfg.Identity.LedgerPath, yield) })
+		func(yield func(*ledger.Event) error) error { return recordStream(a.claimedLedgerPath(cfg), yield) })
 	if err != nil {
-		var ahead *store.MirrorAheadError
-		var unreadable *store.MirrorReadError
-		if errors.As(err, &ahead) {
-			return a.startSafeBoot(safeRecord, ahead.Error())
-		}
-		if errors.As(err, &unreadable) {
-			return a.startSafeBoot(safeRecord, fmt.Sprintf("projection mirror could not be read before ledger replay: %v", unreadable))
-		}
-		var missing *store.MissingEventTargetError
-		if errors.As(err, &missing) {
-			return a.startSafeBoot(safeRecord, fmt.Sprintf("ledger replay found an invalid event reference: %v", missing))
-		}
-
-		if reason, ok := schemaRefusal(err, updates.RollbackArmed(filepath.Dir(cfg.Identity.LedgerPath))); ok {
-			logsink.Error("boot.refusal", "THE DATABASE HOLDS A SCHEMA THIS BINARY DOES NOT DECLARE — entering BOOT-SAFE (minimal, read-only): %v", err)
-			return a.startSafeBoot(safeSchema, reason)
-		}
-
-		var refused *store.ReplayRefusedError
-		if errors.As(err, &refused) && !endsForRollback(cfg) {
-			logsink.Error("boot.refusal", "THE RECORD HOLDS AN ENTRY THIS BINARY DOES NOT TAKE — entering BOOT-SAFE (minimal, read-only): %v", err)
-			return a.startSafeBoot(safeEntryRefused, fmt.Sprintf("record %d (%s): %v", refused.Seq, refused.Type, refused.Err))
-		}
-
-		var boundary *store.ReplayBoundaryError
-		if errors.As(err, &boundary) && !endsForRollback(cfg) {
-			logsink.Error("boot.refusal", "THE REPLAY DID NOT END AT THE VERIFIED RECORD — entering BOOT-SAFE (minimal, read-only): %v", err)
-			return a.startSafeBoot(safeRecord, fmt.Sprintf("ledger replay did not end at the verified record: %v", boundary))
-		}
-
-		return stopped("prepare schema and replay", err)
+		return true, a.storeOpenRefusal(cfg, err)
 	}
 	a.store = st
+	a.bootDropped = st.DroppedSuccessors()
+	s.st, s.opened = st, st
 	st.SetWorkObserver(a.workObserved)
 
-	if err := broker.ClearOrphanTempFiles(filepath.Join(identityDataDir(cfg.Identity.LedgerPath), "plugins-data")); err != nil {
+	if err := broker.ClearOrphanTempFiles(filepath.Join(identityDataDir(a.claimedLedgerPath(cfg)), "plugins-data")); err != nil {
 		logsink.Warn("plugins.error", "orphan temporary files retained: %v", err)
 	}
 	if err := a.importLegacyContacts(saveConfig); err != nil {
@@ -451,33 +561,89 @@ func (a *App) startLive() (retErr error) {
 	st.SetRing2EvidenceChars(cfg.Prompt.Ring2EvidenceMaxChars)
 	st.SetCharterMaxTokens(cfg.Prompt.CharterMaxTokens)
 	st.SetToolResultRunes(cfg.Record.ToolResultRunes)
+	return false, nil
+}
+
+func (a *App) storeOpenRefusal(cfg Config, err error) error {
+	var ahead *store.MirrorAheadError
+	var unreadable *store.MirrorReadError
+	if errors.As(err, &ahead) {
+		return a.startSafeBoot(safeRecord, ahead.Error())
+	}
+	if errors.As(err, &unreadable) {
+		return a.startSafeBoot(safeRecord, fmt.Sprintf("projection mirror could not be read before ledger replay: %v", unreadable))
+	}
+	var missing *store.MissingEventTargetError
+	if errors.As(err, &missing) {
+		return a.startSafeBoot(safeRecord, fmt.Sprintf("ledger replay found an invalid event reference: %v", missing))
+	}
+
+	if reason, ok := schemaRefusal(err, a.endsForRollback(cfg)); ok {
+		logsink.Error("boot.refusal", "THE DATABASE HOLDS A SCHEMA THIS BINARY DOES NOT DECLARE — entering BOOT-SAFE (minimal, read-only): %v", err)
+		return a.startSafeBoot(safeSchema, reason)
+	}
+
+	var refused *store.ReplayRefusedError
+	if errors.As(err, &refused) && !a.endsForRollback(cfg) {
+		logsink.Error("boot.refusal", "THE RECORD HOLDS AN ENTRY THIS BINARY DOES NOT TAKE — entering BOOT-SAFE (minimal, read-only): %v", err)
+		return a.startSafeBoot(safeEntryRefused, fmt.Sprintf("record %d (%s): %v", refused.Seq, refused.Type, refused.Err))
+	}
+
+	var boundary *store.ReplayBoundaryError
+	if errors.As(err, &boundary) && !a.endsForRollback(cfg) {
+		logsink.Error("boot.refusal", "THE REPLAY DID NOT END AT THE VERIFIED RECORD — entering BOOT-SAFE (minimal, read-only): %v", err)
+		return a.startSafeBoot(safeRecord, fmt.Sprintf("ledger replay did not end at the verified record: %v", boundary))
+	}
+
+	return stopped("prepare schema and replay", err)
+}
+
+func (a *App) sealRing0(s *liveStart) (done bool, err error) {
+	birth := s.birth
 
 	if a.rings == nil {
 		a.rings = ring.NewManager()
 	}
-	rc, err := genesis.LoadRing0(lg)
-	if err != nil {
-
-		var pathErr *os.PathError
-		var systemErr syscall.Errno
-		if errors.As(err, &pathErr) || errors.As(err, &systemErr) || endsForRollback(cfg) {
-			return stopped("load Ring 0", err)
-		}
-		return a.startSafeBoot(safeRecord, fmt.Sprintf("the record's birth could not be loaded: %v", err))
-	}
 
 	if a.keyPair == nil {
-		return fmt.Errorf("load Ring 0: no identity key to verify the constitution against")
-	}
-	if err := a.rings.SealConstitution(rc, a.keyPair.PublicKeyBytes()); err != nil {
-		return a.startSafeBoot(safeRecord, fmt.Sprintf("the Ring 0 constitution could not be installed: %v", err))
+		return true, fmt.Errorf("load Ring 0: no identity key to verify the constitution against")
 	}
 
-	st, err = a.activateDatabaseFormat(context.Background(), cfg, st)
+	rc, _, err := genesis.Ring0Of(birth, genesis.PinnedRoots())
 	if err != nil {
-		return a.startSafeBoot(safeDatabaseFormat, err.Error())
+		a.walkVerified = false
+		if errors.Is(err, genesis.ErrRing0NotPlatforms) {
+			return true, a.startSafeBoot(safeRecord, err.Error())
+		}
+		return true, a.startSafeBoot(safeRecord, fmt.Sprintf("the record's birth could not be loaded: %v", err))
+	}
+	if err := a.rings.SealConstitution(rc, a.keyPair.PublicKeyBytes()); err != nil {
+
+		if !errors.Is(err, ring.ErrRing0Immutable) {
+			a.walkVerified = false
+		}
+		return true, a.startSafeBoot(safeRecord, fmt.Sprintf("the Ring 0 constitution could not be installed: %v", err))
+	}
+
+	a.birth = a.verifiedName
+	return false, nil
+}
+
+func (a *App) activateStore(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	opened := s.opened
+	owed := s.owed
+	settle := s.settle
+
+	st, err := a.activateDatabaseFormat(context.Background(), cfg, s.st)
+	s.st = st
+	if err != nil {
+		return true, a.startSafeBoot(safeDatabaseFormat, err.Error())
 	}
 	a.store = st
+	if st != opened {
+		a.bootDropped = append(a.bootDropped, st.DroppedSuccessors()...)
+	}
 	st.SetWorkObserver(a.workObserved)
 	st.SetOperatorASCII(cfg.Dashboard.OperatorASCII != nil && *cfg.Dashboard.OperatorASCII)
 	st.SetOperatorVoices(cfg.Speech.OperatorSpeakers)
@@ -487,22 +653,27 @@ func (a *App) startLive() (retErr error) {
 	st.SetCharterMaxTokens(cfg.Prompt.CharterMaxTokens)
 	st.SetToolResultRunes(cfg.Record.ToolResultRunes)
 
-	if owed {
-		if err := a.continuity.SettleRestore(continuitySettingsOf(cfg), settle); err != nil {
-			return stopped("settle the restore", err)
-		}
+	settledBefore, stop, err := a.settleAndAskAboutRestore(st, cfg, s.kp, owed, settle, s.lg.Last())
+	if stop {
+		return true, err
 	}
+	s.settledBefore = settledBefore
 	a.wakeMu.Lock()
 	a.timeFac = cognitive.NewTIME(st, st)
 	a.wakeMu.Unlock()
 	a.timeFac.SetSafeSource(func() bool { _, s := a.SafeMode(); return s })
 	if err := a.timeFac.DeleteLegacyAlarm("heartbeat", "retired mechanism: heartbeat is a goroutine ticker, not an alarm"); err != nil {
-		return stopped("remove retired heartbeat alarm", err)
+		return true, stopped("remove retired heartbeat alarm", err)
 	}
+	return false, nil
+}
+
+func (a *App) restoreRings(s *liveStart) (done bool, err error) {
+	st := s.st
 
 	snaps, err := st.RingSnapshots()
 	if err != nil {
-		return stopped("load ring snapshots", err)
+		return true, stopped("load ring snapshots", err)
 	}
 
 	restored := 0
@@ -523,7 +694,7 @@ func (a *App) startLive() (retErr error) {
 	}
 	brief, written, err := st.Brief()
 	if err != nil {
-		return stopped("load morning brief", err)
+		return true, stopped("load morning brief", err)
 	}
 	switch {
 	case brief == "":
@@ -536,11 +707,17 @@ func (a *App) startLive() (retErr error) {
 	}
 
 	a.loadRing5()
+	return false, nil
+}
+
+func (a *App) resolveSubstrate(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	lg := s.lg
 
 	a.askWindowIfUndeclared(cfg.LLM)
 	cc, llmEntry, err := a.resolveLLM()
 	if err != nil {
-		return stopped("LLM substrate", err)
+		return true, stopped("LLM substrate", err)
 	}
 
 	a.sayContactLinesTheDoorRefuses(a.configSnapshot())
@@ -560,9 +737,21 @@ func (a *App) startLive() (retErr error) {
 	a.adoptRuntime(llmEntry, a.llmClient)
 	a.llmSwap = newSwappableLLM(a.llmClient)
 
+	a.failoverMovedCurrent(true)
+	s.cc, s.llmEntry = cc, llmEntry
+	s.promptBudget, s.budgetSrc = promptBudget, budgetSrc
+	return false, nil
+}
+
+func (a *App) wireConversation(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	st := s.st
+	promptBudget := s.promptBudget
+	budgetSrc := s.budgetSrc
+	llmEntry := s.llmEntry
 	toolReg, err := a.newToolRegistry(cfg)
 	if err != nil {
-		return err
+		return true, err
 	}
 	a.toolReg = toolReg
 
@@ -595,6 +784,8 @@ func (a *App) startLive() (retErr error) {
 			ThinkingKept: a.thinkingKept,
 
 			ImagesRefused: a.imagesRefused,
+
+			WallFact: a.wallFact,
 		})
 
 	a.conv.SetSteering(a)
@@ -605,17 +796,26 @@ func (a *App) startLive() (retErr error) {
 	a.composer = a.newComposer(promptBudget)
 	a.composer.SetIdentitySource(st)
 
-	a.composer.SetName(a.store.IdentityName())
+	a.setComposerName()
 
 	a.composer.SetPluginOperations(pluginOperations(toolReg))
 	a.composer.SetVoices(a.voicesForTurn)
 
-	placed := a.applySubstrate(cfg)
-	toolReg.SetExtraRoots(cfg.Tools.ExtraRoots)
+	placed := a.applySubstrate(func() Config { return cfg })
+	applyRoots(toolReg, cfg)
 	if placed || len(cfg.Tools.ExtraRoots) > 0 {
 		a.loadRing5()
 	}
-	door := &ledgerAdapter{Ledger: lg, kp: kp, st: st, onIntegrity: a.integrityLost, onAppend: a.ledgerAppended}
+	s.toolReg = toolReg
+	return false, nil
+}
+
+func (a *App) openDoor(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	lg := s.lg
+	kp := s.kp
+	st := s.st
+	door := &ledgerAdapter{Ledger: lg, kp: kp, st: st, onIntegrity: a.integrityLost, onAppend: a.ledgerAppended, held: a.heldSecrets}
 	door.recoverSeal = func() error {
 
 		heads, err := a.bootHeadVerifier(cfg)
@@ -627,12 +827,23 @@ func (a *App) startLive() (retErr error) {
 	a.door = door
 
 	a.keepWitnessEnvelope(kp, lg)
+	s.door = door
+	return false, nil
+}
+
+func (a *App) wireWitness(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	lg := s.lg
+	kp := s.kp
+	door := s.door
+	owed := s.owed
+	settle := s.settle
+	settledBefore := s.settledBefore
 
 	witnessClient := witnessClientFor(cfg)
 	a.witnessProbe = witnessClient
-	anchorer := witness.NewAnchorer(witnessClient, lg, witness.AsIdentityKey(kp), a.store, a.store,
-		witnessMinter{door: door},
-		cfg.Witness.IntervalEvents, cfg.Witness.PlatformPubkeyPath)
+	a.successor = &successorDoor{keyPath: a.claimedKeyPath(cfg), st: a.store, held: func() bool { _, safe := a.SafeMode(); return safe }}
+	anchorer := a.newWitnessAnchorer(cfg, witnessClient, lg, kp, door)
 
 	anchorer.SetSealer(lg)
 
@@ -688,6 +899,16 @@ func (a *App) startLive() (retErr error) {
 			logsink.Error("witness.error", "the witness receipt pending beside the ledger was not settled at boot — the next anchor pass tries again first: %v", err)
 		}
 	}
+	a.assertRestoresAtStart(cfg, door, owed, settle, settledBefore)
+	s.anchorer = anchorer
+	return false, nil
+}
+
+func (a *App) activatePlugins(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	st := s.st
+	toolReg := s.toolReg
+	door := s.door
 
 	pluginOpts, err := a.buildPluginOptions(st, toolReg, door)
 	if err != nil {
@@ -702,9 +923,7 @@ func (a *App) startLive() (retErr error) {
 	}
 	a.sections.SetSafeSource(a.SafeMode)
 
-	a.pluginToolReg = toolReg
-	a.pluginOpts = pluginOpts
-	a.rescanPlugins(a.bgCtx)
+	a.startPluginSubsystem(toolReg, pluginOpts)
 
 	if ds := cfg.Plugins.DevSection; ds != nil {
 		if reason, safe := a.SafeMode(); safe {
@@ -720,6 +939,14 @@ func (a *App) startLive() (retErr error) {
 			logsink.Warn("dev.decision", "dev section %q serving UNVERIFIED from %s (banner on, cache off, SAFE refuses)", ds.ID, ds.Path)
 		}
 	}
+	return false, nil
+}
+
+func (a *App) wireEngine(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	st := s.st
+	door := s.door
+	toolReg := s.toolReg
 
 	a.executor = cognitive.NewExecutor(st)
 	a.executor.SetHolds(a.fg)
@@ -774,6 +1001,7 @@ func (a *App) startLive() (retErr error) {
 	a.timeFac.RegisterOwner(a.continuity.AlarmOwner())
 	a.timeFac.RegisterOwner(a.pn.AlarmOwner())
 	a.timeFac.RegisterOwner(memoryOwner{a})
+	a.timeFac.RegisterOwner(scheduleOwner{})
 
 	timerOwner := identity.NewTimerDeliveryOwner(a.engine)
 
@@ -787,35 +1015,36 @@ func (a *App) startLive() (retErr error) {
 	a.timeFac.RegisterOwner(timerOwner)
 
 	toolReg.ObserveFetches(a.engine.NoteExternalFetch)
+	return false, nil
+}
+
+func (a *App) settleBootState(_ *liveStart) (done bool, err error) {
 
 	if reason, safe := a.SafeMode(); safe {
 		a.applySafeState(reason)
 	}
+	a.tellTheOperatorHowItRuns()
 
-	if swept, err := a.store.SweepOrphanWorkSessions(); err != nil {
-		logsink.Warn("work.error", "orphan sweep failed: %v", err)
-	} else if len(swept) > 0 {
-		logsink.Info("work.decision", "closed %d work session(s) orphaned by a previous shutdown", len(swept))
-		a.bootSwept = swept
-	}
+	a.sweepBootWork()
 	a.promiseConditionsAtBoot()
+	return false, nil
+}
+
+func (a *App) buildUpdateChecker(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
 
 	a.updateChecker = updates.NewChecker(
-		func() *sigenvelope.PublicKeyEnvelope {
-			root, err := packagefmt.PinnedOrShipped(a.configSnapshot().Plugins.PlatformRoot, packagefmt.KeyTypePlatformRelease)
-			if err != nil {
-				return nil
-			}
-			return root
-		},
+		a.platformReleaseRoot,
 		func() string { return Current() },
 		func() bool { return a.configSnapshot().Updates.Automatic },
 		func() string { return a.configSnapshot().Updates.Repo },
 		a.gate,
-		filepath.Dir(cfg.Identity.LedgerPath),
+		filepath.Dir(a.claimedLedgerPath(cfg)),
 		func() bool { _, s := a.SafeMode(); return s },
 		func() bool { return packagefmt.HostTopology() == "mobile_app_host" },
 	)
+
+	a.updateChecker.SetPlatformTrust(a.platformReleaseTrust)
 
 	a.updateChecker.SetRunner(a.runBackground)
 
@@ -833,15 +1062,26 @@ func (a *App) startLive() (retErr error) {
 		}
 		return nil
 	})
+	return false, nil
+}
 
+func (a *App) startLiveDashboard(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	lg := s.lg
+
+	collectAbandonedDownloads()
 	startDashboard := a.dashboard == nil
 	if startDashboard {
 		d, derr := a.newDashboard(a.buildLiveHandler())
 		if derr != nil {
-			return fmt.Errorf("dashboard credentials: %w", derr)
+			return true, fmt.Errorf("dashboard credentials: %w", derr)
 		}
 		a.dashboard = d
 		a.dashboard.SetQuiesceGate(a.gate)
+	}
+
+	if s.releasePendingBroadcast == nil {
+		s.releasePendingBroadcast = a.holdPendingConfigBroadcast()
 	}
 
 	if cfg.Tools.SandboxOff {
@@ -854,14 +1094,11 @@ func (a *App) startLive() (retErr error) {
 		a.dashboard.PushWorkspace(id, ws)
 	}
 	a.projectsListPush = a.dashboard.BroadcastProjects
-	a.voiceEventSink = a.dashboard.BroadcastVoiceEvent
-	a.voiceControlSink = a.dashboard.DeliverVoiceControl
-	a.voiceReplySink = a.dashboard.BroadcastVoiceReply
-	a.voiceHushSink = a.dashboard.BroadcastVoiceHush
+	a.wireVoiceSinks()
 	if startDashboard {
 		_, err := a.dashboard.Start(tlsDirFor(cfg))
 		if err != nil {
-			return fmt.Errorf("dashboard start: %w", err)
+			return true, fmt.Errorf("dashboard start: %w", err)
 		}
 		fmt.Printf("AII OS — %s\n", a.resolveDisplayName())
 		a.printDashboardURLs()
@@ -886,6 +1123,13 @@ func (a *App) startLive() (retErr error) {
 
 	a.store.OnOutboxWrite(a.pokeOutboxForNotices)
 	a.wireInteractionView()
+	return false, nil
+}
+
+func (a *App) wireCognition(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	anchorer := s.anchorer
+	door := s.door
 
 	bgCtx := a.bgCtx
 	a.warnTempHome(cfg.Identity.LedgerPath)
@@ -895,8 +1139,17 @@ func (a *App) startLive() (retErr error) {
 
 	a.installPlatformWake()
 	if err := a.wireCognitive(bgCtx, anchorer, door, cfg); err != nil {
-		return err
+		return true, err
 	}
+	s.bgCtx = bgCtx
+	return false, nil
+}
+
+func (a *App) startBackgroundOwners(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	bgCtx := s.bgCtx
+	llmEntry := s.llmEntry
+	cc := s.cc
 
 	a.settleInterruptedSends()
 	a.executor.Start(bgCtx)
@@ -909,25 +1162,21 @@ func (a *App) startLive() (retErr error) {
 	a.runBackground(func() { a.runOutbox(bgCtx) })
 	a.startSelectedModalities(llmEntry, cc.Model)
 
+	return false, nil
+}
+
+func (a *App) goLiveAndWatch(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
 	a.goLive(cfg)
 
-	if err := a.pn.Wire(publicNameSettingsOf(cfg)); err != nil {
-		logsink.Warn("route.refusal", "%v — the name is claimed and the dashboard serves the local certificate until this is fixed", err)
+	if s.holdUntilSwap {
+		a.wirePublicName(cfg)
+	} else {
+		a.wirePublicNameAndRelease(cfg, s.releasePendingBroadcast)
 	}
 
 	if a.dashboard != nil {
-		bootCfg := cfg
-		a.runBackground(func() {
-			defer startNameStep()
-			a.pn.LearnServiceZone()
-			a.pn.AutoClaim(publicNameSettingsOf(bootCfg))
-
-			a.pn.Signal()
-			for _, line := range a.pn.Advice(publicNameSettingsOf(bootCfg), a.dashboard.TLSMaterial()) {
-
-				fmt.Println(line)
-			}
-		})
+		a.startDashboardPublicName(startNameStep)
 	}
 	a.runBackground(func() { a.watchConfig(cfg.SourcePath) })
 	a.runBackground(a.watchUILayout)
@@ -935,35 +1184,68 @@ func (a *App) startLive() (retErr error) {
 	a.runBackground(a.watchUIOverlay)
 	a.runBackground(a.watchProjects)
 	a.installReloadSignal()
+	return false, nil
+}
 
-	updates.WriteBootMarker(filepath.Dir(cfg.Identity.LedgerPath))
+func (a *App) markBootHealthy(s *liveStart) (done bool, err error) {
+	cfg := s.cfg
+	bgCtx := s.bgCtx
+
+	updates.WriteBootMarker(filepath.Dir(a.claimedLedgerPath(cfg)))
 	a.dropSettledConfigCopies(cfg.SourcePath)
 
 	a.runBackground(func() {
 		a.updateChecker.Run(bgCtx)
 	})
 
+	a.runBackground(func() { a.putBackCarriedAtStart(bgCtx) })
+
+	for _, line := range a.toolReg.ShellKeptFileLines() {
+		logsink.Warn("shell.refusal", "%s", line)
+	}
+
 	a.executor.Wake()
-	return nil
+	return false, nil
 }
 
-func (a *App) openVerifiedRecord(cfg Config, kp *crypto.KeyPair) (*ledger.Ledger, error) {
+func (a *App) sweepBootWork() {
+	if reclaimed, err := a.store.SweepAbandonedClaims(time.Now().UTC().UnixMilli()); err != nil {
+		logsink.Warn("workq.error", "boot abandoned-claim sweep failed: %v", err)
+	} else if reclaimed > 0 {
+		logsink.Info("workq.decision", "reclaimed %d abandoned work claim(s) from a prior process at boot", reclaimed)
+	}
+	if swept, err := a.store.SweepOrphanWorkSessions(); err != nil {
+		logsink.Warn("work.error", "orphan sweep failed: %v", err)
+	} else if len(swept) > 0 {
+		logsink.Info("work.decision", "closed %d work session(s) orphaned by a previous shutdown", len(swept))
+		a.bootSwept = swept
+	}
+}
+
+func (a *App) openVerifiedRecord(cfg Config, kp *crypto.KeyPair) (*ledger.Ledger, *ledger.Event, error) {
 
 	heads, err := a.bootHeadVerifier(cfg)
 	if err != nil {
 		logsink.Error("boot.refusal", "BESIDE THE LEDGER DO NOT VERIFY — entering BOOT-SAFE (minimal, read-only): %v", err)
-		return nil, a.startSafeBoot(safeRecord, fmt.Sprintf("witness keys beside the ledger do not verify: %v", err))
+		return nil, nil, a.startSafeBoot(safeRecord, fmt.Sprintf("witness keys beside the ledger do not verify: %v", err))
 	}
 
 	var tail *witness.LocalTail
 	var tailErr error
 	var tailCheck *witness.TailCheck
+	var birth *ledger.Event
+	var nameScan ledger.IdentityNameScanner
 
-	lg, verified, err := ledger.OpenVerified(cfg.Identity.LedgerPath, kp.PublicKeyBytes(), heads, func(evt *ledger.Event) error {
+	ledgerPath := a.claimedLedgerPath(cfg)
+	lg, verified, err := ledger.OpenVerified(ledgerPath, kp.PublicKeyBytes(), heads, func(evt *ledger.Event) error {
 		if tailCheck == nil {
-			tail, tailErr = witness.ReadLocalTail(filepath.Dir(cfg.Identity.LedgerPath))
+			tail, tailErr = witness.ReadLocalTail(filepath.Dir(ledgerPath))
 			tailCheck = witness.NewTailCheck(tail)
 		}
+		if birth == nil && evt.Type == ledger.EventRing0Genesis {
+			birth = genesis.CopyEvent(evt)
+		}
+		nameScan.Feed(evt.Type, evt.Payload)
 		return tailCheck.Visit(evt)
 	}, func(through uint64) error {
 		if tailErr == nil {
@@ -972,39 +1254,40 @@ func (a *App) openVerifiedRecord(cfg Config, kp *crypto.KeyPair) (*ledger.Ledger
 		if tailErr != nil {
 			return tailErr
 		}
-		return store.CheckAcknowledgedPrefix(cfg.Identity.DBPath, through)
+		return store.CheckAcknowledgedPrefix(a.claimedDBPath(cfg), through)
 	})
 	if err != nil {
 
 		var pathErr *os.PathError
 		var systemErr syscall.Errno
 		if errors.As(err, &pathErr) || errors.As(err, &systemErr) || errors.Is(err, ledger.ErrLedgerInUse) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, stopped("open verified ledger", err)
+			return nil, nil, stopped("open verified ledger", err)
 		}
 		var ahead *store.MirrorAheadError
 		var unreadable *store.MirrorReadError
 		if errors.As(err, &ahead) {
-			return nil, a.startSafeBoot(safeRecord, ahead.Error())
+			return nil, nil, a.startSafeBoot(safeRecord, ahead.Error())
 		}
 		if errors.As(err, &unreadable) {
-			return nil, a.startSafeBoot(safeRecord, fmt.Sprintf("projection mirror could not be read before ledger replay: %v", unreadable))
+			return nil, nil, a.startSafeBoot(safeRecord, fmt.Sprintf("projection mirror could not be read before ledger replay: %v", unreadable))
 		}
 		var verification *ledger.VerifyFailure
 		if tailErr != nil && !errors.As(err, &verification) {
-			return nil, a.startSafeBoot(safeRecord, fmt.Sprintf("witness-tail check failed at startup: %v", tailErr))
+			return nil, nil, a.startSafeBoot(safeRecord, fmt.Sprintf("witness-tail check failed at startup: %v", tailErr))
 		}
 		if errors.Is(err, ledger.ErrRecordUnreadable) {
-			return nil, a.startSafeBoot(safeRecord, fmt.Sprintf("the ledger could not be read at startup: %v", err))
+			return nil, nil, a.startSafeBoot(safeRecord, fmt.Sprintf("the ledger could not be read at startup: %v", err))
 		}
 		if !errors.As(err, &verification) && !errors.Is(err, ledger.ErrRecordUnreadable) && !errors.Is(err, ledger.ErrTailConflict) && !errors.Is(err, ledger.ErrSegmentSet) {
-			return nil, stopped("open verified ledger", err)
+			return nil, nil, stopped("open verified ledger", err)
 		}
 
 		logsink.Error("boot.refusal", "LEDGER CHAIN VERIFICATION FAILED — entering BOOT-SAFE (minimal, read-only): %v; witness: %s", err, heads.Summary())
-		return nil, a.startSafeBoot(safeRecord, fmt.Sprintf("chain verification failed at startup: %v; witness: %s", err, heads.Summary()))
+		return nil, nil, a.startSafeBoot(safeRecord, fmt.Sprintf("chain verification failed at startup: %v; witness: %s", err, heads.Summary()))
 	}
 
 	a.ledger = lg
+	a.walkVerified = true
 	if heads.Unverified() > 0 {
 		logsink.Warn("boot.refusal", "%d witness heads in the tail carry receipts under keys not persisted beside the ledger — accepted on the identity's proof; they will not seal", heads.Unverified())
 	}
@@ -1020,7 +1303,8 @@ func (a *App) openVerifiedRecord(cfg Config, kp *crypto.KeyPair) (*ledger.Ledger
 	if tail != nil {
 		a.bootChain += fmt.Sprintf("; holds record %d, the last the witness's tail names", tail.LedgerOrdinal)
 	}
-	return lg, nil
+	a.verifiedName = birthReadFromScanner(&nameScan)
+	return lg, birth, nil
 }
 
 func (a *App) warnTempHome(ledgerPath string) {
@@ -1044,7 +1328,7 @@ func replaySafeHook(reg *tools.Registry) func(llm.ToolCall) bool {
 }
 
 func (a *App) bootHeadVerifier(cfg Config) (*witness.HeadVerifier, error) {
-	return a.headVerifierFor(cfg, filepath.Dir(cfg.Identity.LedgerPath))
+	return a.headVerifierFor(cfg, filepath.Dir(a.claimedLedgerPath(cfg)))
 }
 
 func (a *App) headVerifierFor(cfg Config, ledgerDir string) (*witness.HeadVerifier, error) {
@@ -1079,4 +1363,66 @@ func (a *App) newComposer(promptBudget int) *prompt.Composer {
 	c.SetOperatorBound(a.operatorBeliefsMaxChars)
 	c.SetSafeClosing(conversation.SystemAdditionsSaying(prompt.SafeClosing))
 	return c
+}
+
+func (a *App) holdPendingConfigBroadcast() func(broadcast bool) {
+	a.dashboard.HoldPendingConfigBroadcast()
+	released := false
+	return func(broadcast bool) {
+		if released || a.dashboard == nil {
+			return
+		}
+		released = true
+		if broadcast {
+			a.dashboard.ReleasePendingConfigBroadcast(true)
+			return
+		}
+		a.dashboard.DiscardPendingConfigBroadcast()
+	}
+}
+
+func (a *App) wirePublicName(cfg Config) {
+	if a.beforePublicNameWire != nil {
+		a.beforePublicNameWire()
+	}
+	if err := a.pn.Wire(publicNameSettingsOf(cfg)); err != nil {
+		logsink.Warn("route.refusal", "%v — the dashboard serves the local certificate until this is fixed", err)
+	}
+}
+
+func (a *App) wirePublicNameAndRelease(cfg Config, release func(bool)) {
+	a.wirePublicName(cfg)
+	release(true)
+}
+
+func (a *App) startDashboardPublicName(startNameStep func()) {
+	runPublicName := func() {
+		settings := publicNameSettingsOf(a.configSnapshot())
+
+		settings.Host = a.dashboard.BindHost()
+		settings.TLS = a.dashboard.Scheme() == "https"
+		a.pn.LearnServiceZone()
+		a.pn.AutoClaim(settings)
+
+		a.pn.Signal()
+		for _, line := range a.pn.Advice(settings, a.dashboard.TLSMaterial()) {
+
+			fmt.Println(line)
+		}
+	}
+	if a.dashboard.WasPendingBind() {
+
+		a.dashboard.OnNetworkBound(func(string) {
+			a.runBackground(func() {
+				defer startNameStep()
+				runPublicName()
+				a.dashboard.BroadcastPendingConfig()
+			})
+		})
+		return
+	}
+	a.runBackground(func() {
+		defer startNameStep()
+		runPublicName()
+	})
 }

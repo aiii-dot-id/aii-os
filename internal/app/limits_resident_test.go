@@ -10,9 +10,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-// THE RESIDENT'S CALL CEILING DEFAULTS TO UNLIMITED (agency.max_tool_calls):
-// the identity has always run with none, and a home that sets nothing runs
-// so still, with nothing written for it in config.json.
 func TestTheResidentsCallCeilingDefaultsToUnlimited(t *testing.T) {
 	c := *defaultConfig()
 	if got := maxToolCallsSetting.value(c); got != limits.Unlimited {
@@ -41,12 +38,8 @@ func TestTheResidentsCallCeilingDefaultsToUnlimited(t *testing.T) {
 	}
 }
 
-// loopCalls is the call ceiling the resident's loop holds for its next turn.
 func loopCalls(a *App) limits.Ceiling { return agencyHeld(a).TurnCalls }
 
-// SWITCHING TO A LOCAL MODEL LIFTS THE TURN FENCE AT THE NEXT TURN (the local-model
-// the overrides of the entry the identity is switched to are put in
-// force with it, and switching away puts the main setting back.
 func TestSwitchingToALocalModelLiftsTheTurnFenceAtTheNextTurn(t *testing.T) {
 	app, _ := dispatchApp(t)
 	defer stopApp(t, app)
@@ -73,14 +66,11 @@ func TestSwitchingToALocalModelLiftsTheTurnFenceAtTheNextTurn(t *testing.T) {
 	}
 }
 
-// A PROVIDER'S TRANSPORT OVERRIDE REACHES EVERY CLIENT BUILT FOR IT: its
-// timeout, retries and streaming are the server's, and another provider's
-// clients keep the main settings'.
 func TestAProvidersTransportOverrideReachesItsClient(t *testing.T) {
 	dir := t.TempDir()
 	llmCfg := withTestProvider(t, dir, "Slow", "http://127.0.0.1:1/v1", "m", "k")
 	a := resolverApp(dir, llmCfg)
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	reg, err := a.loadProviders()
 	if err != nil {
 		t.Fatal(err)
@@ -102,9 +92,6 @@ func TestAProvidersTransportOverrideReachesItsClient(t *testing.T) {
 	}
 }
 
-// THE TURN'S LIMITS ARE SAID WHERE AN OVERRIDE SET ONE: the provider and
-// model, and each of the three spend limits with where it came from; a home
-// with no overrides is told nothing new.
 func TestTheTurnLimitsLineNamesWhereEachLimitCameFrom(t *testing.T) {
 	cfg := configWith(t, `{"Local server":{"agency":{"turn_token_budget":"unlimited"}}}`)
 	l := limitsFor(cfg, providerEntry{Name: "Local server"}, "q")

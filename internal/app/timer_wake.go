@@ -32,6 +32,7 @@ func timerNotice(alarmID, tag, message string, at time.Time) string {
 
 type timerRecordKey struct{}
 type timerResumeKey struct{}
+type timerWorkIDKey struct{}
 
 type timerUnpromptedKey struct{}
 
@@ -60,6 +61,7 @@ func (h *timerWakeHandler) RunWork(ctx context.Context, w *store.WorkItem) error
 	notice = h.a.timerOwner.NoticeAfterRestore(firing.Deadline, notice)
 	ctx = context.WithValue(ctx, timerRecordKey{}, firing.DeliveryID())
 	ctx = context.WithValue(ctx, timerResumeKey{}, w.RetryCount > 0)
+	ctx = context.WithValue(ctx, timerWorkIDKey{}, w.ID)
 	if firing.SetIn != "" {
 		ctx = interaction.WithAlarmSetIn(ctx, firing.SetIn)
 	}
@@ -83,6 +85,16 @@ func (a *App) wakeTimerAlarm(ctx context.Context, alarmID, notice string) error 
 	}
 	if reason, safe := a.SafeMode(); safe {
 		return &store.FrozenError{Reason: reason}
+	}
+	if workID, _ := ctx.Value(timerWorkIDKey{}).(string); workID != "" {
+		disp, err := a.store.WorkTerminalDisposition(workID)
+		if err != nil {
+			return fmt.Errorf("timer %s wake disposition unreadable: %w", alarmID, err)
+		}
+		if disp != "" {
+			logsink.Info("wake.refusal", "timer %s wake %s skipped before inference (%s while waiting for turn gate)", alarmID, workID, disp)
+			return nil
+		}
 	}
 
 	if tag, _ := ctx.Value(timerTagKey{}).(string); tag == identity.PromiseAlarmTag {
@@ -213,7 +225,7 @@ func (a *App) announceSafeFirings(fs []identity.SafeFiring) {
 		if f.Coalesced > 0 {
 			content += fmt.Sprintf(" (it also fired %d time(s) earlier while waiting)", f.Coalesced)
 		}
-		items[i] = dashboard.OutboxItem{ID: fmt.Sprintf("timer_%s_%d", f.AlarmID, f.Deadline), To: "operator", Content: content}
+		items[i] = dashboard.OutboxItem{ID: f.DeliveryID(), To: "operator", Content: content}
 	}
 	if a.dashboard != nil && a.dashboard.PushTransientItems(items) > 0 {
 		return

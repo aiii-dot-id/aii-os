@@ -72,7 +72,7 @@ func TestAWholeQuotedArgumentSpelledLikeARootIsToldTheWayOnWindows(t *testing.T)
 		if err != nil {
 			t.Fatalf("%q: %v", c.command, err)
 		}
-		if !res.Refused || res.ReasonCode != ReasonShellWall || !strings.HasPrefix(res.Error, "access denied: "+c.refused+" is outside the sandbox ") {
+		if !res.Refused || res.ReasonCode != ReasonShellWall || !strings.HasPrefix(res.Error, "access denied: a word of the command is outside the sandbox ") || res.Output != strconv.Quote(c.refused) {
 			t.Errorf("%q must still be refused by the wall for %q: %+v", c.command, c.refused, res)
 			continue
 		}
@@ -103,11 +103,11 @@ func TestASearchPatternSpelledLikeARootNamesTheGrepTool(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: %v", cmd, err)
 		}
-		if !res.Refused || res.ReasonCode != ReasonShellWall || !strings.Contains(res.Error, refused+" is outside the sandbox") {
+		if !res.Refused || res.ReasonCode != ReasonShellWall || !strings.Contains(res.Error, "a word of the command is outside the sandbox") || res.Output != strconv.Quote(refused) {
 			t.Errorf("%q must still be refused by the wall for %q: %+v", cmd, refused, res)
 			continue
 		}
-		grepLine := "\nif that is search text and not a path, the grep tool takes any pattern: grep pattern=" + strconv.Quote(refused) + ` path="…"`
+		grepLine := "\nif that is search text and not a path, the grep tool takes it, and any pattern, as its pattern argument: grep pattern=\"…\" path=\"…\""
 		if !strings.HasSuffix(res.Error, grepLine) || strings.Contains(res.Error, text) {
 			t.Errorf("%q: want the grep tool's line and no other:\n%s", cmd, res.Error)
 		}

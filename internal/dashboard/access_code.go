@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
@@ -31,10 +32,11 @@ const (
 )
 
 type accessCode struct {
-	id      string
-	hash    [sha256.Size]byte
-	expires time.Time
-	policy  *accessPolicy
+	id        string
+	hash      [sha256.Size]byte
+	normRunes int
+	expires   time.Time
+	policy    *accessPolicy
 
 	local bool
 }
@@ -153,7 +155,14 @@ func (s *Server) issueAccessCode(policy *accessPolicy, own string, local bool) (
 		return AccessCodeState{}, fmt.Errorf("access code: %w", err)
 	}
 	life := s.accessCodeLife()
-	c := &accessCode{id: hex.EncodeToString(idRaw[:]), hash: sha256.Sum256([]byte(secret)), expires: s.clock().Add(life), policy: policy, local: local}
+	c := &accessCode{
+		id:        hex.EncodeToString(idRaw[:]),
+		hash:      sha256.Sum256([]byte(secret)),
+		normRunes: utf8.RuneCountInString(secret),
+		expires:   s.clock().Add(life),
+		policy:    policy,
+		local:     local,
+	}
 	s.accessCode.Store(c)
 
 	if s.auth.Load() != policy {
@@ -161,6 +170,18 @@ func (s *Server) issueAccessCode(policy *accessPolicy, own string, local bool) (
 		return AccessCodeState{}, ErrAccessCodeStale
 	}
 	return AccessCodeState{ID: c.id, Code: shown, ExpiresAt: c.expires.UTC().Format(time.RFC3339), Seconds: int(life / time.Second), Own: isOwn}, nil
+}
+
+func (s *Server) ActiveAccessCodeDigest() (hash [sha256.Size]byte, normRunes int, ok bool) {
+	p := s.auth.Load()
+	cur := s.accessCode.Load()
+	if p == nil || !p.required || p.hash == "" || cur == nil || cur.policy != p || cur.normRunes < AccessCodeLength {
+		return [sha256.Size]byte{}, 0, false
+	}
+	if !s.clock().Before(cur.expires) {
+		return [sha256.Size]byte{}, 0, false
+	}
+	return cur.hash, cur.normRunes, true
 }
 
 func (s *Server) cancelAccessCode(id string) {

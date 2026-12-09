@@ -1,11 +1,13 @@
+import * as settingsPage from '../settings.js';
 import { provOpen, provResult } from '../settings.js';
 import { cfgField, listKey, live } from './parts.js';
 import { effortName } from '../../components/reply-box/reply-box.js';
 import { asking, captureEdits, dot, editorFields, fieldKey, fieldValue, prov, provBroken, savebarHTML, setConfigResult, speechAdd } from './save.js';
-import { nameOf, statusWords } from './modelwords.js';
+import { nameOf, statusWords, providerForField } from './modelwords.js';
 import { asked, draft, edits } from './state.js';
 import { credentialExpired, credentialInHand, signInProgress, signInUnmetRow, signInWanted } from '../../signin.js';
 import WM from '../../strings/settings-model.js';
+import technicalWords from '../../strings/settings-technical-forms.js';
 import { S } from '../../state.js';
 import { $, esc, fill, loadingCard } from '../../util.js';
 import { send } from '../../ws.js';
@@ -38,8 +40,7 @@ export function submittedEditor(section, root) {
     choice: section === 'speech' ? { ...draft } : dir ? draft[dir] : null, owner: provOpen };
 }
 function modelField(id, providerName, current) {
-  const p = S.providers.find(x => x.name === providerName) ||
-            S.providers.find(x => x.default) || null;
+  const p = providerForField(S.providers, providerName);
   const models = providerModels(p);
   const placeholder = p && p.default_model ? 'Default: ' + p.default_model : 'Search or enter a model';
   const off = p ? '' : ' hidden';
@@ -55,6 +56,7 @@ function contextSummary(llm) {
   const source = llm.prompt_budget_source || '';
   const figure = llm.context_length || llm.prompt_budget || 0;
   if (!source || !figure) return esc(llm.context_length || '—');
+  if (source === 'fallback' && llm.context_length > 0) return esc(llm.context_length) + ' (too small once the maximum output and a safety margin are set aside: the default ' + esc(llm.prompt_budget || '—') + " is used; check the provider's context length and maximum output)";
   if (source === 'fallback') return esc(figure) + ' (fallback — set context length on the provider)';
   return esc(figure) + ' (' + esc(source) + ')';
 }
@@ -106,6 +108,17 @@ export function chooseEffort(sel, root) {
   syncEffort(root);
 }
 const hintHTML = text => '<div class="muted settings-model__note">' + esc(text) + '</div>';
+function failoverHTML(c) {
+  const list = c.llm.failover || [];
+  if (!list.length) return '';
+  return '<div class="settings-model__failover" data-failover style="margin-top:8px">' +
+    '<div class="f" style="font-family:var(--mono)">llm.failover</div>' +
+    '<ol style="margin:4px 0 4px 20px;padding:0">' + list.map(f =>
+      '<li><span style="font-family:var(--mono)">' + esc(f.provider) + (f.model ? ' / ' + esc(f.model) : '') + '</span>' +
+      (f.problem ? ' <span style="color:#c0392b">' + esc(f.problem) + '</span>' : '') + '</li>').join('') + '</ol>' +
+    '<div class="muted settings-model__hint">' + esc(W.failoverCovers) + '</div></div>';
+}
+
 function moreHTML(c) {
   const name = nameOf(), retryDefault = c.llm.refused_retry_max_default;
   const effort = effortHTML(effortChoice());
@@ -148,6 +161,7 @@ export function substrateHTML(c) {
     '<h3 class="sr-only" id="m-model">' + esc(W.modelSection) + '</h3>' +
     '<div class="settings-model__fields">' + provSel + modelField('cfg-model', shownProvider, c.llm.model) + '</div>' +
     failed +
+    failoverHTML(c) +
     moreHTML(c) +
     aboutHTML(resolved + capabilitiesHTML(c.llm.capabilities) +
       '<div style="font-size:11.5px;color:var(--faint);margin-top:8px">providers.json owns the provider data; this card points at an entry. Endpoint, key, context/output budgets, REASONING EFFORT, and THINKING mode are edited on the entry in the Providers section. A substrate change applies only after the candidate completes a real inference request.</div>') +
@@ -253,6 +267,11 @@ export function readySpeechService(section, name, key, baseURL, ch, editor = sub
 
 function provRowNote(p) {
   const bits = [];
+  const fields = p.differing_format_options || [];
+  if (fields.length) {
+    const words = fields.length > 1 ? technicalWords.formattedOptionsDiffer : technicalWords.formattedOptionDiffers;
+    bits.push(esc(fill(words, { fields: fields.join(' and ') })) + ' ' + esc(technicalWords.changeFormattedOptions));
+  }
   if (p.preselect && p.preselect_why) bits.push(esc(p.preselect_why));
   const ci = p.credential_info;
   if (ci && !ci.error) {
@@ -268,7 +287,7 @@ function provRowNote(p) {
 }
 
 function providerEditor(p, tag) {
-
+  const keyRefusal = settingsPage.provKeyRefusal ?? null;
   const storedKey = !!(p && p.has_key);
   let keepKey = storedKey;
   p = p || {};
@@ -287,6 +306,9 @@ function providerEditor(p, tag) {
     capabilitiesHTML(p.capabilities) +
 
     cfgField('pv-key-' + tag, 'API KEY (ENTER TO REPLACE' + (storedKey ? ', ONE STORED' : ', NONE STORED') + ')', '', 'password') +
+    (keyRefusal && keyRefusal.owner === (tag === 'new' ? NEW_PROVIDER : p.name)
+      ? '<div class="err" id="pv-key-err-' + tag + '" data-key-refusal="pv-key-' + tag + '" role="alert" data-announce>' + esc(keyRefusal.text) + '</div>'
+      : '') +
     (storedKey ? '<label class="f" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pv-keepkey-' + tag + '"' + (keepKey ? ' checked' : '') + '> KEEP STORED KEY WHEN BLANK</label>' : '') +
     credentialField('pv-cred-' + tag, p.credential || '', p.credential_info) +
     '<details style="margin-top:10px"><summary style="cursor:pointer;color:var(--dim);font-size:12px">Advanced serving settings</summary>' +
@@ -310,7 +332,10 @@ function providerEditor(p, tag) {
 
 function signInRow(p) {
   const progress = signInProgress(p.signin, 'provider', p.name);
-  if (!signInWanted(p, S.skipSignInWithValidToken !== false)) return progress ? '<div class="signin">' + progress + '</div>' : '';
+  if (!signInWanted(p, S.skipSignInWithValidToken !== false)) {
+    return '<div class="signin">' + progress +
+      '<button class="btn ghost" data-prov-signin="' + esc(p.name) + '" data-prov-signin-other>' + esc(WM.signInOtherAccount) + '</button></div>';
+  }
   return '<div class="signin">' + progress +
     '<button class="btn" data-prov-signin="' + esc(p.name) + '">Sign in with ' + esc(p.name.replace(/\s*\(.*\)\s*$/, '')) + '</button>' +
     (p.signin && p.signin.status === 'pending' ? '<button class="btn ghost" data-prov-signin-cancel="' + esc(p.name) + '">' + esc(WM.signInCancel) + '</button>' : '') + '</div>';
@@ -436,7 +461,7 @@ export function providersHTML() {
       if (p.chat === false) return '';
       const open = provOpen === p.name;
       const status = p.local && p.status === 'unreachable' ? 'not_running' : p.status;
-      let row = '<div class="settings-access__row settings-model__prov' + (drawn++ ? ' settings-model__prov--next' : '') + '" data-prov-row="' + i + '">' +
+      let row = '<div class="settings-access__row settings-model__prov' + (drawn++ ? ' settings-model__prov--next' : '') + '" data-key="prov-row-' + esc(p.name) + '" data-prov-row="' + i + '" data-prov-name="' + esc(p.name) + '">' +
         '<div class="settings-access__row-words">' +
         '<span class="settings-access__h4 settings-model__name">' + dot(status) + esc(p.name) + (p.default ? ' ✓' : '') + '</span>' +
         '<span class="settings-access__hint">' + esc(providerState(p, status)) + '</span>' +
@@ -444,11 +469,13 @@ export function providersHTML() {
         (p.default_model ? ' · ' + esc(p.default_model) : '') +
         (p.local ? '' : ' · ' + esc(modelCount((p.models || []).length))) + '</span>' +
         provRowNote(p) + '</div>' +
-        '<button type="button" class="c-button" data-prov-manage="' + i + '" data-keep-press="provider:' + esc(p.name) + '" aria-expanded="' + open + '">' + esc(W.manage) + '</button></div>';
+        '<button type="button" class="c-button" data-key="prov-manage-' + esc(p.name) + '" data-prov-manage="' + i + '" data-prov-name="' + esc(p.name) + '" data-keep-press="provider:' + esc(p.name) + '" aria-expanded="' + open + '">' + esc(W.manage) + '</button></div>';
       if (open) row += providerEditor(p, String(i));
       return row;
     }).join('');
-  if (chatRows) html += chatRows;
+  if (S.providersError) {
+    html += '<div class="config-result err" data-providers-error role="alert">' + esc(fill(W.providersUnreadable, { reason: S.providersError })) + '</div>';
+  } else if (chatRows) html += chatRows;
   else if (S.providers.length) html += '<div class="empty">no chat providers — add one below</div>';
   else html += '<div class="empty">no providers — add one below</div>';
   if (speechOnly.length) {

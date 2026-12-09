@@ -710,10 +710,13 @@ func (s pluginSource) whose(ctx context.Context, kind, text string, failed error
 func (s pluginSource) probe(ctx context.Context, kind string) (pluginhost.CheckResult, bool) {
 	for _, c := range s.ap.Embeddings.ProbeChecks() {
 		if c.Kind == kind {
-			lanes := pluginhost.CheckLanes{Embed: func(ctx context.Context, kind, text string) ([]float32, error) {
-				got, err := s.ask(ctx, kind, text)
-				return got.Vector, err
-			}}
+			lanes := pluginhost.CheckLanes{
+				Embed: func(ctx context.Context, kind, text string) ([]float32, error) {
+					got, err := s.ask(ctx, kind, text)
+					return got.Vector, err
+				},
+				EmbedBound: s.deadline,
+			}
 			return pluginhost.RunChecks(ctx, []packagefmt.Check{c}, lanes, nil)[0], true
 		}
 	}
@@ -743,15 +746,35 @@ func ofTheText(err error) error {
 	return err
 }
 
+var errMeaningCallDeadline = errors.New("meaning source call deadline exceeded")
+
 func (s pluginSource) ask(ctx context.Context, kind, text string) (pluginhost.Embedded, error) {
 	deadline := s.deadline(kind)
 	s.a.gateOf(s.ap).sent(deadline)
-	ctx, cancel := context.WithTimeout(ctx, deadline)
+	callCtx, cancel := context.WithTimeoutCause(ctx, deadline, errMeaningCallDeadline)
 	defer cancel()
-	got, err := s.ap.Embeddings.Ask(ctx, s.a.toolReg, s.ap, kind, text)
+	got, err := s.ap.Embeddings.Ask(callCtx, s.a.toolReg, s.ap, kind, text)
 	var failed *pluginhost.EmbedCallError
-	if errors.As(err, &failed) && failed.Said != "" {
-		logsink.Warn("memory.refusal", "the source of vectors %s gave no vector for a %s (%s); it said: %s", s.ap.ID, kind, failed.Kind, logsink.Preview(failed.Said))
+	if errors.As(err, &failed) {
+		if failed.Kind == pluginhost.EmbedTimedOut {
+			cause := context.Cause(callCtx)
+			switch {
+			case errors.Is(cause, errMeaningCallDeadline):
+				if failed.Bound == 0 {
+					failed.Bound = deadline
+				}
+			case errors.Is(callCtx.Err(), context.Canceled) || errors.Is(failed, context.Canceled):
+				failed.CallerCanceled = true
+			case errors.Is(callCtx.Err(), context.DeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded):
+				if failed.Bound == 0 {
+					failed.Bound = deadline
+				}
+				failed.CallerDeadline = true
+			}
+		}
+		if failed.Said != "" {
+			logsink.Warn("memory.refusal", "the source of vectors %s gave no vector for a %s (%s); it said: %s", s.ap.ID, kind, failed.Kind, logsink.Preview(failed.Said))
+		}
 	}
 	return got, err
 }

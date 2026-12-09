@@ -53,6 +53,8 @@ type Pending struct {
 	Since string               `json:"since"`
 	Work  pluginhost.StoreWork `json:"work"`
 	Adopt *pluginhost.Adoption `json:"adopt,omitempty"`
+
+	DiskFloor *pluginhost.DiskFloor `json:"disk_floor,omitempty"`
 }
 
 func (s *State) stateMembers() []struct {

@@ -43,7 +43,7 @@ func (s *Store) ReplayAll(source EventSource) (retErr error) {
 		}
 	}()
 
-	if err := s.replayInTransaction(source, nil); err != nil {
+	if err := s.replayInTransaction(source, nil, nil); err != nil {
 		return err
 	}
 
@@ -62,7 +62,7 @@ const (
 	replayUnnamedPayloadReason = "replay record %d holds a payload its entry does not name"
 )
 
-func (s *Store) replayInTransaction(source EventSource, expected *MirrorHead) error {
+func (s *Store) replayInTransaction(source EventSource, expected *MirrorHead, processed *uint64) error {
 
 	if _, err := s.h().Exec("PRAGMA defer_foreign_keys = ON"); err != nil {
 		return fmt.Errorf("defer foreign keys for replay: %w", err)
@@ -93,6 +93,9 @@ func (s *Store) replayInTransaction(source EventSource, expected *MirrorHead) er
 					return fmt.Errorf("materialize failed at seq %d: %w", evt.Seq, err)
 				}
 				return &ReplayRefusedError{Seq: evt.Seq, Type: evt.Type, Err: err}
+			}
+			if processed != nil {
+				*processed++
 			}
 			return nil
 		}); err != nil {

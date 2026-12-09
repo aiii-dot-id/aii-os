@@ -192,7 +192,7 @@ func provePreferenceBeforeMaterial(t *testing.T, constraint string) {
 	opts := &Options{Roots: roots, WorkerBinary: "unused-before-start", PathLimit: 1<<15 - 1, ResourceFacts: func(context.Context) (pluginfacility.Availability, error) { return room, nil },
 		RuntimeLimits: operator}
 	if constraint == "disk" {
-		opts.FreeDisk = func(string) (int64, error) { return diskMargin + 1<<30, nil }
+		opts.FreeDisk = func(string) (int64, int64, error) { return DefaultDiskFloorCapBytes + 1<<30, 0, nil }
 	}
 	if extent {
 		opts.HostVersion = packagefmt.RuntimeExtentMinHost

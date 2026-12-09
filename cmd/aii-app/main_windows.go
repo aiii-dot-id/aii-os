@@ -64,7 +64,10 @@ func run(startup bool, slotDir string) error {
 	if _, err := os.Stat(aii); err != nil {
 		return fmt.Errorf("aii.exe is missing from this installation: %w", err)
 	}
+	return launchWith(aii, startup, slotDir)
+}
 
+func launchWith(aii string, startup bool, slotDir string) error {
 	root, err := install.Root()
 	if err != nil {
 		return err
@@ -73,11 +76,14 @@ func run(startup bool, slotDir string) error {
 	if slotDir == "" {
 
 		var created bool
+		var notes []string
 		n, created, err = firstSlot(root, func() error {
 
 			initCmd := exec.Command(aii, "init")
 			consolewin.Hide(initCmd)
-			if out, err := initCmd.CombinedOutput(); err != nil {
+			var out []byte
+			var err error
+			if notes, out, err = runInit(initCmd); err != nil {
 
 				var exit *exec.ExitError
 				if errors.As(err, &exit) && exit.ExitCode() == install.ExitNotServing {
@@ -90,6 +96,8 @@ func run(startup bool, slotDir string) error {
 		if err != nil {
 			return err
 		}
+
+		defer showNotes(notes)
 		slotDir = filepath.Join(root, install.SlotName(n))
 		if created {
 
@@ -168,7 +176,7 @@ func openWhenServing(slotDir string, port int, startup bool, openURL func(string
 		if msg == "" {
 			msg = "see " + filepath.Join(slotDir, "log", "aii.log")
 		}
-		return fmt.Errorf("%v:\n\n%s", err, msg)
+		return fmt.Errorf("%v%s:\n\n%s", err, restartCommands(ns, slotDir), msg)
 	}
 	if err != nil {
 		return err
@@ -200,6 +208,11 @@ func alert(msg string) {
 func tell(title, msg string) {
 	fmt.Fprintln(os.Stderr, title+": "+msg)
 	_ = boxCommand(boxScript, title, msg).Run()
+}
+
+func tellStarted(title, msg string) {
+	fmt.Fprintln(os.Stderr, title+": "+msg)
+	_ = boxCommand(boxScript, title, msg).Start()
 }
 
 const boxScript = "Add-Type -AssemblyName PresentationFramework; [void][System.Windows.MessageBox]::Show($env:AII_BOX_TEXT, $env:AII_BOX_TITLE)"

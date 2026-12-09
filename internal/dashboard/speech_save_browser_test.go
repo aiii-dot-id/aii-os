@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -69,7 +67,9 @@ run(()=>{
  S.identityExists=true;S.providersLoaded=true;S.providers=[];
  S.config={llm:{},speech:{stt:{provider:'Heard',model:'',language:'',monthly_minutes:0},tts:{provider:'Spoken',model:'',voice:'',monthly_characters:0},services:[svc('Heard','stt'),svc('Spoken','tts')]}};
  S.openSettings('speech');
- el('sp-key-stt').value='fixture-heard';el('sp-key-tts').value='fixture-spoken';
+ // What a person's typing fires after the value changes.
+ const type=(id,v)=>{el(id).value=v;el(id).dispatchEvent(new Event('input',{bubbles:true}));};
+ type('sp-key-stt','fixture-heard');type('sp-key-tts','fixture-spoken');
  document.querySelector('[data-save="speech"]').click();
  assert(action().type==='speech_service'&&action().provider==='Heard'&&configs().length===0,'first provider preparation missing');
  S.providers.push({name:'Heard',has_key:true});acceptProviderSave(action().request_id);

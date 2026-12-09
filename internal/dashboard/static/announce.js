@@ -1,3 +1,5 @@
+import { morphHTML } from './dom.js';
+
 let sameTask = false;
 export function announce(text) {
   const region = document.getElementById('announce');
@@ -21,6 +23,7 @@ const said = root => new Set([...root.querySelectorAll('[data-announce]')].map(e
 
 export function renderInto(root, html, quiet = false) {
   const before = said(root);
-  root.innerHTML = html;
-  if (!quiet) announce([...said(root)].filter(text => !before.has(text)).join(' '));
+  morphHTML(root, html, quiet ? null : () => {
+    announce([...said(root)].filter(text => !before.has(text)).join(' '));
+  });
 }

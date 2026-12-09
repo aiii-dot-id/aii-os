@@ -195,26 +195,11 @@ final class TimeWakeScheduler: NSObject, MobileWakeSchedulerProtocol {
     }
 
     private func handleWake(_ task: BGTask, resubmitRefresh: Bool) {
-        let done = NSLock()
-        var completed = false
-        let complete: (Bool) -> Void = { ok in
-            done.lock(); defer { done.unlock() }
-            if !completed { completed = true; task.setTaskCompleted(success: ok) }
-        }
-        task.expirationHandler = { complete(false) }
-        runtimeQueue.async {
-            let runtime = self.startIfAbsent()
-            self.lock.lock(); let t = self.target; self.lock.unlock()
-            runtime?.timeWake()
-            if resubmitRefresh {
-                if let t = t, t > Date() {
-                    self.submit(earliest: t)
-                } else {
-                    self.submit(earliest: nil)
-                }
-            }
-            complete(runtime != nil)
-        }
+        WakeRunner.handle(task, resubmitRefresh: resubmitRefresh, seams: WakeSeams(
+            enqueue: { work in self.runtimeQueue.async(execute: work) },
+            start: { self.startIfAbsent() },
+            target: { self.lock.lock(); defer { self.lock.unlock() }; return self.target },
+            submit: { earliest in self.submit(earliest: earliest) }))
     }
 }
 
@@ -223,7 +208,7 @@ final class IOSForegroundHold: NSObject, MobileForegroundNeedListenerProtocol {
     private var task: UIBackgroundTaskIdentifier = .invalid
     private var stopWork: DispatchWorkItem?
 
-    func need(_ active: Bool, reason: String?) {
+    func need(_ active: Bool, reason: String?, need: Int64) {
         DispatchQueue.main.async {
             self.stopWork?.cancel()
             self.stopWork = nil
@@ -251,3 +236,6 @@ final class IOSForegroundHold: NSObject, MobileForegroundNeedListenerProtocol {
         }
     }
 }
+
+extension BGTask: WakeTask {}
+extension MobileRuntime: WakeRuntime {}

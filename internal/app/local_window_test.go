@@ -13,10 +13,10 @@ func TestALocalServerSaysTheWindowItRunsWith(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		model  string
-		routes map[string]string // path -> body; any other path is a 404
+		routes map[string]string
 		local  bool
 		want   int
-		asked  []string // the window routes that must not have been asked
+		asked  []string
 	}{
 		{"llama.cpp", "qwen3-8b-q4.gguf", map[string]string{
 			"/v1/models": `{"object":"list","data":[{"id":"qwen3-8b-q4.gguf","object":"model","owned_by":"llamacpp","meta":{"vocab_type":2,"n_ctx_train":131072}}]}`,
@@ -65,13 +65,13 @@ func TestALocalServerSaysTheWindowItRunsWith(t *testing.T) {
 				}
 				io.WriteString(w, body)
 			}))
-			defer srv.Close()
+			t.Cleanup(srv.Close)
 			dir := t.TempDir()
 			writeTestProviders(t, dir, providerEntry{Name: "Mine", APIType: "openai", URL: srv.URL + "/v1", APIKey: "local-key",
 				DefaultModel: tc.model, MaxOutputTokens: 1024, Local: tc.local, Default: true})
 			block := LLMConfig{Provider: "Mine", Model: tc.model}
 			a := resolverApp(dir, block)
-			t.Cleanup(a.bgCancel)
+			t.Cleanup(func() { stopAppBackground(t, a) })
 			reg, err := a.loadProviders()
 			if err != nil {
 				t.Fatal(err)

@@ -109,7 +109,7 @@ func TestCheckNowRefusesAnOverlappingRun(t *testing.T) {
 	waitDone(t, done2)
 }
 
-// 5. With automatic off — the default — an available update is reported
+// 5. With automatic explicitly turned off, an available update is reported
 // and NOTHING is downloaded or installed.
 func TestCheckNowDoesNotApplyWhenAutomaticIsOff(t *testing.T) {
 	release := make(chan struct{})

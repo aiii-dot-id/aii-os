@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -10,27 +8,6 @@ import (
 	"time"
 )
 
-// THEIR VOICE HOLDS ONLY THEIR WORDS (spec section 6a; steps 4 and 6). On
-// the real page, for one fixture identity, on every view the registry
-// names and in Search: every element set in the voice font holds text
-// equal to a field the identity wrote and the server sent (a reply, a
-// question, a belief, an experience, an intention, the charter, the
-// portrait, a record entry's words, their name). Each of those strings is
-// passed through T() where the fixture sends it; nothing else counts as
-// theirs. The fixture also sends words that are not theirs (your messages,
-// a host's question, the brief a reflection pass writes, your words quoted
-// beside the charter, your words kept verbatim as their testimony), so a
-// voice set on any of those fails here. Beyond the views: what they
-// recalled for a cue, a belief's Why? trail, and the conversation with their note
-// kept, whose sentences are theirs and whose sources and lines are the
-// page's.
-//
-// The face is read from the note's own text, and every stylesheet the page
-// ships is served: a sheet left unserved would drop the voice font and
-// pass this test on nothing. Each view where the fixture puts their words
-// must show at least that many elements in the voice, so an empty walk is
-// a failure, not a pass. Hidden elements count: a voice element is theirs
-// whether or not it is open.
 const theirVoicePageJS = `import { report, until } from '/__harness.js';
 import { S } from '/state.js';
 const sockets = window.__sockets, sent = window.__sent;
@@ -50,7 +27,7 @@ const T = s => { theirs.add(plain(s)); return s; };
 const now = new Date().toISOString(), day = 86400000;
 const ago = d => new Date(Date.now() - d * day).toISOString();
 
-const stats = { name: T('Mira'), version: 'test', build: 'test', ledger_seq: 106, lifetime_ticks: 1, belief_count: 3, intention_count: 1, experience_count: 3, reflection_count: 0 };
+const stats = { born: true, name: T('Mira'), version: 'test', build: 'test', ledger_seq: 106, lifetime_ticks: 1, belief_count: 3, intention_count: 1, experience_count: 3, reflection_count: 0 };
 const identity = {
   synthesis: T('I work on writing and on the build.'),
   charter: T('I will be straight with you.'),
@@ -74,7 +51,7 @@ const identity = {
 ['Two deploys went wrong without staging.', 'A deploy can go straight to production.', 'I learned the grant letter wants a summary first.'].forEach(T);
 
 const words = (n, role, content) => ({ id: 'w' + n, sequence: String(n), kind: 'message', role, content, turn_id: 't' + n, recorded_at: now, details: {} });
-const held = [words(1, 'operator', 'Hello there, this is Avery.'), words(2, 'resident', T('Good morning. The draft is **done**.')),
+const held = [words(1, 'operator', 'Hello there, this is Alder.'), words(2, 'resident', T('Good morning. The draft is **done**.')),
   words(3, 'operator', 'Thanks, send it on.'), words(4, 'resident', T('You are welcome.'))];
 const answered = new Set();
 function readBack() {
@@ -183,9 +160,12 @@ async function run() {
     claims: [{ sentence: T('I shipped the parser.'), entries: ['12'], outcomes: [] }, { sentence: T('The email to Ola did not go out.'), entries: [], outcomes: ['e1'] }],
     not_succeeded: [{ id: 'e1', kind: 'tool_result', outcome: 'failed', summary: 'send_email: to Ola', at: now }] } }) });
   ['Good morning.'].forEach(T);
-  location.hash = '#/chat'; await soft(() => S.view === 'chat' && document.querySelector('#chat-note .c-note__voice'), 5000);
-  check(document.querySelector('#chat-note .c-note__voice'), 'the conversation did not draw their note at its head');
-  walk('#/chat, their note', 4);
+  location.hash = '#/chat'; await soft(() => S.view === 'chat' && document.querySelector('#chat-note a.chat-head__note-link'), 5000);
+  check(document.querySelector('#chat-note a.chat-head__note-link') && !document.querySelector('#chat-note .c-note__voice'), 'the conversation did not draw only the compact note link');
+  walk('#/chat, compact note link', 3);
+  location.hash = '#/note'; await soft(() => S.view === 'note' && document.querySelector('#view-note .c-note__voice'), 5000);
+  check(document.querySelector('#view-note .c-note__voice'), 'the note page did not draw their note');
+  walk('#/note, their note', 2);
 
   // Search: the beliefs it finds are set in their voice, the rest is not.
   location.hash = '#/chat'; await soft(() => S.view === 'chat', 5000);
@@ -206,7 +186,7 @@ run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e)));
 `
 
 func TestTheirVoiceHoldsOnlyTheirWords(t *testing.T) {
-	// Every stylesheet the page ships, so no voice rule goes unloaded.
+
 	var styles []string
 	if err := fs.WalkDir(staticFS, "static", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".css") {

@@ -32,10 +32,9 @@ func echoTail(t *testing.T, dir string, seq uint64, hash string) {
 // it made the snapshot say of itself that it had been cut. Here the anchor
 // lands in exactly that window.
 func TestAnAnchorDuringTheCopyDoesNotReachTheSnapshotsTail(t *testing.T) {
-	// The database in a directory of its own: the tail stands beside the
-	// LEDGER, where the anchorer writes it, and the pass once looked for it
-	// beside the database.
-	a, _, keyPath := maintAppWithDatabaseIn(t, "db")
+	// The witness advances in the middle of a capture from the supported
+	// private layout. The split layout is covered by the pre-capture refusal.
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	srcDir := filepath.Dir(cfg.Identity.LedgerPath)
 	appendFixtureEvent(t, a, keyPath, "exp_before")
@@ -67,7 +66,7 @@ func TestAnAnchorDuringTheCopyDoesNotReachTheSnapshotsTail(t *testing.T) {
 	if len(snaps) != 1 {
 		t.Fatalf("AN ANCHOR DURING THE COPY COST THE DAY'S SNAPSHOT: %v", snaps)
 	}
-	snap := filepath.Join(a.backupsDir(cfg), snaps[0])
+	snap := openFixtureSnapshot(t, a, a.backupsDir(cfg), snaps[0])
 	tail, err := witness.ReadLocalTail(snap)
 	if err != nil || tail == nil {
 		t.Fatalf("the snapshot carries no tail: %v", err)

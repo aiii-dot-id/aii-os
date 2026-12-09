@@ -3,6 +3,7 @@ import { limitDrafted } from '../parts.js';
 import { edits } from '../state.js';
 import { S } from '../../../state.js';
 import { esc, fill, h } from '../../../util.js';
+import { morphHTML, patchChildren, markClean } from '../../../dom.js';
 import W from '../../../strings/settings-technical-forms.js';
 
 const drafted = new Map();
@@ -52,9 +53,9 @@ function press() {
   drawBar();
 }
 function discard() {
-  for (const key of drafted.keys()) edits.delete(key);
+  for (const key of drafted.keys()) { const el = edits.get(key); if (el) markClean(el); edits.delete(key); }
   drafted.clear(); pending.clear(); wrongOn.clear(); clearLimitDraft(); setConfigResult(null);
-  if (isOpen()) { open.root.technicalDrawn = null; open.root.replaceChildren(); }
+  if (isOpen()) { markClean(open.root); open.root.technicalDrawn = null; patchChildren(open.root); }
   S.renderTechnical?.();
   drawBar();
 }
@@ -73,7 +74,7 @@ export function drawBar() {
   el.hidden = !n && !answer;
   const said = el.querySelector('.technical-savebar__said');
   const words = answer || esc(n === 1 ? W.changeOne : fill(W.changeMany, { n }));
-  if (said.innerHTML !== words) said.innerHTML = words;
+  morphHTML(said, words);
   const save = el.querySelector('[data-save]'), away = el.querySelector('[data-discard]');
   const held = el.contains(document.activeElement) && document.activeElement !== said;
   save.setAttribute('aria-disabled', String(configBusy()));

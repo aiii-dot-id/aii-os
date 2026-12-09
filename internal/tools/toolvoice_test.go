@@ -18,6 +18,7 @@ import (
 // INSTEAD of the output, and the reasons are gone.
 func TestFailingCommandKeepsItsOutput(t *testing.T) {
 	bt := &ShellTool{timeout: 10 * time.Second, sandbox: t.TempDir()}
+	t.Cleanup(func() { _, _ = bt.left.end(0) })
 	// The CLAIM is platform-neutral — a command that ran, failed, and
 	// said why must reach the identity with both its output and its
 	// status. Its SPELLING is not: `>&2` is a parse error in PowerShell
@@ -54,6 +55,7 @@ func TestNoMatchIsAnAnswerNotAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	bt := &ShellTool{timeout: 10 * time.Second, sandbox: dir}
+	t.Cleanup(func() { _, _ = bt.left.end(0) })
 	search := "grep"
 	if runtime.GOOS == "windows" {
 		search = "findstr"
@@ -84,6 +86,7 @@ func TestNoMatchIsAnAnswerNotAFailure(t *testing.T) {
 // failure look like a result.
 func TestACommandThatCannotRunIsStillAnError(t *testing.T) {
 	bt := &ShellTool{timeout: 10 * time.Second, sandbox: filepath.Join(t.TempDir(), "does-not-exist")}
+	t.Cleanup(func() { _, _ = bt.left.end(0) })
 	res, err := bt.Execute(context.Background(), map[string]any{"command": "echo hi"})
 	if err != nil {
 		t.Fatal(err)

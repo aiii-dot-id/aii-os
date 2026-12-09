@@ -113,7 +113,7 @@ func (b *Binding) resolveAuthProfile(ctx context.Context, pol policySnapshot, na
 			detail: fmt.Sprintf("auth_profile requires a review-proven tier; %s is not", b.tier)}
 	}
 	admitted := false
-	for _, h := range pol.grant(b.pluginID).CredentialHandles {
+	for _, h := range b.grant(pol).CredentialHandles {
 		if h == name {
 			admitted = true
 			break
@@ -313,36 +313,29 @@ func (h *Host) profileSource(name string, profile AuthProfile, params oauth.OAut
 	if src, ok := h.oauthSrc[key]; ok {
 		return src, nil
 	}
-	tu, err := url.Parse(params.TokenURL)
-	if err != nil || tu.Scheme != "https" || tu.Host == "" {
+	th, tp, ok := oauth.ParseHTTPSAuthority(params.TokenURL)
+	if !ok {
 		return nil, &outcome{status: statusDenied, reason: reasonAuthInvalid, detail: "the token endpoint must be an https URL"}
 	}
-	th, tp := urlHostPort(tu)
 	base := h.cfg.Guard
 	if base == nil {
 		base = firewall.FetchGuard
 	}
 	guard := func(ctx context.Context, raw string) error {
-		if gerr := base(ctx, raw); gerr != nil {
-			return gerr
+		gh, gp, gok := oauth.ParseHTTPSAuthority(raw)
+		if !gok || gh != th || gp != tp {
+			return fmt.Errorf("%w: a token refresh dials only its https authority (%s:%d)", firewall.ErrEgressBlocked, th, tp)
 		}
-		gu, perr := url.Parse(raw)
-		if perr != nil {
-			return fmt.Errorf("%w: unparseable token endpoint", firewall.ErrEgressBlocked)
-		}
-		gh, gp := urlHostPort(gu)
-		if !strings.EqualFold(gh, th) || gp != tp {
-			return fmt.Errorf("%w: a token refresh dials only its authority (%s:%d)", firewall.ErrEgressBlocked, th, tp)
-		}
-		return nil
+		return base(ctx, raw)
 	}
 	path, owned := profile.TokenPath(h.cfg.ProfilesDir)
 	var src *oauth.Source
+	var err error
 	switch {
 	case path == "":
 		return nil, oauthDenial(name, os.ErrNotExist)
 	case owned:
-		src, err = oauth.NewProfileSource(path, params, firewall.GuardedClient(30*time.Second, guard, h.cfg.Transport))
+		src, err = oauth.NewProfileSource(path, params, firewall.GuardedClientDialing(30*time.Second, guard, firewall.URLDialGuard(base), h.cfg.Transport))
 	default:
 		src, err = oauth.NewConfigured(oauth.KindFilePrefix+path, params)
 	}

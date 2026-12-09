@@ -1,14 +1,12 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
 func TestTheNotesCardCopiesOnlyWhenPressedAndSaysWhatTheHostDid(t *testing.T) {
-	page := substratePageMarkup + `<script type="module">
+	page := permissionsPageMarkup + `<script type="module">
 import { S } from './state.js';
 import { connect } from './ws.js';
-import { renderSettings } from './views/settings.js';
+import { renderPlugins } from './views/plugins.js';
 import { assert, run } from './__harness.js';
 ` + offerSettingsJS + `run(() => {
  const sockets=[];
@@ -18,17 +16,20 @@ import { assert, run } from './__harness.js';
    send(bytes){this.frames.push(JSON.parse(bytes));}
    recv(frame){this.onmessage({data:JSON.stringify(frame)});}
  };
- S.view='settings';S.identityExists=true;S.providersLoaded=true;S.config={llm:{}};
+ S.view='plugins';S.identityExists=true;S.providersLoaded=true;S.config=` + permissionsPageConfigJS + `;S.tools=[];
  connect();const socket=sockets.at(-1);socket.readyState=1;socket.onopen();
  const el=id=>document.getElementById(id), one=sel=>document.querySelector(sel);
  const card=()=>one('[data-agent-notes]');
  const asked=()=>socket.frames.filter(f=>f.type==='agent_notes_copy');
  const host=(notes,id,message)=>socket.recv({type:'sandbox',request_id:id,message,sandbox:{root:'/home',extra_roots:[],off:false,agent_notes:notes}});
- renderSettings();S.settingsSection('sandbox'); S.requestSettingsSection(); renderSettings();
+ renderPlugins();
  host({copied:false});
  assert(card() && el('notes-copy') && el('notes-copy').textContent==='Copy those notes','the card does not offer Copy those notes while no copy is there');
- for (const says of ['the notes other AI agents keep on this machine','by default Claude Code\u2019s, the Claude desktop app\u2019s and Codex\u2019s, or those of the stores set in genesis.agent_memory','the kinds the copy takes are copied, by default .md and .txt','never credentials, sessions or databases','not as their own memories','model’s provider'])
-   assert(card().textContent.includes(says),'the card does not say: '+says);
+ assert(card().getClientRects().length>0 && el('notes-copy').getClientRects().length>0,'the card or Copy notes button is hidden');
+ for (const says of ['the notes other AI agents keep on this machine','as files they can read with the tools they have','nothing in this release learns from them','by default Claude Code\u2019s, the Claude desktop app\u2019s and Codex\u2019s, or those of the stores set in genesis.agent_memory','the kinds the copy takes are copied, by default .md and .txt','never credentials, sessions or databases','not as their own memories','model’s provider'])
+   assert(card().innerText.includes(says),'the card does not show: '+says);
+ for (const banned of ['as a birth does','as a new identity\u2019s birth does'])
+   assert(!card().innerText.includes(banned),'the card still claims a birth copies notes: '+banned);
  { const said=document.getElementById(card().getAttribute('aria-describedby')||''); assert((card().querySelector('h3').title||(said&&said.textContent)||'').length>20,'the card’s heading has no sentence of its own'); }
  assert(asked().length===0,'the card asked for a copy before it was pressed');
 
@@ -57,17 +58,5 @@ import { assert, run } from './__harness.js';
  assert(one('[data-agent-notes-said]').textContent.includes('It is not known whether the notes were copied') && socket.frames.length===before,'a lost connection was not said, or the press was retried');
 });
 </script>`
-	ws, err := staticFS.ReadFile("static/ws.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	modules := wsPageModules(ws, []byte(`export const S={providers:[]};`))
-	for _, file := range []string{"views/settings.js", "util.js"} {
-		data, err := staticFS.ReadFile("static/" + file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		modules["/"+file] = data
-	}
-	runPageInEngines(t, page, modules)
+	runPageInEngines(t, page, permissionsPageModules(t))
 }

@@ -1,6 +1,7 @@
 
 import { S } from '../state.js';
 import { $, esc } from '../util.js';
+import { morphHTML, patchChildren, afterMorph } from '../dom.js';
 import { send } from '../ws.js';
 import { renderBeliefs } from './identity/beliefs.js';
 import WI from '../strings/identity.js';
@@ -119,17 +120,19 @@ export function renderMemory() {
     view = document.createElement('section'); view.id = 'beliefs-view'; view.className = 'beliefs';
     view.setAttribute('aria-label', WI.tabs.beliefs);
     rest = document.createElement('div'); rest.id = 'memory-rest';
-    st.replaceChildren(view, rest);
+    patchChildren(st, view, rest);
   }
   renderBeliefs();
   const id = S.identity;
-  if (!id) { rest.innerHTML = ''; return; }
+  if (!id) { morphHTML(rest, ''); return; }
   const html = meaningCard(id.meaning);
-  if (rest.dataset.html !== html) { rest.dataset.html = html; rest.innerHTML = html; }
-  const source = $('mem-source');
-  if (source) source.onchange = () => { asked = source.value; renderMemory(); };
-  const change = rest.querySelector('[data-mem-change]');
-  if (change) change.onclick = () => { const choice = asked; asked = null; send({ type: 'config_set', config: { 'memory.meaning_source': choice } }); renderMemory(); };
-  const keep = rest.querySelector('[data-mem-keep]');
-  if (keep) keep.onclick = () => { asked = null; renderMemory(); };
+  if (rest.dataset.html !== html) { rest.dataset.html = html; morphHTML(rest, html); }
+  afterMorph(rest, () => {
+    const source = $('mem-source');
+    if (source) source.onchange = () => { asked = source.value; renderMemory(); };
+    const change = rest.querySelector('[data-mem-change]');
+    if (change) change.onclick = () => { const choice = asked; asked = null; send({ type: 'config_set', config: { 'memory.meaning_source': choice } }); renderMemory(); };
+    const keep = rest.querySelector('[data-mem-keep]');
+    if (keep) keep.onclick = () => { asked = null; renderMemory(); };
+  });
 }

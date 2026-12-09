@@ -38,7 +38,7 @@ func TestAToolSwitchAnswersItsRequestAndTellsEveryPage(t *testing.T) {
 	} {
 		sendMsg(t, asker, refused)
 		if got := readMsg(t, asker); got.Type != "error" || got.RequestID != refused.RequestID {
-			t.Fatalf("a refused switch answered type=%q id=%q, want error/%s: the page reads an error with no id as a turn's", got.Type, got.RequestID, refused.RequestID)
+			t.Fatalf("a refused switch answered type=%q id=%q, want error/%s: the page needs the switch request's id", got.Type, got.RequestID, refused.RequestID)
 		}
 	}
 

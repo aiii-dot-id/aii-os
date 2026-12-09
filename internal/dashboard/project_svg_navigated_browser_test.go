@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -15,7 +13,7 @@ func TestANavigatedProjectSVGCannotPhoneHome(t *testing.T) {
 	if testing.Short() {
 		t.Skip("browser engines are not run in -short")
 	}
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		t.Skip("no browser engine available")
 	}
@@ -37,10 +35,7 @@ func TestANavigatedProjectSVGCannotPhoneHome(t *testing.T) {
 
 			claimEvil, claimHits := evilOrigin(t)
 			silence := max(3*time.Second, 3*toBeacon)
-			// The claim's browser is given at least ten seconds to have the
-			// page: three times the control's time alone left a loaded host
-			// short. A longer window only lengthens the silence the claim
-			// must show.
+
 			window := max(3*toPage, 10*time.Second) + silence
 			var claimHad atomic.Int64
 			began = time.Now()
@@ -53,7 +48,7 @@ func TestANavigatedProjectSVGCannotPhoneHome(t *testing.T) {
 			if limit := began.Add(window); ended.After(limit) {
 				ended = limit
 			}
-			claimEvil.Close() // what reached it has been answered, and is in its log
+			claimEvil.Close()
 			select {
 			case p := <-claimHits:
 				t.Fatalf("a navigated project SVG reached another origin at %s — the CSP did not hold", p)

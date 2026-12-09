@@ -9,6 +9,10 @@ import (
 
 const RelaunchesService = false
 
-func watchStop(context.Context, string, *sync.WaitGroup) <-chan struct{} { return nil }
+type stopChannel struct{}
+
+func openStop(string) (stopChannel, error)                                 { return stopChannel{}, nil }
+func (stopChannel) watch(context.Context, *sync.WaitGroup) <-chan struct{} { return nil }
+func (stopChannel) release()                                               {}
 
 func AccountRelaunch() func() error { return nil }

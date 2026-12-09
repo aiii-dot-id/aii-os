@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/continuity"
+	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 	"github.com/aiii-dot-id/aii-os/internal/install"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
@@ -39,20 +40,59 @@ func substratePlaces(cfg Config, home string) []*firewall.Rule {
 	return places
 }
 
-const configDirectoryLabel = "sub.config-directory"
+const configDirectoryLabel = tools.ShellConfigurationFolderPlace
 
 func shellSubstrateLabels(cfg Config, home string) []*firewall.Rule {
-	if runtime.GOOS != "windows" {
-		return nil
-	}
-	var labels []*firewall.Rule
-	for _, p := range substrateObjects(cfg, home) {
-		if p.ID == configDirectoryLabel {
-			labels = append(labels, p)
+	switch runtime.GOOS {
+	case "windows":
+		var labels []*firewall.Rule
+		for _, p := range substrateObjects(cfg, home) {
+			if p.ID == configDirectoryLabel {
+				labels = append(labels, p)
+			}
+		}
+		return labels
+	case "linux":
+		if dir, ok := configurationFolder(cfg, home); ok {
+			return []*firewall.Rule{{ID: configDirectoryLabel, Kind: firewall.KindSubstrate, Path: dir,
+				Reason: firewall.DefaultPolicy().Rule("sub.config").Reason, Enforced: true}}
 		}
 	}
-	return labels
+	return nil
 }
+
+func configurationFolder(cfg Config, home string) (string, bool) {
+	if cfg.SourcePath == "" {
+		return "", false
+	}
+	if abs, err := filepath.Abs(home); err == nil {
+		home = abs
+	}
+	dir, err := filepath.Abs(filepath.Dir(cfg.SourcePath))
+	if err != nil {
+		return "", false
+	}
+	dir = realPath(dir)
+	return dir, realPath(home) != dir && inside(realPath(home), dir)
+}
+
+func shellWallPlaces(home string, active Config, roots []string) ([]*firewall.Rule, error) {
+	kept, err := sandboxOffPlaces(active, roots)
+	places := append(shellSubstrateLabels(active, home), kept...)
+	if runtime.GOOS == "linux" {
+		for _, p := range substrateObjects(active, home) {
+			if p.ID != configDirectoryLabel {
+				places = append(places, p)
+			}
+		}
+	}
+	return places, err
+}
+
+const (
+	servingReason       = "Kept by the host: the key your dashboard uses to prove it is yours, made new at each start."
+	servingFolderReason = "Kept by the host: this folder holds the key your dashboard uses to prove it is yours, made new at each start."
+)
 
 func substrateObjects(cfg Config, home string) []*firewall.Rule {
 	data := identityDataDir(cfg.Identity.LedgerPath)
@@ -79,7 +119,23 @@ func substrateObjects(cfg Config, home string) []*firewall.Rule {
 			uiOverlayDirName, uiThemeFile, uiLayoutFile), uiSurfacePaths(cfg.Identity.LedgerPath)...)
 	}
 
-	for _, name := range []string{"credentials", "trust", "tls", "witness-keys", "witness-tail.json", "backups",
+	if cfg.SourcePath != "" {
+		proofDir := filepath.Dir(install.ServingKeyPath(identityHomeFromConfig(cfg.SourcePath)))
+		if abs, err := filepath.Abs(proofDir); err == nil {
+			proofDir = abs
+		}
+		dataKept := !inside(realPath(data), realPath(home))
+
+		switch {
+		case dataKept && inside(realPath(data), realPath(proofDir)):
+		case inside(realPath(proofDir), realPath(home)):
+			place("sub.serving", install.ServingKeyPath(identityHomeFromConfig(cfg.SourcePath)), servingReason)
+		default:
+			place("sub.serving", proofDir, servingFolderReason)
+		}
+	}
+
+	for _, name := range []string{"credentials", "trust", "tls", "witness-keys", "witness-tail.json", "ring5-observed.json", "backups",
 		"plugins-data", "plugins-models", "plugins-runtime", "plugins-catalog", "snapshot.key"} {
 		r := place("sub.data."+name, filepath.Join(data, name), kept)
 		if r != nil && (name == "plugins-models" || name == "plugins-runtime") {
@@ -97,21 +153,18 @@ func substrateObjects(cfg Config, home string) []*firewall.Rule {
 		place("sub.db", cfg.Identity.DBPath+suffix, names.Rule("sub.db").Reason)
 	}
 
-	if runtime.GOOS == "windows" && cfg.SourcePath != "" {
-		if dir, err := filepath.Abs(filepath.Dir(cfg.SourcePath)); err == nil {
-			dir = realPath(dir)
-			if realPath(home) != dir && inside(realPath(home), dir) {
-				place(configDirectoryLabel, dir, names.Rule("sub.config").Reason)
-			}
-		}
+	if dir, ok := configurationFolder(cfg, home); ok && runtime.GOOS == "windows" {
+		place(configDirectoryLabel, dir, names.Rule("sub.config").Reason)
 	}
 	place("sub.config", cfg.SourcePath, names.Rule("sub.config").Reason)
 	place("sub.providers", providerFilePath(cfg.SourcePath), names.Rule("sub.providers").Reason)
 
 	if cfg.SourcePath != "" {
 		for _, f := range []struct{ id, path string }{{"sub.config", cfg.SourcePath}, {"sub.providers", providerFilePath(cfg.SourcePath)}} {
-			places = append(places, &firewall.Rule{ID: f.id, Kind: firewall.KindSubstrate, Path: firewall.StemPath(f.path + "."),
-				Stem: true, Shown: filepath.Base(f.path), Reason: names.Rule(f.id).Reason, Enforced: true})
+			for _, stem := range []string{f.path + ".", stagingStem(f.path)} {
+				places = append(places, &firewall.Rule{ID: f.id, Kind: firewall.KindSubstrate, Path: firewall.StemPath(stem),
+					Stem: true, Shown: filepath.Base(f.path), Reason: names.Rule(f.id).Reason, Enforced: true})
+			}
 		}
 	}
 	if cfg.Identity.KeyPath != "" {
@@ -148,6 +201,10 @@ func substrateObjects(cfg Config, home string) []*firewall.Rule {
 		}
 	}
 	return places
+}
+
+func stagingStem(path string) string {
+	return filepath.Join(filepath.Dir(path), fileperm.StagingPrefix(path))
 }
 
 const logsReason = "Your host's log and its captures of what your models were sent: yours to read with read, grep and ls, and not to write, but for control.json in it, your switch for what is recorded."
@@ -213,14 +270,28 @@ func otherIdentitiesPlaces(cfg Config, slot string) ([]*firewall.Rule, error) {
 	return out, nil
 }
 
-func (a *App) applySubstrate(cfg Config) bool {
-	off := !a.ensureRing5Policy().Boundary()
-	changed, err := a.nameSubstrate(cfg, off)
-	if err != nil {
-		a.holdSandboxOn(cfg, err)
-		return true
+func (a *App) renameIfStale() {
+	if a.toolReg == nil {
+		return
 	}
-	return changed
+	policy := a.ensureRing5Policy()
+	if policy.NamedFor(a.toolReg.RootsInForce()) {
+		return
+	}
+	arrived := policy.Begun()
+	substrateStep("arrived")
+	policy.NameInTurn(arrived, a.toolReg.RootsInForce, func() {
+		if a.applySubstrate(a.configSnapshot) {
+			a.loadRing5()
+		}
+	})
+}
+
+func (a *App) applySubstrate(current func() Config) bool {
+	policy := a.ensureRing5Policy()
+	n := policy.BeginNaming()
+	n.Lifted = policy.Lifted()
+	return a.publishNaming(policy, n, current(), false)
 }
 
 func identityUISurface(dir string) []string {
@@ -272,6 +343,8 @@ type pluginSandbox struct {
 	surface []*firewall.Rule
 
 	gate tools.Gate
+
+	renamed func()
 }
 
 func newPluginSandbox(reg *tools.Registry, cfg Config) pluginSandbox {
@@ -285,6 +358,11 @@ func newPluginSandbox(reg *tools.Registry, cfg Config) pluginSandbox {
 	}
 	surface = append(surface, keptFromPlugins("sub.logs", logControlFile(cfg), logWhy)...)
 	return pluginSandbox{reg: reg, surface: surface}
+}
+
+func (s pluginSandbox) renaming(renamed func()) pluginSandbox {
+	s.renamed = renamed
+	return s
 }
 
 func keptFromPlugins(id, p, why string) []*firewall.Rule {
@@ -304,6 +382,9 @@ func keptFromPlugins(id, p, why string) []*firewall.Rule {
 }
 
 func (s pluginSandbox) Look() tools.Gate {
+	if s.renamed != nil {
+		s.renamed()
+	}
 	s.gate = s.reg.Look()
 	return s
 }
@@ -312,11 +393,12 @@ func (s pluginSandbox) sandbox() tools.Gate {
 	if s.gate != nil {
 		return s.gate
 	}
-	return s.reg
+	return s.reg.Look()
 }
 
 func (s pluginSandbox) Admit(op, path string) (dir, rel string, err error) {
-	dir, rel, err = s.sandbox().Admit(op, path)
+	gate := s.sandbox()
+	dir, rel, err = gate.Admit(op, path)
 	if err != nil {
 		return "", "", err
 	}
@@ -326,17 +408,32 @@ func (s pluginSandbox) Admit(op, path string) (dir, rel string, err error) {
 			return "", "", &tools.SubstrateError{Rule: r}
 		}
 	}
+	if err := gate.Unnamed(); err != nil {
+		return "", "", err
+	}
 	return dir, rel, nil
 }
 
+func (s pluginSandbox) Unnamed() error { return s.sandbox().Unnamed() }
+
 func (s pluginSandbox) Held(file fs.FileInfo, by *os.File) error {
-	if err := s.sandbox().Held(file, by); err != nil {
+	gate := s.sandbox()
+	if err := gate.Held(file, by); err != nil {
 		return err
 	}
 	for _, r := range s.surface {
 		if info, err := os.Stat(r.Path); err == nil && os.SameFile(info, file) {
 			return &tools.SubstrateError{Rule: r}
 		}
+	}
+	return gate.Unnamed()
+}
+
+func (s pluginSandbox) LoginHeld(op string, by *os.File) error {
+	if lg, ok := s.sandbox().(interface {
+		LoginHeld(op string, by *os.File) error
+	}); ok {
+		return lg.LoginHeld(op, by)
 	}
 	return nil
 }

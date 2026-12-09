@@ -125,7 +125,7 @@ func TestGateHonorsFoldedDispositions(t *testing.T) {
 
 	c := newTestComposer(rm, 32000)
 	c.SetName("GateFoldTest")
-	p, err := c.ComposeFolded("sub-goal state", 0)
+	p, err := c.ComposeChildWithContext(c.MaxTokens(), 0, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

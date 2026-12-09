@@ -56,16 +56,30 @@ func checkHostWindow(m *packagefmt.Manifest, hostVersion string) error {
 	out := &HostVersionError{PluginID: m.ID, PackageVersion: m.Version, HostVersion: hostVersion,
 		Min: m.AiiosMinVersion, MaxExclusive: m.AiiosMaxExclusiveVersion}
 
-	if !packagefmt.ValidHostBound(hostVersion) {
+	if !packagefmt.ValidHostVersion(hostVersion) {
 		out.Unknown = true
 		return out
 	}
-	if m.AiiosMinVersion != "" && packagefmt.CompareHostBounds(hostVersion, m.AiiosMinVersion) < 0 {
-		out.HostTooOld = true
-		return out
+	if m.AiiosMinVersion != "" {
+		cmp, ok := packagefmt.CompareHostToBound(hostVersion, m.AiiosMinVersion)
+		if !ok {
+			out.Unknown = true
+			return out
+		}
+		if cmp < 0 {
+			out.HostTooOld = true
+			return out
+		}
 	}
-	if m.AiiosMaxExclusiveVersion != "" && packagefmt.CompareHostBounds(hostVersion, m.AiiosMaxExclusiveVersion) >= 0 {
-		return out
+	if m.AiiosMaxExclusiveVersion != "" {
+		cmp, ok := packagefmt.CompareHostToBound(hostVersion, m.AiiosMaxExclusiveVersion)
+		if !ok {
+			out.Unknown = true
+			return out
+		}
+		if cmp >= 0 {
+			return out
+		}
 	}
 	return nil
 }

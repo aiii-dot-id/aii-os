@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -123,7 +121,7 @@ const button = (el, text) => [...el.querySelectorAll('button')].find(b => b.text
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 50, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 5, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 50, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 5, reflection_count: 0 } });
   say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: exps } });
   location.hash = '#/identity/experiences'; await until(() => item('x1'), 4000);
   check(items().join() === 'x1,x2,x3,x4,x5', 'not every experience is listed, in order, the kept one among them: ' + items().join());

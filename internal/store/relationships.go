@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
 	"github.com/aiii-dot-id/aii-os/internal/tokenestimate"
@@ -168,31 +169,52 @@ func (s *Store) CharterApproval(rel *Relationship) (CharterApproval, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var seq uint64
-	var payload string
-	err := s.db.QueryRow(`
+	rows, err := s.db.Query(`
 		SELECT seq, payload FROM ledger
 		 WHERE seq BETWEEN ? AND ? AND type = ?
 		   AND json_extract(payload, '$.id') = ?
-		   AND json_extract(payload, '$.charter_text') != ''
-		 ORDER BY seq DESC LIMIT 1`,
+		 ORDER BY seq DESC`,
 		rel.CreatedSeq, last, string(ledger.EventRelationshipUpsert), rel.ID,
-	).Scan(&seq, &payload)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CharterApproval{}, fmt.Errorf("charter approval: no signed relationship.upsert of %s in records %d to %d wrote a charter — the projection and the record disagree", rel.ID, rel.CreatedSeq, last)
-	}
+	)
 	if err != nil {
 		return CharterApproval{}, fmt.Errorf("charter approval: %w", err)
 	}
+	defer rows.Close()
 
+	var seq uint64
 	var p struct {
 		ID          string `json:"id"`
 		CharterText string `json:"charter_text"`
 		Excerpt     string `json:"operator_approval_excerpt"`
 		Turn        uint64 `json:"operator_approval_turn"`
 	}
-	if err := json.Unmarshal([]byte(payload), &p); err != nil {
-		return CharterApproval{}, fmt.Errorf("charter approval: record %d: %w", seq, err)
+	found := false
+	for rows.Next() {
+		var rowSeq uint64
+		var payload string
+		if err := rows.Scan(&rowSeq, &payload); err != nil {
+			return CharterApproval{}, fmt.Errorf("charter approval: %w", err)
+		}
+		var cand struct {
+			ID          string `json:"id"`
+			CharterText string `json:"charter_text"`
+			Excerpt     string `json:"operator_approval_excerpt"`
+			Turn        uint64 `json:"operator_approval_turn"`
+		}
+		if err := json.Unmarshal([]byte(payload), &cand); err != nil {
+			return CharterApproval{}, fmt.Errorf("charter approval: record %d: %w", rowSeq, err)
+		}
+		if strings.TrimSpace(cand.CharterText) == "" {
+			continue
+		}
+		seq, p, found = rowSeq, cand, true
+		break
+	}
+	if err := rows.Err(); err != nil {
+		return CharterApproval{}, fmt.Errorf("charter approval: %w", err)
+	}
+	if !found {
+		return CharterApproval{}, fmt.Errorf("charter approval: no signed relationship.upsert of %s in records %d to %d wrote a charter — the projection and the record disagree", rel.ID, rel.CreatedSeq, last)
 	}
 	if p.ID != rel.ID || p.CharterText != rel.CharterText {
 		return CharterApproval{}, fmt.Errorf("charter approval: record %d did not write the charter %s holds — the projection and the record disagree", seq, rel.ID)
@@ -267,20 +289,49 @@ func (s *Store) aboutOperatorLocked() (AboutOperator, error) {
 	return about, rows.Err()
 }
 
-func (s *Store) IdentityName() string {
+func (s *Store) IdentityName() (name string, ok bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var payload []byte
-	err := s.db.QueryRow(
-		`SELECT payload FROM ledger WHERE type = 'ring0.genesis' ORDER BY seq ASC LIMIT 1`,
-	).Scan(&payload)
+	rows, err := s.db.Query(
+		`SELECT type, payload FROM ledger WHERE type IN ('ring0.genesis', 'relationship.upsert') ORDER BY seq ASC`,
+	)
 	if err != nil {
-		return ""
+		return "", false
 	}
-	var p struct {
-		Name string `json:"name"`
+	defer rows.Close()
+	var scan ledger.IdentityNameScanner
+	for rows.Next() {
+		var typ string
+		var payload []byte
+		if err := rows.Scan(&typ, &payload); err != nil {
+			return "", false
+		}
+		scan.Feed(ledger.EventType(typ), payload)
 	}
-	json.Unmarshal(payload, &p)
-	return p.Name
+	if err := rows.Err(); err != nil {
+		return "", false
+	}
+	return scan.Result()
+}
+
+const uiNameSupersededMetaPrefix = "ui_name_superseded_told."
+
+func (s *Store) UINameNoticeTold(key string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v, err := s.getRuntimeMeta(uiNameSupersededMetaPrefix + key)
+	if err != nil {
+		return false, err
+	}
+	return v != "", nil
+}
+
+func (s *Store) MarkUINameNoticeTold(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.frozenErr(); err != nil {
+		return err
+	}
+	return setRuntimeMeta(s.db, uiNameSupersededMetaPrefix+key, "1")
 }

@@ -12,11 +12,11 @@ import (
 // A FAILED PROOF NAMES WHICH PROOF, SPENDS NO SPACING, AND A HOST FAULT
 // SAYS THE SNAPSHOT WAS NOT JUDGED.
 func TestAFailedProofNamesItselfAndSpendsNoSpacing(t *testing.T) {
-	a, home, keyPath := maintApp(t)
+	a, home, keyPath := maintAppWithRecovery(t)
 	dir := a.backupsDir(a.configSnapshot())
 	live(t, a, 2)
 	appendFixtureEvent(t, a, keyPath, "exp_a")
-	a.continuity.runMaintenance(t.Context())
+	makeEarlierPlainSnapshot(t, a)
 	kept, _ := keptSnapshots(dir)
 	if len(kept) != 1 {
 		t.Fatalf("rig: %v", kept)

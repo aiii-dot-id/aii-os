@@ -17,17 +17,27 @@ func TestTheFirstStartSaysHowToReadTheAccessToken(t *testing.T) {
 	if !strings.Contains(note, "once in each browser") || !strings.Contains(note, "run this in "+terminalName+" (sh, bash or zsh):") {
 		t.Fatalf("the note does not say what the page asks, or where and in which shell to run the command:\n%s", note)
 	}
-	cmd := tokenCommand(aii, dir)
-	if !strings.Contains(note, cmd) {
-		t.Fatalf("the note does not carry the command %q:\n%s", cmd, note)
+	if !strings.Contains(note, "Access code") || strings.Contains(note, "sign-in code") || strings.Contains(note, "sign-in key") {
+		t.Fatalf("note violates sign-in vocabulary:\n%s", note)
 	}
-	out, err := exec.Command("/bin/sh", "-c", "set -- "+cmd+`; printf '%s\n' "$1" "$2" "$3" "$4" "$#"`).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := strings.Join([]string{aii, "dashboard-token", "-dir", dir, "4"}, "\n") + "\n"
-	if string(out) != want {
-		t.Fatalf("a shell reads the command as\n%s\nwant\n%s", out, want)
+	for _, pair := range []struct {
+		verb string
+		cmd  string
+	}{
+		{"dashboard-link", linkCommand(aii, dir)},
+		{"dashboard-token", tokenCommand(aii, dir)},
+	} {
+		if !strings.Contains(note, pair.cmd) {
+			t.Fatalf("the note does not carry the %s command %q:\n%s", pair.verb, pair.cmd, note)
+		}
+		out, err := exec.Command("/bin/sh", "-c", "set -- "+pair.cmd+`; printf '%s\n' "$1" "$2" "$3" "$4" "$#"`).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Join([]string{aii, pair.verb, "-dir", dir, "4"}, "\n") + "\n"
+		if string(out) != want {
+			t.Fatalf("a shell reads %s as\n%s\nwant\n%s", pair.verb, out, want)
+		}
 	}
 }
 

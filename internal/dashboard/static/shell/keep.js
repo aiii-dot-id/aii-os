@@ -1,4 +1,5 @@
 const inThread = el => !!el.closest('#thread, #composer-wrap');
+const inModelSwitch = el => !!el.closest('#chat-substrate-wrap');
 const nearId = el => { for (let e = el.parentElement; e; e = e.parentElement) if (e.id) return e.id; return ''; };
 const summaryOf = d => (d.querySelector(':scope > summary')?.textContent || '').trim();
 function disclosures(root) {
@@ -18,7 +19,7 @@ const isSecret = el => el.type === 'password' || el.type === 'file' || el.hasAtt
 const edited = el => (el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked
   : el.tagName === 'SELECT' ? [...el.options].some(o => o.selected !== o.defaultSelected)
   : el.value !== el.defaultValue);
-const fields = root => [...root.querySelectorAll('input[id], textarea[id], select[id]')].filter(el => !inThread(el) && !isSecret(el));
+const fields = root => [...root.querySelectorAll('input[id], textarea[id], select[id]')].filter(el => !inThread(el) && !inModelSwitch(el) && !isSecret(el));
 
 export function collect(root) {
   const kept = { open: {}, scroll: {}, fields: {}, pressed: [...root.querySelectorAll('[data-keep-open]')].map(el => el.dataset.keepOpen), asked: {} };
@@ -45,6 +46,7 @@ export function putBack(root, kept) {
     for (const id of Object.keys(left.fields)) {
       const el = document.getElementById(id), value = left.fields[id];
       if (!el || !root.contains(el)) continue;
+      if (inModelSwitch(el)) { delete left.fields[id]; continue; }
       const box = el.type === 'checkbox' || el.type === 'radio';
       if (box) el.checked = value; else el.value = value;
       if ((box ? el.checked : el.value) !== value) continue;

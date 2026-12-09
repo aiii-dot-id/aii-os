@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,16 +18,13 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 )
 
-// Every derivation here is the real one — 2^18, 256 MiB, about a second.
-// Protection is never lowered to make a test fast; the fixture is sealed
-// once and shared instead.
-
 const goodPass = "correct horse battery staple"
 
 var fixture struct {
 	once        sync.Once
 	keyFile     []byte
 	snapshotKey []byte
+	successor   []byte
 	kp          *crypto.KeyPair
 	sealed      []byte
 	err         error
@@ -60,7 +59,10 @@ func sealedFixture(t *testing.T) (keyFile []byte, kp *crypto.KeyPair, sealed []b
 			return
 		}
 		fixture.snapshotKey = []byte("# the snapshot key\n" + hybrid.String() + "\n")
-		fixture.sealed, fixture.err = Seal(Contents{IdentityKey: fixture.keyFile, SnapshotKey: fixture.snapshotKey}, []byte(goodPass))
+		if fixture.successor, fixture.err = NewSuccessorKey(); fixture.err != nil {
+			return
+		}
+		fixture.sealed, fixture.err = Seal(Contents{IdentityKey: fixture.keyFile, SnapshotKey: fixture.snapshotKey, SuccessorKey: fixture.successor}, []byte(goodPass))
 	})
 	if fixture.err != nil {
 		t.Fatal(fixture.err)
@@ -68,10 +70,6 @@ func sealedFixture(t *testing.T) (keyFile []byte, kp *crypto.KeyPair, sealed []b
 	return fixture.keyFile, fixture.kp, bytes.Clone(fixture.sealed)
 }
 
-// withWorkFactor rewrites the stanza's work factor in the header text. The
-// header's MAC no longer verifies — which is the point: a refusal that
-// names the work factor came BEFORE the derivation, because the MAC cannot
-// be checked until after it.
 func withWorkFactor(t *testing.T, sealed []byte, wf string) []byte {
 	t.Helper()
 	old := []byte(" 18\n")
@@ -81,10 +79,6 @@ func withWorkFactor(t *testing.T, sealed []byte, wf string) []byte {
 	return bytes.Replace(sealed, old, []byte(" "+wf+"\n"), 1)
 }
 
-// sealCheaply seals a plaintext with the library directly at a low work
-// factor. It is for the cases whose subject is NOT the work factor — what
-// the archive may hold, how large it may be — and they go through decrypt,
-// which has no floor; Open would refuse every one of them as weak first.
 func sealCheaply(t *testing.T, plaintext []byte) []byte {
 	t.Helper()
 	r, err := age.NewScryptRecipient(goodPass)
@@ -136,8 +130,6 @@ func tarOf(t *testing.T, members ...member) []byte {
 	return buf.Bytes()
 }
 
-// WHAT IS SEALED IS WHAT COMES BACK, byte for byte, and it is a working
-// key: the restored half signs and the original's public half verifies.
 func TestASealedKeyOpensToExactlyTheBytesThatWereSealed(t *testing.T) {
 	keyFile, kp, sealed := sealedFixture(t)
 	if bytes.Contains(sealed, keyFile[4:36]) {
@@ -181,9 +173,6 @@ func TestTheWrongPassphraseOpensNothing(t *testing.T) {
 	}
 }
 
-// PINNED BOTH WAYS, each bound by its own owner, each refusing BEFORE any
-// derivation. The ceiling is the library's; decrypt is called directly so
-// that our floor cannot stand in for it.
 func TestTheWorkFactorIsPinnedBothWays(t *testing.T) {
 	_, _, sealed := sealedFixture(t)
 
@@ -204,8 +193,7 @@ func TestTheWorkFactorIsPinnedBothWays(t *testing.T) {
 			t.Fatalf("a file below the work factor this tool writes was not refused as weak: %v", err)
 		}
 	})
-	// The real case: an escrow made elsewhere, weakly, that opens
-	// perfectly well in age. Its owner must be told.
+
 	t.Run("a genuinely weak escrow that the right passphrase opens", func(t *testing.T) {
 		keyFile, _, _ := sealedFixture(t)
 		weak := sealCheaply(t, tarOf(t, member{name: MemberIdentityKey, data: keyFile}))
@@ -222,7 +210,7 @@ func TestATamperedEscrowOpensNothing(t *testing.T) {
 	_, _, sealed := sealedFixture(t)
 	t.Run("the header", func(t *testing.T) {
 		b := bytes.Clone(sealed)
-		i := bytes.Index(b, []byte("-> scrypt ")) + len("-> scrypt ") + 3 // inside the salt
+		i := bytes.Index(b, []byte("-> scrypt ")) + len("-> scrypt ") + 3
 		if b[i] == 'A' {
 			b[i] = 'B'
 		} else {
@@ -248,14 +236,12 @@ func TestATamperedEscrowOpensNothing(t *testing.T) {
 	})
 }
 
-// BOUNDED BEFORE IT IS READ OR DECRYPTED INTO MEMORY: neither an input nor
-// a file inside it is near a key file's size, and neither gets to be.
 func TestAnOversizedEscrowIsRefused(t *testing.T) {
 	keyFile, _, _ := sealedFixture(t)
 	if _, _, err := Open(make([]byte, MaxSealedBytes+1), []byte(goodPass)); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("an oversized input: %v", err)
 	}
-	if _, err := Seal(Contents{IdentityKey: keyFile, SnapshotKey: make([]byte, MaxMemberBytes+1)}, []byte(goodPass)); err == nil {
+	if _, err := Seal(Contents{IdentityKey: keyFile, SnapshotKey: make([]byte, MaxMemberBytes+1), SuccessorKey: fixture.successor}, []byte(goodPass)); err == nil {
 		t.Fatal("an oversized member was sealed")
 	}
 	big := sealCheaply(t, tarOf(t, member{name: MemberIdentityKey, data: make([]byte, MaxMemberBytes+1)}))
@@ -264,21 +250,20 @@ func TestAnOversizedEscrowIsRefused(t *testing.T) {
 	}
 }
 
-// ONLY WHAT AN ESCROW HOLDS, AND ONLY KEYS. An escrow is opened by people
-// in a bad week: a file in it nobody expected, a link, a second copy of the
-// key, or no key at all is a question nobody can answer then — so none of
-// them opens, and none of them is ever sealed.
 func TestOnlyAnEscrowsOwnMembersOpenAndOnlyKeysAreSealed(t *testing.T) {
 	keyFile, _, _ := sealedFixture(t)
 	for name, archive := range map[string][]byte{
-		"an unexpected file":         tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: "notes.txt", data: []byte("hi")}),
-		"a path, not a name":         tarOf(t, member{name: "../" + MemberIdentityKey, data: keyFile}),
-		"the key twice":              tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberIdentityKey, data: keyFile}),
-		"a link where a file is":     tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSnapshotKey, kind: tar.TypeSymlink}),
-		"no signing key":             tarOf(t, member{name: MemberSnapshotKey, data: fixture.snapshotKey}),
-		"not an archive":             []byte("just some bytes that are not a tar archive at all, long enough to be read as a header ........................................................................................................................................................................................................................................................................................................................................................................................................................................................................."),
-		"a signing key that is not":  tarOf(t, member{name: MemberIdentityKey, data: []byte("not a key file")}),
-		"a snapshot key that is not": tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSnapshotKey, data: []byte("AGE-SECRET-KEY-1NOTAPOSTQUANTUMKEY\n")}),
+		"an unexpected file":                      tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: "notes.txt", data: []byte("hi")}),
+		"a path, not a name":                      tarOf(t, member{name: "../" + MemberIdentityKey, data: keyFile}),
+		"the key twice":                           tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberIdentityKey, data: keyFile}),
+		"a link where a file is":                  tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSnapshotKey, kind: tar.TypeSymlink}),
+		"no signing key":                          tarOf(t, member{name: MemberSnapshotKey, data: fixture.snapshotKey}),
+		"not an archive":                          []byte("just some bytes that are not a tar archive at all, long enough to be read as a header ........................................................................................................................................................................................................................................................................................................................................................................................................................................................................."),
+		"a signing key that is not":               tarOf(t, member{name: MemberIdentityKey, data: []byte("not a key file")}),
+		"a snapshot key that is not":              tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSnapshotKey, data: []byte("AGE-SECRET-KEY-1NOTAPOSTQUANTUMKEY\n")}),
+		"a successor key that is not":             tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSuccessorKey, data: []byte("not a key file")}),
+		"the identity's own key as its successor": tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSuccessorKey, data: keyFile}),
+		"the successor twice":                     tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSuccessorKey, data: fixture.successor}, member{name: MemberSuccessorKey, data: fixture.successor}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, kp, err := decrypt(sealCheaply(t, archive), []byte(goodPass))
@@ -292,20 +277,18 @@ func TestOnlyAnEscrowsOwnMembersOpenAndOnlyKeysAreSealed(t *testing.T) {
 		t.Fatal("bytes that are not a key file were sealed")
 	}
 	swapped := bytes.Clone(keyFile)
-	swapped[len(swapped)-1] ^= 0x01 // the public half is no longer the private half's
+	swapped[len(swapped)-1] ^= 0x01
 	if _, err := Seal(Contents{IdentityKey: swapped}, []byte(goodPass)); err == nil || !strings.Contains(err.Error(), "does not match the private key") {
 		t.Fatalf("a key file whose public half is not its private half's was sealed: %v", err)
 	}
-	if _, err := Seal(Contents{IdentityKey: keyFile, SnapshotKey: []byte("not an age identity")}, []byte(goodPass)); err == nil {
+	if _, err := Seal(Contents{IdentityKey: keyFile, SnapshotKey: []byte("not an age identity"), SuccessorKey: fixture.successor}, []byte(goodPass)); err == nil {
 		t.Fatal("a snapshot key that is not one was sealed")
 	}
-	if _, err := Seal(Contents{IdentityKey: keyFile}, nil); err == nil {
+	if _, err := Seal(Contents{IdentityKey: keyFile, SuccessorKey: fixture.successor}, nil); err == nil {
 		t.Fatal("a key was sealed under an empty passphrase")
 	}
 }
 
-// BEFORE SNAPSHOTS ARE ENCRYPTED THE ESCROW HOLDS ONE FILE, and the format
-// is the same one: the second member arrives without changing it.
 func TestAnEscrowWithoutASnapshotKeyIsTheSameFormat(t *testing.T) {
 	keyFile, kp, _ := sealedFixture(t)
 	one := sealCheaply(t, tarOf(t, member{name: MemberIdentityKey, data: keyFile}))
@@ -318,9 +301,6 @@ func TestAnEscrowWithoutASnapshotKeyIsTheSameFormat(t *testing.T) {
 	}
 }
 
-// THE RECEIPT IS A THING TO VERIFY, NOT A FLAG TO TRUST: it is signed by the
-// key the escrow was just shown to hold, every field is under the
-// signature, and the recipient it is held to is the caller's own.
 func TestTheEscrowReceiptVerifiesOnlyForThisIdentityAndThisRecipient(t *testing.T) {
 	_, kp, _ := sealedFixture(t)
 	recipient, err := SnapshotRecipient(fixture.snapshotKey)
@@ -367,13 +347,6 @@ func TestWipeClearsTheBufferItIsGiven(t *testing.T) {
 	}
 }
 
-// THE ARCHIVE MUST END WHERE THE FILE DOES. A tar reader stops at the first
-// end-of-archive marker and never looks past it: a snapshot key behind a
-// second marker opened as "holds no snapshot key" — exit 0, no receipt, and
-// the daily pass went on writing plaintext for an escrow that did hold the
-// key — and any payload could ride in after the marker in a file this
-// package says holds two members and nothing else. A stock tar's zero
-// padding after the marker is the one thing that may follow it.
 func TestNothingRidesInBehindTheArchivesEnd(t *testing.T) {
 	keyFile, _, _ := sealedFixture(t)
 	one := tarOf(t, member{name: MemberIdentityKey, data: keyFile})
@@ -391,8 +364,7 @@ func TestNothingRidesInBehindTheArchivesEnd(t *testing.T) {
 			}
 		})
 	}
-	// What a stock tar writes: the archive padded with zeros to its record
-	// size. That is an escrow, and it opens.
+
 	padded := append(append([]byte{}, tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSnapshotKey, data: fixture.snapshotKey})...), make([]byte, 10240)...)
 	c, kp, err := decrypt(sealCheaply(t, padded), []byte(goodPass))
 	if err != nil || kp == nil || !bytes.Equal(c.SnapshotKey, fixture.snapshotKey) {
@@ -400,15 +372,101 @@ func TestNothingRidesInBehindTheArchivesEnd(t *testing.T) {
 	}
 }
 
-// One owner for where the snapshot key and the receipt stand.
 func TestTheSnapshotKeyAndTheReceiptStandBesideTheIdentityKey(t *testing.T) {
-	// In the platform's own spelling: the answer is built with filepath,
-	// so on Windows it is \srv\keys\....
+
 	key := filepath.FromSlash("/srv/keys/identity.sec")
 	if got, want := SnapshotKeyPath(key), filepath.FromSlash("/srv/keys/"+SnapshotKeyFileName); got != want {
 		t.Fatalf("SnapshotKeyPath = %s, want %s", got, want)
 	}
 	if got, want := ReceiptPath(key), filepath.FromSlash("/srv/keys/"+ReceiptFileName); got != want {
 		t.Fatalf("ReceiptPath = %s, want %s", got, want)
+	}
+}
+
+func TestEveryEscrowHoldsASuccessorKeyOfItsOwn(t *testing.T) {
+	keyFile, kp, sealed := sealedFixture(t)
+	c, opened, err := Open(sealed, []byte(goodPass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Wipe()
+	if !bytes.Equal(c.IdentityKey, keyFile) || opened.Fingerprint() != kp.Fingerprint() || !bytes.Equal(c.SuccessorKey, fixture.successor) {
+		t.Fatal("the escrow did not open as it was sealed, its successor key included")
+	}
+	succ, err := crypto.ParseKeyPair(c.SuccessorKey)
+	if err != nil || succ.Fingerprint() == kp.Fingerprint() {
+		t.Fatalf("the successor is not a key of its own: %v", err)
+	}
+	other, err := NewSuccessorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(other, c.SuccessorKey) {
+		t.Fatal("two successor keys were the same")
+	}
+}
+
+func TestASealWithoutASuccessorOfItsOwnIsRefused(t *testing.T) {
+	keyFile, _, _ := sealedFixture(t)
+	for name, succ := range map[string][]byte{
+		"none":                   nil,
+		"not a key file":         []byte("not a key file"),
+		"the identity's own key": keyFile,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Seal(Contents{IdentityKey: keyFile, SnapshotKey: fixture.snapshotKey, SuccessorKey: succ}, []byte(goodPass)); err == nil || !strings.Contains(err.Error(), "successor") {
+				t.Fatalf("sealed, or refused for another reason: %v", err)
+			}
+		})
+	}
+}
+
+func TestAnEscrowSealedBeforeTheSuccessorStillOpens(t *testing.T) {
+	keyFile, kp, _ := sealedFixture(t)
+	old := sealCheaply(t, tarOf(t, member{name: MemberIdentityKey, data: keyFile}, member{name: MemberSnapshotKey, data: fixture.snapshotKey}))
+	c, opened, err := decrypt(old, []byte(goodPass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(c.IdentityKey, keyFile) || !bytes.Equal(c.SnapshotKey, fixture.snapshotKey) || c.SuccessorKey != nil || opened.Fingerprint() != kp.Fingerprint() {
+		t.Fatal("a two-member escrow did not open as one")
+	}
+}
+
+func TestAgeAndTarRecoverAllThreeFilesOfAnEscrow(t *testing.T) {
+	tarPath, err := exec.LookPath("tar")
+	if err != nil {
+		t.Skip("no tar on this system")
+	}
+	keyFile, _, sealed := sealedFixture(t)
+	id, err := age.NewScryptIdentity(goodPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := age.Decrypt(bytes.NewReader(sealed), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+
+	x := exec.Command(tarPath, "-x", "-f", "-")
+	x.Dir = dir
+	x.Stdin = bytes.NewReader(plain)
+	if out, err := x.CombinedOutput(); err != nil {
+		t.Fatalf("tar -x: %v: %s", err, out)
+	}
+	for name, want := range map[string][]byte{MemberIdentityKey: keyFile, MemberSuccessorKey: fixture.successor, MemberSnapshotKey: fixture.snapshotKey} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s was not recovered as sealed: %v", name, err)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 3 {
+		t.Fatalf("tar recovered %d files, not three", len(entries))
 	}
 }

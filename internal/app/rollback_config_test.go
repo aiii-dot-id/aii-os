@@ -2,8 +2,6 @@ package app
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -157,28 +155,14 @@ func TestAfterRollbackPutsTheConfigurationBackBeforeTheRestoredProgramStarts(t *
 	}
 }
 
-// armedUpdate leaves in dir what a swap leaves: the backup, the record
-// with no boot counted, the marker retired. The record names no real
-// program, so a start that did roll back would retire the state and not
-// write over the test binary.
-func armedUpdate(t *testing.T, dir string) {
-	t.Helper()
-	backup := []byte("the previous binary")
-	sum := sha256.Sum256(backup)
-	if err := os.WriteFile(filepath.Join(dir, "aii.previous"), backup, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"attempts":0,"backup_sha256":"` + hex.EncodeToString(sum[:]) + `","new_sha256":"` + strings.Repeat("0", 64) + `"}`
-	if err := os.WriteFile(filepath.Join(dir, ".update_pending"), []byte(record), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // THROUGH A BOOT. The first boot of an update that then runs healthy has
 // settled it by the time it is up, and no copy is left behind; a copy
 // found standing from an earlier boot of the same update goes too. The
 // file is the same bytes throughout: nothing at a boot rewrites it.
 func TestAHealthyBootOfAnUpdateLeavesNoCopyBehind(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	for _, standing := range []bool{false, true} {
 		dir := t.TempDir()
 		keyPath, ledgerPath, dbPath := birthFixture(t, dir, "Update")
@@ -213,6 +197,9 @@ func TestAHealthyBootOfAnUpdateLeavesNoCopyBehind(t *testing.T) {
 }
 
 func TestABootThatLeavesTheRollbackArmedHasKeptTheConfiguration(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	dir := t.TempDir()
 	keyPath, ledgerPath, dbPath := birthFixture(t, dir, "Update")
 	buildPriorProjection(t, ledgerPath, dbPath)
@@ -254,6 +241,9 @@ func undeclaredColumn(t *testing.T, dbPath string) {
 }
 
 func TestASafeBootThatSettlesTheUpdateDropsTheCopy(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	dir := t.TempDir()
 	keyPath, ledgerPath, dbPath := birthFixture(t, dir, "Update")
 	buildPriorProjection(t, ledgerPath, dbPath)

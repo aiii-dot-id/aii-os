@@ -44,7 +44,7 @@ func (r *Runtime) signingOwed(cfg Settings) bool {
 }
 
 func (r *Runtime) signKeptAtStart(ctx context.Context, cfg Settings) (signed []string, notSigned map[string]string) {
-	signed, already, notSigned := r.signKept(ctx, cfg)
+	signed, already, notSigned, layoutErr := r.signKept(ctx, cfg)
 	var why []string
 	for name, reason := range notSigned {
 		why = append(why, name+" ("+reason+")")
@@ -58,6 +58,11 @@ func (r *Runtime) signKeptAtStart(ctx context.Context, cfg Settings) (signed []s
 		whyNot = "none"
 	}
 	logsink.Info("snapshot.end", "snapshots kept from before snapshots were signed — signed now, as this identity's record proves them: %s; not signed: %s", said, whyNot)
+	if layoutErr != nil {
+
+		r.alertRedirectedDataDir(layoutErr)
+		return signed, notSigned
+	}
 	st, ok, err := r.w.Store().ContinuityStatus()
 	switch {
 	case err == nil && ok && st.Snapshot != "" && (contains(signed, st.Snapshot) || contains(already, st.Snapshot)):
@@ -87,29 +92,38 @@ func contains(names []string, name string) bool {
 	return false
 }
 
-func (r *Runtime) signKept(ctx context.Context, cfg Settings) (signed, already []string, notSigned map[string]string) {
+func (r *Runtime) signKept(ctx context.Context, cfg Settings) (signed, already []string, notSigned map[string]string, layoutErr error) {
 	notSigned = map[string]string{}
 	r.maint.mu.Lock()
 	defer r.maint.mu.Unlock()
 	kp := r.w.DoorKey()
 	dir := r.BackupsDir(cfg)
 	kept, _ := keptSnapshots(dir)
+	if _, err := r.snapshotLayout(cfg, dir); err != nil {
+		for _, k := range kept {
+			notSigned[k.Name] = "working set: " + err.Error()
+		}
+		return nil, nil, notSigned, err
+	}
 	if kp == nil {
 		for _, k := range kept {
 			notSigned[k.Name] = "the identity key is not open"
 		}
-		return nil, nil, notSigned
+		return nil, nil, notSigned, nil
+	}
+	if len(kept) == 0 {
+		return nil, nil, notSigned, nil
 	}
 	var seqs []uint64
 	for _, k := range kept {
 		seqs = append(seqs, k.Record)
 	}
-	heads, err := recordHashesAt(r.w.Active(cfg.Identity).LedgerPath, seqs)
+	heads, err := r.recordHashesAt(r.w.Active(cfg.Identity).LedgerPath, seqs)
 	if err != nil {
 		for _, k := range kept {
 			notSigned[k.Name] = "this identity's record does not read: " + err.Error()
 		}
-		return nil, nil, notSigned
+		return nil, nil, notSigned, nil
 	}
 	for _, k := range kept {
 		switch err := r.signOne(ctx, cfg, dir, k, kp, heads); {
@@ -121,39 +135,63 @@ func (r *Runtime) signKept(ctx context.Context, cfg Settings) (signed, already [
 			signed = append(signed, k.Name)
 		}
 	}
-	return signed, already, notSigned
+	return signed, already, notSigned, nil
 }
 
 var errSignedAlready = errors.New("signed already")
 
-func (r *Runtime) signOne(ctx context.Context, cfg Settings, dir string, k keptSnapshot, kp *crypto.KeyPair, heads map[uint64]string) error {
-	work, err := os.MkdirTemp(dir, SnapshotWorkPrefix+"sign-*.tmp")
+func (r *Runtime) signOne(ctx context.Context, cfg Settings, dir string, k keptSnapshot, kp *crypto.KeyPair, heads map[uint64]string) (retErr error) {
+	root, err := r.snapshotLayout(cfg, dir)
 	if err != nil {
 		return fmt.Errorf("working set: %w", err)
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(work); rmErr != nil {
-			logsink.Error("maintenance.error", "a signing's plaintext working set could not be removed: %v — it stands in %s until the next normal boot sweeps it", rmErr, dir)
-		}
-	}()
 	set := filepath.Join(dir, k.Name)
-	var present []string
-	var key []byte
+	var (
+		present []string
+		key     []byte
+		summary *escrow.SnapshotSummary
+	)
 	if k.Encrypted {
 		if key, err = os.ReadFile(r.snapshotKeyPath(cfg)); err != nil {
 			return fmt.Errorf("it is encrypted and the snapshot key does not read: %w", err)
 		}
 		defer escrow.Wipe(key)
-		set = filepath.Join(work, "set")
-		if present, err = escrow.OpenSnapshot(filepath.Join(dir, k.Name), key, set); err != nil {
+		inspected, err := escrow.InspectSnapshot(filepath.Join(dir, k.Name), key)
+		if err != nil {
 			return fmt.Errorf("it does not open: %w", err)
 		}
-	} else if present, err = filesUnder(set); err != nil {
-		return err
-	}
-	if sums, err := os.ReadFile(filepath.Join(set, SnapshotSums)); err == nil {
-		if _, named := escrow.SignedPart(sums); named {
+		if inspected.Signed {
 			return errSignedAlready
+		}
+		summary = &inspected
+	} else {
+		if present, err = filesUnder(set); err != nil {
+			return err
+		}
+		if sums, err := os.ReadFile(filepath.Join(set, SnapshotSums)); err == nil {
+			if _, named := escrow.SignedPart(sums); named {
+				return errSignedAlready
+			}
+		}
+	}
+	work, err := r.privateSnapshotWorkForAdopt(root, dir, k, summary)
+	if err != nil {
+		return fmt.Errorf("working set: %w", err)
+	}
+	defer func() {
+		if work != "" {
+			retErr = errors.Join(retErr, r.clearSnapshotWork(work))
+		}
+	}()
+	if k.Encrypted {
+		set = filepath.Join(work, "set")
+		if present, err = r.openSnapshot(filepath.Join(dir, k.Name), key, set); err != nil {
+			return fmt.Errorf("it does not open: %w", err)
+		}
+		if sums, err := os.ReadFile(filepath.Join(set, SnapshotSums)); err == nil {
+			if _, named := escrow.SignedPart(sums); named {
+				return errSignedAlready
+			}
 		}
 	}
 
@@ -207,17 +245,33 @@ func (r *Runtime) signOne(ctx context.Context, cfg Settings, dir string, k keptS
 	if err != nil {
 		return err
 	}
-	sealed := filepath.Join(work, "sealed"+escrow.SnapshotSuffix)
+	cipherDir, err := os.MkdirTemp(dir, SnapshotWorkPrefix+"seal-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(cipherDir)
+	sealed := filepath.Join(cipherDir, "sealed"+escrow.SnapshotSuffix)
 	if err := escrow.EncryptSnapshot(set, members, recipient, sealed); err != nil {
 		return err
 	}
 	if err := escrow.VerifySnapshot(sealed, key, members, sums); err != nil {
 		return fmt.Errorf("the encrypted snapshot does not verify — the kept one is untouched: %w", err)
 	}
+	if err := r.clearSnapshotWork(work); err != nil {
+		return err
+	}
+	work = ""
 	if err := os.Rename(sealed, filepath.Join(dir, k.Name)); err != nil {
 		return err
 	}
 	return r.syncDir(dir)
+}
+
+func (r *Runtime) recordHashesAt(ledgerPath string, seqs []uint64) (map[uint64]string, error) {
+	if r.recordHashes != nil {
+		return r.recordHashes(ledgerPath, seqs)
+	}
+	return recordHashesAt(ledgerPath, seqs)
 }
 
 func recordHashesAt(ledgerPath string, seqs []uint64) (map[uint64]string, error) {

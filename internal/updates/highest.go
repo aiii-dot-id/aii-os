@@ -1,6 +1,7 @@
 package updates
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,6 +97,25 @@ func (t target) noteVerified(h highestVerified) {
 	if err != nil {
 		logsink.Warn("updates.error", "the newest release verified here (%s) could not be recorded beside the program: %v", h.Version, err)
 	}
+}
+
+func (t target) recordVerifiedLocked(ctx context.Context, h highestVerified) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.lock != "" {
+		release, err := lockTarget(t)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	if err := t.secondArchive(h); err != nil {
+		return err
+	}
+	t.noteVerified(h)
+	t.pruneCoveredFailed()
+	return nil
 }
 
 type HighestSeen struct {

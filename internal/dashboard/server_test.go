@@ -72,7 +72,7 @@ func TestHistoryReplayOnConnect(t *testing.T) {
 // request ids distinguish the readback from an unrelated broadcast.
 func TestForegroundProbeAndHistoryReadback(t *testing.T) {
 	h := &WSHandler{
-		GetStats:    func() (*StatsResponse, error) { return &StatsResponse{Name: "Example"}, nil },
+		GetStats:    func() (*StatsResponse, error) { return &StatsResponse{Born: true, Name: "Example"}, nil },
 		RecentTurns: func() ([]HistoryTurn, error) { return []HistoryTurn{{Role: "resident", Content: "latest"}}, nil },
 		TurnActive:  func() bool { return true },
 	}

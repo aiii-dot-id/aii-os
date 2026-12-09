@@ -26,6 +26,8 @@ const AnnotationVoice = "voice"
 
 const AnnotationProjectBy = "project.by"
 
+const AnnotationLedgerEntry = "ledger.entry"
+
 const AnnotationTurnSource = "turn.source"
 
 func markTurnSource(ctx context.Context, tx *sql.Tx, turnSeq uint64, turnID string) error {
@@ -96,6 +98,9 @@ func (s *Store) AnnotateTurn(turnSeq uint64, kind, key, payload string) error {
 	if turnSeq == 0 || kind == "" {
 		return fmt.Errorf("an annotation names a recorded turn and a kind")
 	}
+	if kind == AnnotationLedgerEntry {
+		return fmt.Errorf("annotation kind %q is reserved for the tool-result writer", AnnotationLedgerEntry)
+	}
 	changed := false
 	defer s.notifyInteraction(&changed)
 	s.mu.Lock()
@@ -114,6 +119,9 @@ func (s *Store) AnnotateTurn(turnSeq uint64, kind, key, payload string) error {
 }
 
 func (s *Store) annotateTurnTx(ctx context.Context, tx *sql.Tx, turnSeq uint64, kind, key, payload string) error {
+	if kind == AnnotationLedgerEntry {
+		return fmt.Errorf("annotation kind %q is reserved for the tool-result writer", AnnotationLedgerEntry)
+	}
 	var id, project, turn string
 	if err := tx.QueryRowContext(ctx, `SELECT id,project_id,turn_id FROM conversations WHERE turn_seq=?`, turnSeq).Scan(&id, &project, &turn); err != nil {
 		return fmt.Errorf("no recorded turn %d: %w", turnSeq, err)

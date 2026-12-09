@@ -76,8 +76,7 @@ func TestDashboardCallbackUsesTheDestinationBoundAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest, _ := f.a.ownedCredentialPath("codex")
-	// The UI is represented by a different network participant. No socket
-	// is opened by Login, and changing the runtime directory cannot retarget it.
+
 	u, _ := url.Parse(auth)
 	if u.Query().Get("redirect_uri") != f.redirect {
 		t.Fatal("configured callback changed")
@@ -137,7 +136,7 @@ func TestOAuthDefaultsResolveWithoutBeingSavedAsOperatorOverrides(t *testing.T) 
 	if disk.Providers[0].OAuth != "" || len(disk.OAuth) != 0 {
 		t.Fatal("saving pinned shipped OAuth defaults")
 	}
-	// A third-party contract is data; no provider-specific Go branch is needed.
+
 	reg.OAuth = map[string]oauth.Provider{"fixture": {ClientID: "custom", TokenURL: "https://auth.example/token", CredentialFile: "fixture.json", SignIn: "device", DeviceURL: "https://auth.example/device"}}
 	reg.Providers = append(reg.Providers, providerEntry{Name: "new", Credential: "file", OAuth: "fixture"})
 	if err := bindOAuth(reg); err != nil {
@@ -148,9 +147,14 @@ func TestOAuthDefaultsResolveWithoutBeingSavedAsOperatorOverrides(t *testing.T) 
 	}
 }
 
-// Every fixture's bounded attempts are shut down at test completion.
 func fixtureSignInContext(t *testing.T, a *App) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	a.bgCtx = ctx
-	t.Cleanup(cancel)
+	a.bgCtx, a.bgCancel = ctx, cancel
+	t.Cleanup(func() {
+		a.bgMu.Lock()
+		a.stopping = true
+		a.bgMu.Unlock()
+		cancel()
+		a.bgWG.Wait()
+	})
 }

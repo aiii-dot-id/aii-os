@@ -1,0 +1,66 @@
+[{
+    "id": "vocabulary.correct",
+    "summary": "After operator confirmation, teach one correction: whole words the recognizer writes (heard) are rewritten to what was meant, in every transcript from the next session on, and the recognizer itself prefers to write what was meant where the sound is close. For mis-heard names; a rule is blind to context. Needs the exact revision from vocabulary.list.",
+    "input": "schemas/vocabulary-correct.input.json",
+    "output": "schemas/vocabulary.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "vocabulary",
+    "keywords": [
+      "voice",
+      "speech recognition",
+      "names",
+      "corrections",
+      "transcript"
+    ],
+    "examples": [
+      "{\"heard\":\"Kwin\",\"meant\":\"Quinn\",\"revision\":0}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "vocabulary.forget",
+    "summary": "After operator confirmation, forget the correction for one heard phrase at the exact revision from vocabulary.list. Past transcripts are not changed.",
+    "input": "schemas/vocabulary-forget.input.json",
+    "output": "schemas/vocabulary.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "vocabulary",
+    "keywords": [
+      "voice",
+      "speech recognition",
+      "names",
+      "corrections",
+      "transcript"
+    ],
+    "examples": [
+      "{\"heard\":\"Kwin\",\"revision\":1}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "vocabulary.list",
+    "summary": "List the recognizer's correction rules (what it writes, and what was meant), the list's revision and its limits. No microphone required.",
+    "input": "schemas/vocabulary-list.input.json",
+    "output": "schemas/vocabulary.output.json",
+    "effects": "read.internal",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "vocabulary",
+    "keywords": [
+      "voice",
+      "speech recognition",
+      "names",
+      "corrections",
+      "transcript"
+    ],
+    "examples": [
+      "{}"
+    ]
+  }]

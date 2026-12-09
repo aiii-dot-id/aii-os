@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
-	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 )
 
 type PackageUpdate struct {
@@ -63,24 +62,24 @@ func (c *Checker) preparePackage(ctx context.Context, version string) {
 	_, arch := hostTarget()
 	name := PackageAssetName(version, arch)
 	path := filepath.Join(c.packagesDir(), name)
-	root := c.platformRoot()
+	list, pinned, hasRoot := c.platformTrust()
 
-	verify := func(pkg, sig []byte) error {
-		signed, err := verifyReleaseSig(sig, root, sha256hex(pkg), version, "linux", arch)
+	verify := func(pkg, sig []byte, delegated bool) error {
+		if !hasRoot {
+			return fmt.Errorf("its signature did not verify: no platform_release root pinned")
+		}
+		checkAt := c.clockNow()
+		auth, err := verifyReleaseAuth(artifactKindReleaseSig, sig, list, pinned, checkAt, delegated)
+		if err == nil {
+			err = checkReleaseBinding(auth.Payload, sha256hex(pkg), version, "linux", arch)
+		}
 		if err != nil {
 			return fmt.Errorf("its signature did not verify: %w", err)
 		}
-		if err := packagefmt.CheckReleaseRevocation(c.revocationRoots(root), artifactKindReleaseSig, signed); err != nil {
+		if err := checkAuthRevocation(c.revocationRootsAt(list, pinned, checkAt), artifactKindReleaseSig, auth); err != nil {
 			return fmt.Errorf("its signature is refused: %w", err)
 		}
 		return nil
-	}
-
-	if pkg, perr := os.ReadFile(path); perr == nil {
-		if sig, serr := os.ReadFile(SigAssetName(path)); serr == nil && verify(pkg, sig) == nil {
-			c.state.setPackage(PackageUpdate{Version: version, Path: path})
-			return
-		}
 	}
 
 	c.mu.Lock()
@@ -94,10 +93,21 @@ func (c *Checker) preparePackage(ctx context.Context, version string) {
 		refuse("%v", err)
 		return
 	}
-	pkgURL, sigURL, err := findAssets(release, name, SigAssetName(name))
+	pkgURL, sigURL, delegated, err := findReleaseAssets(release, name)
 	if err != nil {
 		refuse("the release carries no signed package for this machine (%v)", err)
 		return
+	}
+
+	if pkg, perr := os.ReadFile(path); perr == nil {
+		wantSigPath := SigAssetName(path)
+		if delegated {
+			wantSigPath = ReleaseSigAssetName(path)
+		}
+		if sig, serr := os.ReadFile(wantSigPath); serr == nil && verify(pkg, sig, delegated) == nil {
+			c.state.setPackage(PackageUpdate{Version: version, Path: path})
+			return
+		}
 	}
 	pkg, err := c.download(ctx, release.source, pkgURL)
 	if err != nil {
@@ -109,7 +119,7 @@ func (c *Checker) preparePackage(ctx context.Context, version string) {
 		refuse("the package's signature could not be fetched: %v", err)
 		return
 	}
-	if err := verify(pkg, sig); err != nil {
+	if err := verify(pkg, sig, delegated); err != nil {
 		refuse("%v", err)
 		return
 	}
@@ -117,16 +127,20 @@ func (c *Checker) preparePackage(ctx context.Context, version string) {
 		refuse("the verified package could not be kept: %v", err)
 		return
 	}
+	sigCachePath := SigAssetName(path)
+	if delegated {
+		sigCachePath = ReleaseSigAssetName(path)
+	}
 
 	if old, _ := filepath.Glob(filepath.Join(c.packagesDir(), "aii-os_*.deb*")); len(old) > 0 {
 		for _, f := range old {
-			if f != path && f != SigAssetName(path) {
+			if f != path && f != sigCachePath {
 				_ = os.Remove(f)
 			}
 		}
 	}
 
-	if err := writeFileAtomic(SigAssetName(path), sig, 0o644); err != nil {
+	if err := writeFileAtomic(sigCachePath, sig, 0o644); err != nil {
 		refuse("the verified package could not be kept: %v", err)
 		return
 	}

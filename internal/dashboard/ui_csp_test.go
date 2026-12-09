@@ -1,8 +1,3 @@
-//go:build !windows
-
-// Runs only through the unix browser-engine rig (browserengine_test.go,
-// same tag) — this file calls its helpers, so it shares its build row.
-
 package dashboard
 
 import (

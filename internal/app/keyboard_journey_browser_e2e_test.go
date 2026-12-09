@@ -1,5 +1,3 @@
-//go:build !windows
-
 package app
 
 import (
@@ -16,17 +14,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 )
 
-// HOME → PROJECT → FILE → CLOSE, BY KEYBOARD (design review DR10), in a real
-// Chrome on a born identity's own dashboard, with real keystrokes: the
-// debugger's Input.dispatchKeyEvent, which the page receives as trusted
-// keys, so Enter presses a button only if it is one. Tab reaches the
-// project in Projects' list and Enter opens it (Home has no project cards
-// since step 6); Tab reaches the file on the project's page;
-// Enter opens the viewer with focus inside it, and Tab keeps focus there;
-// Escape closes it and gives focus back to the file.
-//
-// COVERAGE LIMIT, NAMED: Blink only, as the other journeys; the structure
-// each engine lands on is the dashboard's TestTheFileViewerIsAModalThatGivesFocusBack.
 func TestTheProjectFileJourneyByKeyboard(t *testing.T) {
 	chrome := needChrome(t)
 	dir := t.TempDir()
@@ -65,8 +52,7 @@ func TestTheProjectFileJourneyByKeyboard(t *testing.T) {
 			t.Fatalf("%s: %s", what, got)
 		}
 	}
-	// tabTo presses Tab until focus is on what the selector names, as a
-	// person would; a control Tab never reaches fails here.
+
 	tabTo := func(what, selector string) {
 		t.Helper()
 		seen := ""
@@ -148,8 +134,6 @@ func jsString(s string) string {
 	return string(b)
 }
 
-// press sends one key as the keyboard does: down, then up. Enter carries its
-// character, which is what makes a focused button activate.
 func (c *cdp) press(key string) error {
 	keys := map[string]struct {
 		code string
@@ -172,7 +156,6 @@ func (c *cdp) press(key string) error {
 	return nil
 }
 
-// call sends one debugger command and waits for its own answer.
 func (c *cdp) call(method string, params map[string]any, budget time.Duration) error {
 	c.seq++
 	id := c.seq
@@ -190,6 +173,7 @@ func (c *cdp) call(method string, params map[string]any, budget time.Duration) e
 		if err != nil {
 			return fmt.Errorf("cdp read: %w", err)
 		}
+		c.noteTargetEvent(data)
 		var resp cdpResponse
 		if json.Unmarshal(data, &resp) != nil || resp.ID != id {
 			continue

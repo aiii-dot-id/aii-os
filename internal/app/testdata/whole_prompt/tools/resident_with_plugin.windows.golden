@@ -765,7 +765,7 @@ Conscious self-authorship, written to your signed ledger: beliefs, intentions, c
       "type": "string"
     },
     "charter_text": {
-      "description": "(relationship.upsert) the charter itself, in the words you will read every turn; required with your operator, whose approval is evidence you may hold it, not the text",
+      "description": "(relationship.upsert) The charter you read each turn. Required with your operator except for a name-only update. Their approval is evidence you may hold it, not its text.",
       "type": "string"
     },
     "cites": {
@@ -860,6 +860,10 @@ Conscious self-authorship, written to your signed ledger: beliefs, intentions, c
     },
     "id": {
       "description": "The target's id (updates, archives, promote); optional on a create",
+      "type": "string"
+    },
+    "identity_name": {
+      "description": "(relationship.upsert) Optional Ring 1 name on your active operator relationship. Requires your operator's affirming turn. Send with the charter or alone if already chartered.",
       "type": "string"
     },
     "new_id": {

@@ -574,3 +574,49 @@ func TestStreamKeepAliveCommentsAreNotData(t *testing.T) {
 		t.Fatalf("comments keep the watch fed and carry no data: %v %+v", err, resp)
 	}
 }
+
+// A transport == cannot compare is a transport the stream client is made
+// for, not a panic: with the API-key route streaming, a test's
+// func transport reached the comparison, and any such transport in use
+// would have crashed every streamed request.
+func TestATransportThatCannotBeComparedStillStreams(t *testing.T) {
+	c := New(&ClientConfig{Endpoint: "https://review.invalid", Provider: "anthropic", Model: "m", Headers: anthropicHeaders()})
+	c.httpClient = &http.Client{Transport: iterateTransport(func(r *http.Request) (*http.Response, error) { return iterateReply(r, iterateOK), nil })}
+	streamsTwice(t, c, "a transport that cannot be compared")
+	if !sameTransport(nil, nil) || sameTransport(http.DefaultTransport, nil) || !sameTransport(http.DefaultTransport, http.DefaultTransport) {
+		t.Fatal("sameTransport misreads comparable transports")
+	}
+}
+
+// valueTransport is a value-receiver transport whose type is comparable
+// while a value of it holding a func in its interface field is not: its type passes reflect.Type.Comparable and == on
+// two of them still panics.
+type valueTransport struct{ rt http.RoundTripper }
+
+func (v valueTransport) RoundTrip(r *http.Request) (*http.Response, error) { return v.rt.RoundTrip(r) }
+
+func TestATransportWhoseValueCannotBeComparedStillStreams(t *testing.T) {
+	c := New(&ClientConfig{Endpoint: "https://review.invalid", Provider: "anthropic", Model: "m", Headers: anthropicHeaders()})
+	inner := iterateTransport(func(r *http.Request) (*http.Response, error) { return iterateReply(r, iterateOK), nil })
+	c.httpClient = &http.Client{Transport: valueTransport{rt: inner}}
+	streamsTwice(t, c, "a transport whose value cannot be compared")
+}
+
+// streamsTwice asks for the stream client twice. The first call makes it;
+// the second compares the transport in force with the one it was made for,
+// which is where such a transport panicked. A transport that cannot be
+// compared is never the same one, so the second call makes it again.
+func streamsTwice(t *testing.T, c *Client, what string) {
+	t.Helper()
+	first := c.streamHTTPClient()
+	if first == nil {
+		t.Fatalf("no stream client for %s", what)
+	}
+	second := c.streamHTTPClient()
+	if second == nil {
+		t.Fatalf("no stream client for %s on the second call, which compares the transports", what)
+	}
+	if second == first {
+		t.Fatalf("the stream client for %s was reused; it cannot be compared, so it is made again", what)
+	}
+}

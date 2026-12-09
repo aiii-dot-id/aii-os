@@ -1,0 +1,17 @@
+# The rows of the Windows voice qualification's record, one per line, in the order the writer makes them: the
+# self-test, then each journey of voiceJourneys in each mode of voiceModes. The one list: the shape test holds the
+# writer to it, and the cut (aii-release-tools cut/steps/voice-qualification.py) reads it from the commit being
+# released, so a journey added to the qualification is added here, in the same commit.
+selftest
+natural-standard
+budget-standard
+natural-language
+budget-language
+natural-replyvoice
+budget-replyvoice
+natural-latesettings
+budget-latesettings
+natural-replacement
+budget-replacement
+natural-storeheld
+budget-storeheld

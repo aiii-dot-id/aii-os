@@ -1,11 +1,5 @@
 package dashboard
 
-// The local-model checkbox's visibility rule, executed (node): the
-// checkbox is present only when a local model is available. The rule lives in
-// views/settings/local-rule.js; this runs the embedded copy, with the two
-// modules it imports beside it at the same relative paths. Same skip rule
-// as the overlay contract when node is absent.
-
 import (
 	"os"
 	"os/exec"
@@ -37,7 +31,6 @@ r = localCheckbox(null, true);
 check(r.show === true && r.warn === true, 'b: box on, the server reports no local model: hidden or not warned');
 
 // e. no report yet (undefined): nothing is known, so no outage is claimed
-// (a review 2026-11-06 13:31Z #3). Box on: shown, saying it is checking, not
 // warned. Box off: not shown.
 r = localCheckbox(undefined, true);
 check(r.show === true && r.warn === false && r.line === L.checking, 'e: box on, no report yet: ' + JSON.stringify(r));
@@ -76,6 +69,14 @@ r = localCheckbox(usable, true, ['critic']);
 check(r.line.includes('The critic role keeps its own model.') && !r.line.includes('config.json'), 'd: one own-route role not named: ' + r.line);
 r = localCheckbox(usable, false, ['critic', 'judge']);
 check(r.line.includes('Roles with their own model keep it: critic, judge.'), 'd: two own-route roles not named: ' + r.line);
+
+// g. reload frame that asked nobody (unchecked: true) never warns, never
+r = localCheckbox({ marked: 1, unchecked: true }, true, []);
+check(r.show === true && r.warn === false && r.line === L.notChecked && !r.line.includes('main model'), 'g: box on, unchecked: ' + JSON.stringify(r));
+r = localCheckbox({ marked: 1, unchecked: true }, false, []);
+check(r.show === true && r.warn === false && r.line === L.notChecked, 'g: box off, unchecked hid option or warned: ' + JSON.stringify(r));
+r = localCheckbox({ marked: 1, unchecked: true }, true, ['critic']);
+check(r.show === true && r.warn === false && r.line.includes(L.notChecked) && r.line.includes('The critic role keeps its own model.'), 'g: unchecked own-route role: ' + JSON.stringify(r));
 
 if (failures) process.exit(1);
 console.log('LOCAL-RULE-OK');

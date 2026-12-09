@@ -156,14 +156,15 @@ func TestAnOutOfRangeCursorIsRefusedInOneSentenceForEverySource(t *testing.T) {
 			if !strings.Contains(err.Error(), "after_seq is a whole number from 0") {
 				t.Fatalf("source=%q after_seq=%v: the refusal does not say what after_seq is: %v", source, bad, err)
 			}
-			// The value as it was given, with its JSON type: a string "12"
-			// must not read as the number 12.
-			kind := "(a number)"
+			// The value's JSON type is said, so a string "12" does not read
+			// as the number 12; the value itself is the caller's and is not
+			// repeated.
+			kind := "the after_seq given is a number"
 			if _, isString := bad.(string); isString {
-				kind = "(a string)"
+				kind = "the after_seq given is a string"
 			}
-			if !strings.Contains(err.Error(), kind) || (kind == "(a string)" && !strings.Contains(err.Error(), `after_seq="12"`)) {
-				t.Fatalf("source=%q after_seq=%v: the refusal does not show the value as given: %v", source, bad, err)
+			if !strings.Contains(err.Error(), kind) || strings.Contains(err.Error(), "after_seq=") {
+				t.Fatalf("source=%q after_seq=%v: the refusal does not say the value's type, or repeats the value: %v", source, bad, err)
 			}
 		}
 		// The largest exact seq is a position, not a refusal.

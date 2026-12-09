@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -21,7 +19,7 @@ const config = () => ({ llm: { provider: 'p', model: 'm' }, dashboard: { host: '
   prompt: { max_tokens: 0, recent_turns: 20 }, witness: { url: 'https://witness.test', interval_events: 100 },
   logs: { dir: 'log', max_backups: 9, compress_days: 7, max_bytes_default: 5242880, max_total_bytes_default: 52428800 },
   agency: { roles: [{ name: 'critic', provider: 'cloud', model: 'm1', description: 'Reads a draft.' }], rhythm_seconds: 600 },
-  database: { preferred: '', active: 'sqlite', can_export: true, dictionary_bytes: 0 },
+  database: { preferred: '', active: 'sqlite', dictionary_bytes: 0 },
   cognition: { morning_brief_at: '', morning_brief_default: '07:00', input_budget: 1000, input_budget_source: 'derived', conditions: [], overrides_block: {}, overrides_digest: 'd1',
     settings: [set('agency.rhythm_seconds'), set('agency.max_tool_rounds', { unit: 'rounds', per_model: 'model', unlimited: true, card: 'agency' }), set('llm.retries', { card: 'substrate' }), set('tools.webfetch_max_bytes', { card: 'tools', zero_is_default: true }), set('agency.max_tool_calls', { unit: 'tool calls', unlimited: true, default_unlimited: true, card: 'agency' }), set('agency.turn_seconds_local', { card: 'agency' }), set('agency.subagent_wall_seconds_local', { card: 'agency' })] }, tools: { webfetch_max_bytes: 0 } });
 const panel = async (id, section) => {

@@ -141,7 +141,7 @@ func TestPromoteRefusalNamesTheCounts(t *testing.T) {
 	}
 	for _, want := range []string{
 		"refused",
-		`"b_unearned" has standing "new"`,
+		`the belief has standing "new"`,
 		"1 distinct qualifying source(s)",
 		"at least 3 distinct",
 		"no live contradiction",

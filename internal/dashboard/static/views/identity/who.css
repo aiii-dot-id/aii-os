@@ -38,7 +38,7 @@
 .between__words { margin:0; font-family:var(--font-voice); font-size:var(--v-sm); line-height:var(--v-sm-lh); color:var(--text); }
 .between__open { font-family:var(--font-page); font-size:var(--t-xs); line-height:var(--t-xs-lh); }
 
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .place-head { padding-top:var(--s-5); gap:var(--s-4); }
   .place-head .c-mark { width:auto; height:64px; }
   .who { grid-template-columns:minmax(0, 1fr); gap:var(--s-6); }

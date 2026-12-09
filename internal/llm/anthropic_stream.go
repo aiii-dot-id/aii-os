@@ -240,6 +240,9 @@ func readAnthropicStream(r io.Reader, say func(string)) (anthResponse, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if cutByTransport(err) {
+			return result, &StreamFailure{Generated: len(blocks) > 0 || block != nil, Transport: true, Err: err}
+		}
 		return result, err
 	}
 	if err := dispatch(); err != nil {

@@ -21,6 +21,7 @@ export default Object.freeze({
   notConnected: "Not connected. The current model is unchanged.",
   connectionLost: "The connection dropped before the change was confirmed. Check the active model after reconnecting.",
   moreAbout: "More about this",
+  failoverCovers: "This list is used for chat only. Memory and background work stay on your first choice, and wait while it does not answer.",
 
   more: "More options",
   moreHint: "thinking, longest wait",
@@ -49,6 +50,7 @@ export default Object.freeze({
 
   providers: "Providers",
   providersHint: "The model services {name} can use: each one's address, key or how it signs in, and whether it answers now.",
+  providersUnreadable: "Could not read the providers list: {reason}",
   signedIn: "Signed in",
   keyKept: "Key kept",
   keyRefused: "Key refused: paste a new one under Manage",
@@ -73,6 +75,7 @@ export default Object.freeze({
   keyNotConfirmed: "AII OS answered, but did not confirm the key was kept. Paste it again.",
   signIn: "Sign in to {provider}",
   signInCancel: "Stop signing in",
+  signInOtherAccount: "Use a different account",
   adoptClaude: "Sign in through the Claude app on this computer",
   adoptChatGPT: "Sign in through the ChatGPT app on this computer",
   adoptHint: "Signs in through that app. Nothing is copied; signing out there signs out here.",

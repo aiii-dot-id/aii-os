@@ -1,28 +1,11 @@
-//go:build !windows
-
 package dashboard
 
 import (
+	"runtime"
 	"testing"
 	"time"
 )
 
-// ABOUT {NAME} → BELIEFS, SHOW (the board AboutBeliefs), on the real page,
-// with the part fetched when the tab first draws:
-//   - A group labelled Show of two toggle buttons, one pressed: "All {n}",
-//     pressed at first, n counting every belief held and no longer held,
-//     those past the frame's window too; and "Changed this month".
-//   - All is the beliefs they hold, then those no longer held, newest
-//     retirement first, each in its words with one line: archived, revised
-//     to a belief they hold, revised to one no longer held either. Those
-//     rows have Why? and no Quote, in the row or in its trail.
-//   - Changed this month keeps what changed in this calendar month of the
-//     viewer's own: a held belief by changed_at, one no longer held by
-//     retired_at; a held belief with no changed_at is not listed. The
-//     browsers run in Auckland, where a month read in UTC is the wrong one.
-//   - The search narrows both kinds; the list ends by naming those past the
-//     window, opening the record; a chip pressed by keyboard keeps its
-//     focus; the chip, the open trail and the search hold across redraws.
 const beliefsShowJS = `import { report, until } from '/__harness.js';
 import { S } from '/state.js';
 const sockets = window.__sockets, sent = window.__sent;
@@ -32,7 +15,7 @@ const $ = id => document.getElementById(id);
 const norm = s => (s || '').replace(/\s+/g, ' ').trim();
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
-const stats = { name: 'Mira', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 3, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const stats = { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 3, intention_count: 0, experience_count: 0, reflection_count: 0 };
 // Times on this browser's own calendar: 00:01 on the 1st of this month, and
 // 23:59 on the last day of the month before. Away from UTC one of the two
 // falls in another month in UTC: east of it the first, west of it the second.
@@ -118,7 +101,7 @@ async function run() {
   say(frame([held[1], held[2]], [retired[1]], 0));
   await until(() => empty() !== '');
   check(empty() === 'Nothing Mira believes changed this month.', 'an empty month does not say so: ' + empty());
-  say({ type: 'status', stats: { ...stats, name: 'Unnamed' } }); say(frame([held[1], held[2]], [retired[1]], 0));
+  say({ type: 'status', stats: { ...stats, name: '' } }); say(frame([held[1], held[2]], [retired[1]], 0));
   await until(() => empty() === 'Nothing they believe changed this month.');
   check(empty() === 'Nothing they believe changed this month.', 'before they have a name, an empty month reads: ' + empty());
   say({ type: 'status', stats }); say(frame([held[1], held[2]], [retired[1]], 0));
@@ -150,10 +133,13 @@ run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e) + (p
 `
 
 func TestBeliefsShowAllThenNoLongerHeldAndWhatChangedThisMonth(t *testing.T) {
-	// The browsers run in Auckland, far from UTC, so a month read in UTC
-	// lands this page's fixtures in the wrong month. Go's own zone is read
-	// before, so the setting is the browsers' alone.
+
 	_ = time.Local.String()
 	t.Setenv("TZ", "Pacific/Auckland")
+	if runtime.GOOS == "windows" {
+
+		runRealPageAtSize(t, statusFakeSocketJS, beliefsShowJS, beliefsStyles, 800, 600)
+		return
+	}
 	runRealPage(t, statusFakeSocketJS, beliefsShowJS, beliefsStyles)
 }

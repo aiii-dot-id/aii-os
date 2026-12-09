@@ -17,7 +17,10 @@ import (
 )
 
 func (a *App) resolveSpeech() (*speech.Client, error) {
-	sc := a.configSnapshot().Speech.STT
+	return a.resolveSpeechFor(a.configSnapshot().Speech.STT)
+}
+
+func (a *App) resolveSpeechFor(sc STTConfig) (*speech.Client, error) {
 	if strings.TrimSpace(sc.Provider) == "" {
 		return nil, nil
 	}
@@ -163,41 +166,52 @@ func (a *App) engineInstalled(provider string) bool {
 	return false
 }
 
+type speechProbeResult struct {
+	checked bool
+	gen     uint64
+}
+
 func (a *App) checkSpeech(cfg *Config, reg *providerRegistry, input, output bool) error {
+	_, err := a.probeSpeech(cfg, reg, input, output)
+	return err
+}
+
+func (a *App) probeSpeech(cfg *Config, reg *providerRegistry, input, output bool) (speechProbeResult, error) {
 	ctx := a.lifetime()
+	var probe speechProbeResult
 	if input && strings.TrimSpace(cfg.Speech.STT.Provider) != "" && !a.engineInstalled(cfg.Speech.STT.Provider) {
 		c, entry, err := transcriberFor(cfg.Speech.STT, reg)
 		if err != nil {
-			return fmt.Errorf("voice input refused: %w", err)
+			return probe, fmt.Errorf("voice input refused: %w", err)
 		}
+		genBefore := a.speechTrouble.generation()
 		cctx, cancel := context.WithTimeout(ctx, checkTimeout(cfg.Speech.STT.TimeoutSeconds, cfg.LLM.ProbeTimeoutSeconds))
 		_, err = c.Transcribe(cctx, checkSilence, 16000, 1)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("voice input refused: %s", checkRefusal(cfg.Speech.STT.Provider, "did not transcribe a moment of silence",
+			return probe, fmt.Errorf("voice input refused: %s", checkRefusal(cfg.Speech.STT.Provider, "did not transcribe a moment of silence",
 				speechKey(*entry, speech.STT, "", cfg.Speech.STT.APIKeyEnv) == "", err))
 		}
 
 		a.meterSpeech(cfg.Speech.STT.Provider, "stt", 0, audioDuration(len(checkSilence), 16000, 1))
-		a.speechTrouble.clear()
-		pushVoiceStatus(a)
+		probe = speechProbeResult{checked: true, gen: genBefore}
 	}
 	if output && strings.TrimSpace(cfg.Speech.TTS.Provider) != "" && !a.engineInstalled(cfg.Speech.TTS.Provider) {
 		s, entry, err := synthesizerFor(cfg.Speech.TTS, reg)
 		if err != nil {
-			return fmt.Errorf("voice replies refused: %w", err)
+			return speechProbeResult{}, fmt.Errorf("voice replies refused: %w", err)
 		}
 		cctx, cancel := context.WithTimeout(ctx, checkTimeout(cfg.Speech.TTS.TimeoutSeconds, cfg.LLM.ProbeTimeoutSeconds))
 
 		err = s.Synthesize(cctx, "Ready.", func(speech.Audio) error { return nil })
 		cancel()
 		if err != nil {
-			return fmt.Errorf("voice replies refused: %s", checkRefusal(cfg.Speech.TTS.Provider, "did not speak one word",
+			return speechProbeResult{}, fmt.Errorf("voice replies refused: %s", checkRefusal(cfg.Speech.TTS.Provider, "did not speak one word",
 				speechKey(*entry, speech.TTS, "", cfg.Speech.TTS.APIKeyEnv) == "", err))
 		}
 		a.meterSpeech(cfg.Speech.TTS.Provider, "tts", len("Ready."), 0)
 	}
-	return nil
+	return probe, nil
 }
 
 func audioDuration(bytes, rate, channels int) time.Duration {
@@ -321,7 +335,7 @@ func (a *App) VoiceStatus() (state, reason, source string) {
 	if chosen == "" {
 		return "setup", "", ""
 	}
-	c, err := a.resolveSpeech()
+	c, err := a.resolveSpeechFor(sc)
 	if err != nil {
 		return "unreachable", err.Error(), sc.Provider
 	}
@@ -332,7 +346,8 @@ func (a *App) VoiceStatus() (state, reason, source string) {
 	if c.Model() != "" {
 		source += " · " + c.Model()
 	}
-	if why := a.speechTrouble.current(sc); why != "" {
+	now := voiceNow()
+	if why := a.speechTrouble.currentAt(sc, now, a.speechMonth(now)); why != "" {
 		return "unreachable", why, source
 	}
 	return "cloud", "", source
@@ -351,31 +366,217 @@ func defaultPushVoiceStatus(a *App) {
 	}
 }
 
+const speechTroubleCooldown = 30 * time.Second
+
 type speechTrouble struct {
-	mu     sync.Mutex
-	under  STTConfig
-	reason string
+	mu      sync.Mutex
+	under   STTConfig
+	reason  string
+	period  string
+	highAt  time.Time
+	until   time.Time
+	gen     uint64
+	timer   *time.Timer
+	stopped bool
+}
+
+func (t *speechTrouble) advanceHighAtLocked(at time.Time) {
+	if !at.IsZero() && (t.highAt.IsZero() || at.After(t.highAt)) {
+		t.highAt = at
+	}
+}
+
+func (t *speechTrouble) expiredLocked(now time.Time, month string) bool {
+	if t.reason == "" {
+		return false
+	}
+	if t.period != "" {
+		return month != t.period
+	}
+	return !t.until.IsZero() && !now.Before(t.until)
+}
+
+func (t *speechTrouble) stopTimerLocked() {
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+}
+
+func (t *speechTrouble) clearLocked() {
+	t.stopTimerLocked()
+	t.gen++
+	t.reason = ""
+	t.period = ""
+	t.until = time.Time{}
 }
 
 func (t *speechTrouble) note(under STTConfig, err error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.under, t.reason = under, err.Error()
+	now := voiceNow()
+	t.set(under, err.Error(), "", "", now, now.Add(speechTroubleCooldown), 0, nil)
 }
 
-func (t *speechTrouble) clear() {
+func (t *speechTrouble) set(under STTConfig, reason, period, curMonth string, at, until time.Time, delay time.Duration, onExpire func(uint64)) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.reason = ""
+	if !t.highAt.IsZero() && at.Before(t.highAt) {
+		return false
+	}
+	if t.reason != "" && t.under == under && t.period != "" && period == "" && curMonth == t.period {
+		return false
+	}
+	t.stopTimerLocked()
+	t.gen++
+	t.under = under
+	t.reason = reason
+	t.period = period
+	t.advanceHighAtLocked(at)
+	t.until = until
+	if onExpire != nil && delay > 0 && !t.stopped {
+		gen := t.gen
+		t.timer = speechTroubleAfter(delay, func() { onExpire(gen) })
+	}
+	return true
 }
 
-func (t *speechTrouble) current(under STTConfig) string {
+func (t *speechTrouble) clearPeriod(under STTConfig, at time.Time, period string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.under != under {
+	if t.reason == "" || t.under != under || t.period != period {
+		return false
+	}
+	if !t.highAt.IsZero() && at.Before(t.highAt) {
+		return false
+	}
+	t.clearLocked()
+	t.advanceHighAtLocked(at)
+	return true
+}
+
+func (t *speechTrouble) generation() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.gen
+}
+
+func (t *speechTrouble) clearForGen(under STTConfig, gen uint64, at time.Time, month string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.reason == "" || t.under != under || t.gen != gen {
+		return false
+	}
+	if !t.highAt.IsZero() && at.Before(t.highAt) {
+		return false
+	}
+	if t.period != "" && month == t.period {
+		return false
+	}
+	t.clearLocked()
+	t.advanceHighAtLocked(at)
+	return true
+}
+
+func (t *speechTrouble) stop() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stopped = true
+	t.stopTimerLocked()
+	t.gen++
+}
+
+func (t *speechTrouble) currentAt(under STTConfig, now time.Time, month string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.reason == "" || t.under != under || t.expiredLocked(now, month) {
 		return ""
 	}
 	return t.reason
+}
+
+func (t *speechTrouble) expire(gen uint64, now time.Time, month string, nextReset time.Time, onExpire func(uint64)) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.gen != gen || t.reason == "" {
+		return false
+	}
+	if t.expiredLocked(now, month) {
+		t.clearLocked()
+		t.advanceHighAtLocked(now)
+		return true
+	}
+	var rem time.Duration
+	if t.period != "" {
+		rem = nextReset.Sub(now)
+	} else {
+		rem = t.until.Sub(now)
+	}
+	if rem > 0 && onExpire != nil {
+		t.stopTimerLocked()
+		t.timer = speechTroubleAfter(rem, func() { onExpire(gen) })
+	}
+	return false
+}
+
+func (a *App) clearSpeechTroubleLocked(sc STTConfig, gen uint64) bool {
+	if a.cfg == nil || a.cfg.Speech.STT != sc {
+		return false
+	}
+	now := voiceNow()
+	month := now.In(speechZoneFor(a.cfg.Timezone)).Format("2006-01")
+	return a.speechTrouble.clearForGen(sc, gen, now, month)
+}
+
+func (a *App) clearSpeechTroubleForGen(sc STTConfig, gen uint64) bool {
+	now := voiceNow()
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	if a.cfg == nil || a.cfg.Speech.STT != sc {
+		return false
+	}
+	month := now.In(speechZoneFor(a.cfg.Timezone)).Format("2006-01")
+	return a.speechTrouble.clearForGen(sc, gen, now, month)
+}
+
+func (a *App) noteSpeechTrouble(sc STTConfig, err error) bool {
+	now := voiceNow()
+	var re *speechReserveError
+	exhausted := errors.As(err, &re) && re.exhausted
+
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	if a.cfg == nil || a.cfg.Speech.STT != sc {
+		return false
+	}
+	curMonth := now.In(speechZoneFor(a.cfg.Timezone)).Format("2006-01")
+	if exhausted {
+		if curMonth != re.period {
+			return a.speechTrouble.clearPeriod(sc, now, re.period)
+		}
+		delay := re.resets.Sub(now)
+		if delay <= 0 {
+			return a.speechTrouble.clearPeriod(sc, now, re.period)
+		}
+		return a.speechTrouble.set(sc, err.Error(), re.period, curMonth, now, re.resets, delay, a.expireSpeechTrouble)
+	}
+	until := now.Add(speechTroubleCooldown)
+	return a.speechTrouble.set(sc, err.Error(), "", curMonth, now, until, speechTroubleCooldown, a.expireSpeechTrouble)
+}
+
+func (a *App) expireSpeechTrouble(gen uint64) {
+	a.bgMu.Lock()
+	if a.stopping {
+		a.bgMu.Unlock()
+		return
+	}
+	a.bgWG.Add(1)
+	a.bgMu.Unlock()
+	defer a.bgWG.Done()
+
+	now := voiceNow()
+	month, resets := a.speechPeriod(now)
+	if a.speechTrouble.expire(gen, now, month, resets, a.expireSpeechTrouble) {
+		pushVoiceStatus(a)
+	}
 }
 
 func (a *App) VoiceConfigured() bool {
@@ -395,7 +596,10 @@ func (a *App) HearUtterance(ctx context.Context, pcm []byte, sampleRate, channel
 		return fmt.Errorf("this identity is in SAFE; nothing heard is recorded while it holds (%s)", h.Reason)
 	}
 	sc := a.configSnapshot().Speech.STT
-	client, err := a.resolveSpeech()
+	if hearUtteranceAfterSTTSnapshot != nil {
+		hearUtteranceAfterSTTSnapshot()
+	}
+	client, err := a.resolveSpeechFor(sc)
 	if err != nil {
 		return err
 	}
@@ -404,22 +608,30 @@ func (a *App) HearUtterance(ctx context.Context, pcm []byte, sampleRate, channel
 	}
 
 	heard := audioDuration(len(pcm), sampleRate, channels)
-	if err := a.reserveHearing(heard); err != nil {
-		a.speechTrouble.note(sc, err)
-		pushVoiceStatus(a)
+	if err := a.reserveHearingFor(sc.MonthlyMinutes, heard); err != nil {
+		if a.noteSpeechTrouble(sc, err) {
+			pushVoiceStatus(a)
+		}
 		return err
 	}
-	defer a.settleHearing(heard)
+	settled := false
+	defer func() {
+		if !settled {
+			a.settleHearing(heard)
+		}
+	}()
+	genBefore := a.speechTrouble.generation()
 	res, err := client.Transcribe(ctx, pcm, sampleRate, channels)
 	if err != nil {
 
-		a.speechTrouble.note(sc, err)
-		pushVoiceStatus(a)
+		if a.noteSpeechTrouble(sc, err) {
+			pushVoiceStatus(a)
+		}
 		return err
 	}
-	a.meterSpeech(sc.Provider, "stt", 0, heard)
-	if a.speechTrouble.current(sc) != "" {
-		a.speechTrouble.clear()
+	a.meterAndSettleHearing(sc.Provider, heard)
+	settled = true
+	if a.clearSpeechTroubleForGen(sc, genBefore) {
 		pushVoiceStatus(a)
 	}
 	if strings.TrimSpace(res.Text) == "" {

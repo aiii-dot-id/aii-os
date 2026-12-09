@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -34,8 +33,6 @@ func writeAssetPkg(t *testing.T, dir, id string, files map[string][]byte) string
 	return writeAssetPkgSaying(t, dir, id, files, nil)
 }
 
-// writeAssetPkgSaying writes an asset package whose manifest also says what
-// about holds (title, description, publisher).
 func writeAssetPkgSaying(t *testing.T, dir, id string, files map[string][]byte, about map[string]string) string {
 	t.Helper()
 	fields := map[string]any{
@@ -77,7 +74,6 @@ func TestSectionPackagesActivateAtStartup(t *testing.T) {
 	installPluginDir(t, dir, "org.example.good", pluginPkg)
 	t.Chdir(dir)
 
-	// A dev section beside them: the co-edit loop registers too.
 	devDir := filepath.Join(dir, "devsec")
 	if err := os.MkdirAll(devDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -111,7 +107,6 @@ func TestSectionPackagesActivateAtStartup(t *testing.T) {
 	}
 	defer stopApp(t, app)
 
-	// The section registered with its verified declaration.
 	sec, ok := app.sections.Get("hello")
 	if !ok || sec.Dev || sec.PackageID != "org.example.hello" || sec.Decl.Slot != "panel" {
 		t.Fatalf("section not registered from config: %+v (ok=%v)", sec, ok)
@@ -121,13 +116,11 @@ func TestSectionPackagesActivateAtStartup(t *testing.T) {
 	}
 	cacheDir := sec.Dir
 
-	// The dev section registered marked.
 	dev, ok := app.sections.Get("devsec")
 	if !ok || !dev.Dev || dev.Dir != devDir {
 		t.Fatalf("dev section not registered: %+v (ok=%v)", dev, ok)
 	}
 
-	// The plain asset is NOT a section — skipped, not fatal, no ghost.
 	if _, ok := app.sections.Get("org.example.prompts"); ok {
 		t.Fatal("an asset without section.json must not register")
 	}
@@ -141,13 +134,10 @@ func TestSectionPackagesActivateAtStartup(t *testing.T) {
 		t.Fatalf("exactly hello+devsec must be registered beside the built-in sections: %v", app.sections.List())
 	}
 
-	// The plugin lane still works beside the section lane.
 	if _, ok := app.toolReg.Get("pl_org_example_good_ping"); !ok {
 		t.Fatalf("plugin package must still activate through the harness, names: %v", app.toolReg.Names())
 	}
 
-	// Stop removes the verified extraction cache but never the
-	// operator's dev directory.
 	stopApp(t, app)
 	if _, err := os.Stat(cacheDir); !os.IsNotExist(err) {
 		t.Fatal("Stop must remove the section extraction cache")
@@ -157,11 +147,6 @@ func TestSectionPackagesActivateAtStartup(t *testing.T) {
 	}
 }
 
-// TestDevSectionNotSettableViaDashboard pins the FILE-ONLY posture
-// (threat row S5): a config_set naming plugins.dev_section is
-// rejected — a forged localhost message must not be able to point the
-// frame at unverified bytes. Same rule and same test shape as
-// substrate-owned file paths.
 func TestDevSectionNotSettableViaDashboard(t *testing.T) {
 	a, _ := newSandboxApp(t)
 	for _, key := range []string{"plugins.dev_section", "plugins.dev_section.id", "plugins.dev_section.path"} {
@@ -171,10 +156,6 @@ func TestDevSectionNotSettableViaDashboard(t *testing.T) {
 	}
 }
 
-// TestUILayoutLoadValidateWatch: the layout loads from the data dir
-// root, refuses garbage while KEEPING the previous state (a mid-edit
-// save must not blank the screen), treats deletion as back-to-frame-
-// only, and the watcher picks up an mtime change within its poll.
 func TestUILayoutLoadValidateWatch(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&Config{Identity: IdentityConfig{LedgerPath: filepath.Join(dir, "ledger.jsonl")}})
@@ -184,7 +165,6 @@ func TestUILayoutLoadValidateWatch(t *testing.T) {
 		t.Fatalf("layout must live in the data dir root, got %s", path)
 	}
 
-	// Absent = frame-only.
 	a.loadUILayout(true)
 	if a.currentUILayout() != nil {
 		t.Fatal("absent file must mean no layout")
@@ -201,14 +181,13 @@ func TestUILayoutLoadValidateWatch(t *testing.T) {
 		t.Fatal("the operator's raw bytes are the truth that travels")
 	}
 
-	// Garbage keeps the last good state.
 	if err := os.WriteFile(path, []byte(`{"v":1,"profiles":{`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if a.loadUILayout(true) || string(a.currentUILayout()) != good {
 		t.Fatal("invalid JSON must keep the previous layout")
 	}
-	// Wrong version refuses too.
+
 	if err := os.WriteFile(path, []byte(`{"v":2,"profiles":{}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +195,6 @@ func TestUILayoutLoadValidateWatch(t *testing.T) {
 		t.Fatal("v!=1 must keep the previous layout")
 	}
 
-	// Deletion = an operator statement: frame-only again.
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -224,14 +202,11 @@ func TestUILayoutLoadValidateWatch(t *testing.T) {
 		t.Fatal("deleting the file must clear the layout")
 	}
 
-	// The watcher half: start on the absent file (baseline = nothing),
-	// then let the operator's write land — the poll must pick it up and
-	// store the fresh layout.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.bgCtx = ctx
-	go a.watchUILayout()
-	time.Sleep(150 * time.Millisecond) // the watcher's baseline stat sees the absent file
+	t.Cleanup(func() { stopAppBackground(t, a) })
+	if !a.runBackground(a.watchUILayout) {
+		t.Fatal("app refused to start layout watcher")
+	}
+	time.Sleep(150 * time.Millisecond)
 	if err := os.WriteFile(path, []byte(good), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -245,9 +220,6 @@ func TestUILayoutLoadValidateWatch(t *testing.T) {
 	t.Fatal("watcher never picked up the layout change")
 }
 
-// TestSectionPackageActivationSkipsBrokenLoudly: a section package
-// with a bad declaration refuses without touching boot or the other
-// packages (fail-closed PER PACKAGE, the plugin rule).
 func TestSectionPackageActivationSkipsBrokenLoudly(t *testing.T) {
 	dir := t.TempDir()
 	result := genesistest.NewRoot(t).Birth(t, genesis.BirthConfig{
@@ -259,7 +231,7 @@ func TestSectionPackageActivationSkipsBrokenLoudly(t *testing.T) {
 	result.Ledger.Close()
 
 	badFiles := map[string][]byte{
-		"section.json": []byte(`{"id":"bad","slot":"sidebar"}`), // unknown slot refuses
+		"section.json": []byte(`{"id":"bad","slot":"sidebar"}`),
 		"index.html":   []byte("<!DOCTYPE html>"),
 	}
 	bad := writeAssetPkg(t, dir, "org.example.bad", badFiles)
@@ -290,8 +262,7 @@ func TestSectionPackageActivationSkipsBrokenLoudly(t *testing.T) {
 	if _, ok := app.sections.Get("hello"); !ok {
 		t.Fatal("the good section must activate beside the refused one")
 	}
-	// The same bytes refuse the same way every time: the refusal waits
-	// for different ones, never on a clock (#2B).
+
 	for _, v := range app.facility.Snapshot().Instances {
 		if v.ID != "org.example.bad" {
 			continue

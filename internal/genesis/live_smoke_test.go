@@ -126,11 +126,10 @@ func TestLiveChainSmoke(t *testing.T) {
 	if err := json.Unmarshal(bsKeyContent, &bsKey); err != nil {
 		t.Fatal(err)
 	}
-	bsPacket, err := genesislive.Get(genesislive.BootstrapURL+"/bootstrap", r0.Token)
-	if err != nil {
-		t.Fatalf("fetch live bootstrap packet: %v", err)
-	}
-	prompt, err := verifyBundle(bsPacket, &bsKey, "bootstrap.packet")
+	// The packet's bytes are the ones FetchBootstrap was served, from the
+	// address its token was issued to: asking again here, unbound, could
+	// be refused the token (402) for leaving from another address.
+	prompt, err := verifyBundle(bs.Bundle, &bsKey, "bootstrap.packet")
 	if err != nil {
 		t.Fatalf("the bootstrap domain key must verify the packet: %v", err)
 	}

@@ -3,8 +3,12 @@
 package main
 
 import (
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,44 +45,15 @@ func runInstall() error {
 		return fmt.Errorf("create %s: %w", dest, err)
 	}
 
-	stopOurProcesses(dest)
+	return runInstallWith(dest, payload, installHooks{
+		stop:     stopOurProcesses,
+		rename:   os.Rename,
+		shortcut: shortcut,
+		launch:   launchInstalled,
+	})
+}
 
-	entries, err := payload.ReadDir("payload")
-	if err != nil {
-		return fmt.Errorf("read payload: %w", err)
-	}
-	installed := 0
-	for _, e := range entries {
-
-		isExe := strings.HasSuffix(strings.ToLower(e.Name()), ".exe")
-		if e.IsDir() || (!isExe && !installedDocument(e.Name())) {
-			continue
-		}
-		b, err := payload.ReadFile("payload/" + e.Name())
-		if err != nil {
-			return fmt.Errorf("read %s: %w", e.Name(), err)
-		}
-		out := filepath.Join(dest, e.Name())
-		mode := os.FileMode(0o644)
-		if isExe {
-			mode = 0o755
-		}
-		if err := os.WriteFile(out, b, mode); err != nil {
-			return fmt.Errorf("write %s: %w", out, err)
-		}
-		if isExe {
-			installed++
-		}
-	}
-	if installed == 0 {
-		return fmt.Errorf("this installer carries no program — it was built without its payload")
-	}
-
-	launcher := filepath.Join(dest, "AII OS.exe")
-	if err := shortcut(startMenuDir(), "AII OS", launcher, dest); err != nil {
-
-		alert("AII OS is installed, but the Start Menu shortcut could not be created:\n\n" + err.Error())
-	}
+func launchInstalled(launcher, dest string) error {
 
 	p, err := install.StartDetached(func() *exec.Cmd {
 		c := exec.Command(launcher)
@@ -86,7 +61,7 @@ func runInstall() error {
 		return c
 	})
 	if err != nil {
-		return fmt.Errorf("start AII OS: %w", err)
+		return err
 	}
 	_ = p.Release()
 	return nil
@@ -138,4 +113,207 @@ func alert(msg string) {
 
 func installedDocument(name string) bool {
 	return name == "LICENSE" || name == "THIRD_PARTY_LICENSES"
+}
+
+type payloadFile struct {
+	name string
+	data []byte
+	mode os.FileMode
+}
+
+type stagedFile struct {
+	target string
+	staged string
+	backup string
+}
+
+type movedFile struct {
+	target      string
+	backup      string
+	hadOriginal bool
+	placedNew   bool
+}
+
+type installHooks struct {
+	stop            func(dest string) error
+	rename          func(oldpath, newpath string) error
+	shortcut        func(dir, name, target, workdir string) error
+	launch          func(launcher, dest string) error
+	onLockContended func()
+}
+
+func runInstallWith(dest string, payloadFS fs.FS, hooks installHooks) error {
+	unlock, err := acquireDestLock(dest, destLockTimeout, hooks.onLockContended)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := hooks.stop(dest); err != nil {
+		return fmt.Errorf("stop running AII OS processes in %s: %w", dest, err)
+	}
+	if err := installPayloadWith(dest, payloadFS, hooks.rename); err != nil {
+		return err
+	}
+	launcher := filepath.Join(dest, "AII OS.exe")
+	if hooks.shortcut != nil {
+		if err := hooks.shortcut(startMenuDir(), "AII OS", launcher, dest); err != nil {
+
+			alert("AII OS is installed, but the Start Menu shortcut could not be created:\n\n" + err.Error())
+		}
+	}
+	if hooks.launch != nil {
+		if err := hooks.launch(launcher, dest); err != nil {
+			return fmt.Errorf("start AII OS: %w", err)
+		}
+	}
+	return nil
+}
+
+func installPayload(dest string, payloadFS fs.FS) error {
+	return installPayloadWith(dest, payloadFS, os.Rename)
+}
+
+func installPayloadWith(dest string, payloadFS fs.FS, rename func(oldpath, newpath string) error) error {
+	entries, err := fs.ReadDir(payloadFS, "payload")
+	if err != nil {
+		return fmt.Errorf("read payload: %w", err)
+	}
+	var files []payloadFile
+	installed := 0
+	for _, e := range entries {
+
+		isExe := strings.HasSuffix(strings.ToLower(e.Name()), ".exe")
+		if e.IsDir() || (!isExe && !installedDocument(e.Name())) {
+			continue
+		}
+		b, err := fs.ReadFile(payloadFS, "payload/"+e.Name())
+		if err != nil {
+			return fmt.Errorf("read %s: %w", e.Name(), err)
+		}
+		mode := os.FileMode(0o644)
+		if isExe {
+			mode = 0o755
+			installed++
+		}
+		files = append(files, payloadFile{name: e.Name(), data: b, mode: mode})
+	}
+	if installed == 0 {
+		return fmt.Errorf("this installer carries no program — it was built without its payload")
+	}
+
+	var nonceBytes [8]byte
+	if _, err := rand.Read(nonceBytes[:]); err != nil {
+		return fmt.Errorf("generate staging nonce: %w", err)
+	}
+	nonce := hex.EncodeToString(nonceBytes[:])
+
+	staged := make([]stagedFile, 0, len(files))
+	cleanupStaged := func() {
+		for _, s := range staged {
+			if s.staged != "" {
+				_ = os.Remove(s.staged)
+			}
+		}
+	}
+
+	for _, f := range files {
+		target := filepath.Join(dest, f.name)
+		if fi, err := os.Lstat(target); err == nil {
+			if !fi.Mode().IsRegular() {
+				cleanupStaged()
+				return fmt.Errorf("write %s: destination is not a regular file (%s)", target, fi.Mode())
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			cleanupStaged()
+			return fmt.Errorf("write %s: %w", target, err)
+		}
+	}
+	for _, f := range files {
+		target := filepath.Join(dest, f.name)
+		stagePath := filepath.Join(dest, ".aii-setup-new-"+nonce+"-"+f.name)
+		backupPath := filepath.Join(dest, ".aii-setup-old-"+nonce+"-"+f.name)
+		if err := writeExclusiveFile(stagePath, f.data, f.mode); err != nil {
+			cleanupStaged()
+			return fmt.Errorf("write %s: %w", target, err)
+		}
+		staged = append(staged, stagedFile{target: target, staged: stagePath, backup: backupPath})
+	}
+
+	var moved []movedFile
+	rollback := func(cause error) error {
+		cleanupStaged()
+		var rbErrs []error
+		for i := len(moved) - 1; i >= 0; i-- {
+			m := moved[i]
+			if m.hadOriginal {
+				if rerr := rename(m.backup, m.target); rerr != nil {
+					rbErrs = append(rbErrs, fmt.Errorf("partial installation remains: rollback restore %s: %w", m.target, rerr))
+				}
+			} else if m.placedNew {
+				if rerr := os.Remove(m.target); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+					rbErrs = append(rbErrs, fmt.Errorf("partial installation remains: rollback remove %s: %w", m.target, rerr))
+				}
+			}
+		}
+		if len(rbErrs) > 0 {
+			return errors.Join(append([]error{cause}, rbErrs...)...)
+		}
+		return cause
+	}
+
+	for i := range staged {
+		s := &staged[i]
+		fi, statErr := os.Lstat(s.target)
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return rollback(fmt.Errorf("write %s: %w", s.target, statErr))
+		}
+		hadOriginal := statErr == nil
+		if hadOriginal && !fi.Mode().IsRegular() {
+			return rollback(fmt.Errorf("write %s: destination is not a regular file (%s)", s.target, fi.Mode()))
+		}
+		if hadOriginal {
+			if err := rename(s.target, s.backup); err != nil {
+				return rollback(fmt.Errorf("write %s: %w", s.target, err))
+			}
+			moved = append(moved, movedFile{target: s.target, backup: s.backup, hadOriginal: true})
+		}
+		if err := rename(s.staged, s.target); err != nil {
+			return rollback(fmt.Errorf("write %s: %w", s.target, err))
+		}
+		s.staged = ""
+		if hadOriginal {
+			moved[len(moved)-1].placedNew = true
+		} else {
+			moved = append(moved, movedFile{target: s.target, placedNew: true})
+		}
+	}
+
+	for _, m := range moved {
+		if m.hadOriginal {
+			_ = os.Remove(m.backup)
+		}
+	}
+	return nil
+}
+
+func writeExclusiveFile(path string, data []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }

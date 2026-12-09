@@ -354,6 +354,52 @@ func TestARepairSkipsAHeldEntryThenRelinksEveryView(t *testing.T) {
 	}
 }
 
+// A REPAIR DOES NOT WAIT ON ITSELF.
+// Another view links the damaged blob twice: two of its models declare the
+// same bytes. The repair held that view once for each link, each hold a
+// fresh non-waiting lock on the view's record, so the second met the first
+// and the repair answered ErrRepairWaits with no activation holding
+// anything, for good. Each other view is held once, however many of its
+// files are the blob, and every one of them is relinked.
+func TestARepairOfABlobAnotherViewLinksTwiceDoesNotWaitOnItself(t *testing.T) {
+	w := openStore(t)
+	good := bytes.Repeat([]byte("p"), 4096)
+	d := declOf("stt", "stt.bin", good)
+	left, right := declOf("left", "left.bin", good), declOf("right", "right.bin", good)
+	f := newStoreFetch()
+	for _, m := range []ModelDecl{d, left, right} {
+		f.serve(m.URL, good)
+	}
+	a := viewWork([]string{"stt"}, d)
+	pair := viewWork([]string{"left", "right"}, left, right)
+	for _, work := range []StoreWork{a, pair} {
+		if err := EnsureEntry(context.Background(), w, work, f.fetch, Adoption{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pairView, _ := w.View(plugstore.ViewKey(modelsDigest, pair.View.Names))
+	blob, _ := w.Blob(d.SHA256)
+	bfi, _ := os.Stat(blob)
+	for _, m := range []ModelDecl{left, right} {
+		if fi, err := os.Stat(modelFile(pairView, m)); err != nil || !os.SameFile(fi, bfi) {
+			t.Fatalf("rig: %s is not a link of the one blob (%v)", m.Name, err)
+		}
+	}
+	flipByte(t, blob)
+	if err := RepairEntry(context.Background(), w, a, f.fetch, Adoption{}, nil); err != nil {
+		t.Fatalf("a repair of a blob another view links twice, with nothing holding either view: %v", err)
+	}
+	bfi, _ = os.Stat(blob)
+	for _, path := range []string{modelFile(pairView, left), modelFile(pairView, right)} {
+		if got := fileSum(t, path); got != d.SHA256 {
+			t.Fatalf("%s still holds the damaged bytes", path)
+		}
+		if fi, _ := os.Stat(path); !os.SameFile(fi, bfi) {
+			t.Fatalf("%s is not the repaired blob", path)
+		}
+	}
+}
+
 // A DAMAGED ROOT IS MOVED ASIDE AND BUILT AGAIN FROM ITS ARCHIVE, with no
 // download.
 func TestADamagedRootIsRebuiltFromItsArchive(t *testing.T) {

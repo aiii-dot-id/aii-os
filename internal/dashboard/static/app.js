@@ -1,6 +1,7 @@
 
 import { S } from './state.js';
 import { $ } from './util.js';
+import { balanceViewBar } from './viewbar.js';
 import { announce } from './announce.js';
 import { connect } from './ws.js';
 import { fetchVoice } from './shell/voice-later.js';
@@ -38,7 +39,7 @@ const bar = shellBar && topBar.render({
 });
 if (bar) { document.querySelector('.c-rail')?.remove(); shellBar.replaceWith(bar, bar.rail); }
 const placeOf = v => (VIEWS[v] && VIEWS[v].place) || '';
-const nameNow = () => { const n = (S.identityExists && S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+const nameNow = () => (S.identityExists && S.stats && S.stats.name) || '';
 if (!bar) for (const el of document.querySelectorAll('#nav .nav-item[data-view]')) el.addEventListener('click', () => go(el.dataset.view));
 S.renderModelSwitch = modelSwitch.render;
 keepThroughReload();
@@ -83,8 +84,7 @@ function renderPlaceTabs(v) {
   const selected = (v === 'settings' && S.settingsGroup?.()) || VIEWS[v].tab;
   const name = nameNow();
   const updates = place === 'settings' ? S.pluginUpdates || 0 : 0;
-  const same = tabsShown && tabsShown.place === place && host.contains(tabsShown.el) &&
-    (place === 'settings' || tabsShown.name === name);
+  const same = tabsShown && tabsShown.place === place && host.contains(tabsShown.el);
   if (place === 'settings') {
     const items = list.map(([id]) => ({ id, label: TAB_LABELS[id], href: '#/settings/' + id, count: id === 'permissions' ? updates : 0, rule: id === 'model' || id === 'technical' }));
     if (same) { if (tabsShown.selected !== selected || tabsShown.updates !== updates) sideNav.update(tabsShown.el, { title: W.settingsTabs, items, selected }); tabsShown.updates = updates; }
@@ -98,17 +98,21 @@ function renderPlaceTabs(v) {
     tabsShown.selected = selected;
     return;
   }
+  const label = name ? fill(W.aboutTabs, { name }) : W.aboutTabsNoName;
   if (same) {
-    tabs.update(tabsShown.el, { selected });
+    if (tabsShown.selected !== selected || tabsShown.name !== name) tabs.update(tabsShown.el, { selected, label });
+    tabsShown.name = name;
+    tabsShown.selected = selected;
   } else {
     const focused = tabsShown && tabsShown.el.contains(document.activeElement) ? document.activeElement.dataset.tab : null;
     const el = tabs.render({
       tabs: list.map(([id]) => ({ id, label: TAB_LABELS[id] })),
-      selected, label: name ? fill(W.aboutTabs, { name }) : W.aboutTabsNoName, idPrefix: 'place-tab',
+      selected, label, idPrefix: 'place-tab',
       onSelect: id => setHash('#/' + place + '/' + id),
     });
     host.replaceChildren(el);
-    tabsShown = { place, el, name, updates };
+    tabs.update(el, { selected });
+    tabsShown = { place, el, name, updates, selected };
     if (focused) el.querySelector('[data-tab="' + focused + '"]')?.focus();
   }
   if ($('view-' + v)) tabs.panelFor(tabsShown.el, $('view-' + v));
@@ -121,7 +125,7 @@ function noteIfMoved() {
   let seen = null;
   try { seen = localStorage.getItem('aii.seenVersion'); } catch (err) { seen = null; }
   const version = S.stats.version || 'dev';
-  if (!S.stats.name || S.stats.name === '(not born)' || !usedBefore) {
+  if (!S.stats.born || !usedBefore) {
     noteDecided = true;
     try { localStorage.setItem('aii.seenVersion', version); } catch (err) {}
     return;
@@ -225,6 +229,7 @@ export function toast(text, kind) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 4200);
 }
 
+balanceViewBar();
 initSections();
 restoreDraft();
 connect();

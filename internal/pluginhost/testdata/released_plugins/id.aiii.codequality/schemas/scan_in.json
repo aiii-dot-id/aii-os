@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "scan input",
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "start",
+        "step",
+        "remove"
+      ],
+      "description": "start a scan of a folder, step an existing one, or remove the scans named in scan_ids. A scan is otherwise kept until it expires (scan_retention_days after its last write)."
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "start: the folder to scan, as the identity's own tools name it — relative to its home, or absolute inside a folder its operator granted it (Settings → Sandbox)."
+    },
+    "exclude": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "description": "start: gitignore-style patterns to leave out, relative to path."
+    },
+    "languages": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32
+      },
+      "description": "start: judge only these languages."
+    },
+    "include_tests": {
+      "type": "boolean",
+      "description": "start: judge test files too (default false). Tests can be a large share of a source tree, and each file costs about two judge calls, so include them when the tests themselves are what you want measured."
+    },
+    "include_generated": {
+      "type": "boolean",
+      "description": "start: judge generated and minified files too (default false). They are otherwise out of scope. It does not lift the 1 MiB ceiling."
+    },
+    "max_files": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000,
+      "description": "start: stop after this many files (default 30000)."
+    },
+    "scan_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9_-]+$"
+      },
+      "description": "remove: the scans to remove, by id. Every one must exist, or nothing is removed."
+    },
+    "scan_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "step: the scan to advance; start: an optional name for the new scan (letters, digits, _ and -).",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

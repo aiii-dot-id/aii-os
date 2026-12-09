@@ -54,6 +54,9 @@ func newDebRig(t *testing.T, slots ...string) *debRig {
 	rewrite := func(name string, pairs ...string) {
 		t.Helper()
 		body := readPackaging(t, "deb", name)
+		// Keep package lifecycle tests inside the rig even when the runner is root.
+		body = strings.ReplaceAll(body, "/etc/apparmor.d", filepath.Join(r.dir, "apparmor.d"))
+		body = strings.ReplaceAll(body, "/var/cache/apparmor", filepath.Join(r.dir, "aa-cache"))
 		for i := 0; i < len(pairs); i += 2 {
 			if n := strings.Count(stripComments(body), pairs[i]); n != 1 {
 				t.Fatalf("packaging/deb/%s's code names %q %d times; the rig rewrites the one use", name, pairs[i], n)

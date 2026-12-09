@@ -49,7 +49,7 @@ func TestExplicitOutboxQueryDoesNotVoidOnFailedWrite(t *testing.T) {
 		},
 	}
 	s := New("127.0.0.1", 0, h)
-	s.sendOutbox(context.Background(), &websocket.Conn{}, h)
+	s.sendOutbox(context.Background(), &websocket.Conn{}, h, "")
 	mu.Lock()
 	defer mu.Unlock()
 	if len(marked) != 0 {
@@ -111,7 +111,7 @@ func TestExplicitOutboxQueryMarksAfterWrite(t *testing.T) {
 	mu.Lock()
 	live = true
 	mu.Unlock()
-	s.sendOutbox(context.Background(), sconn, h)
+	s.sendOutbox(context.Background(), sconn, h, "")
 	mu.Lock()
 	defer mu.Unlock()
 	found := false

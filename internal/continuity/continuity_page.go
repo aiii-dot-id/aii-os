@@ -2,7 +2,8 @@ package continuity
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
@@ -38,8 +39,9 @@ func (r *Runtime) continuityHooks() *dashboard.ContinuityHooks {
 			defer done()
 			return r.personVerify(ctx, name)
 		},
-		EscrowCreate: r.escrowCreateHere,
-		EscrowCheck:  r.escrowCheckHere,
+		EscrowCreate:  r.escrowCreateHere,
+		EscrowCheck:   r.escrowCheckHere,
+		EscrowPutBack: r.escrowPutBackHere,
 		RestorePlan: func(source, name string) (dashboard.RestorePlan, error) {
 			p, err := r.restorePlan(source, name)
 			return dashboard.RestorePlan{Source: p.Source, Name: p.Name, At: p.At, Encrypted: p.Encrypted, RestoredTo: p.RestoredTo,
@@ -49,6 +51,7 @@ func (r *Runtime) continuityHooks() *dashboard.ContinuityHooks {
 		Restore:         r.requestRestore,
 		KeyBack:         r.putBackKey,
 		SnapshotKeyBack: r.putBackSnapshotKey,
+		SnapshotKeyNew:  r.startNewSnapshotKey,
 		Download:        r.downloadSnapshot,
 	}
 }
@@ -111,18 +114,25 @@ func (r *Runtime) continuityView() dashboard.ContinuityView {
 			v.LastPass = &dashboard.ContinuityPass{At: st.At, Outcome: st.Outcome, Detail: st.Detail, Snapshot: st.Snapshot, FailingSince: st.FailingSince}
 		}
 	}
-	key, _, reason, _ := r.snapshotEncryption(cfg)
+
+	key, _, reason, _, checkedAt, h := r.snapshotEncryptionSeen(cfg)
 	escrow.Wipe(key)
 	v.Encrypting = reason == ""
 	v.Unencrypted = reason
 	v.UnencryptedText = unencryptedForPerson(reason)
-	if raw, err := atomicfile.ReadFile(r.escrowReceiptPath(cfg)); err == nil {
-		var receipt escrow.Receipt
-		if json.Unmarshal(raw, &receipt) == nil {
-			v.EscrowCheckedAt = receipt.CheckedAt
+	if h != nil {
+		if h.reason == store.UnencryptedKeyHistoryUnknown {
+			v.UnencryptedText = historyUnknownForPerson(*h)
 		}
+		v.NewKeyOpen = !r.w.Safe() && h.newKeyOpen
+	}
+
+	v.EscrowCheckedAt = checkedAt
+	if checkedAt == "" && reason != "" && reason != store.UnencryptedNoEscrow && reason != store.UnencryptedNoKey {
+		v.EscrowStatus = escrowStateFor(reason)
 	}
 	v.EscrowCovers = reason == ""
+	v.Successor = r.successorView(cfg)
 	for _, set := range setAsideSets(cfg) {
 		v.SetAside = append(v.SetAside, dashboard.ContinuitySetAside{Name: set.Name, Path: set.Path, Bytes: set.Bytes,
 			SetAsideAt: set.Record.SetAsideAt, WasThrough: set.Record.WasThrough, RestoredFrom: set.Record.RestoredFrom, RestoredTo: set.Record.RestoredTo, PutBackAt: set.Record.PutBackAt})
@@ -152,12 +162,16 @@ func unencryptedForPerson(reason string) string {
 	switch reason {
 	case "":
 		return ""
+	case store.UnencryptedOriginalKeyMissing:
+		return "The original snapshot key is missing. If you have the escrow file that holds it, check that file below and the key is put back. Otherwise start a new key below. Snapshots made with the original key open only with that key. Keep any escrow file of the original key: it is what opens them."
+	case store.UnencryptedKeyHistoryUnknown:
+		return "The snapshot key history could not be established. Check the backups and escrow receipt before making a key."
 	case store.UnencryptedNoKey:
 		return "This identity has no snapshot key yet. One is made at the next normal start."
 	case store.UnencryptedKeyUnusable:
-		return "The snapshot key on this machine does not read as a key. Snapshots stay unencrypted until it is replaced."
+		return "The snapshot key on this machine does not read as a key. New snapshots wait until it is replaced."
 	case store.UnencryptedNoEscrow:
-		return "Snapshots are not encrypted: no checked recovery copy of the snapshot key is recorded. To encrypt them, make an escrow file below and check it."
+		return "No new snapshot can be made yet. Make an escrow file below and check that it holds the snapshot key."
 	case store.UnencryptedReceiptUnread:
 		return "The record of the last escrow check does not read. Check your escrow file again below."
 	case store.UnencryptedReceiptMismatch:
@@ -227,11 +241,16 @@ func (r *Runtime) escrowCreateHere(pass []byte) (file []byte, name string, err e
 		logsink.Error("escrow.error", "the key file read is not the running identity's key (%v); nothing was sealed", perr)
 		return nil, "", errors.New("The key file on this machine is not this running identity's key, so no escrow was made.")
 	}
-	if c.SnapshotKey, err = os.ReadFile(r.snapshotKeyPath(cfg)); errors.Is(err, os.ErrNotExist) {
-		return nil, "", errors.New("This identity has no snapshot key yet. One is made at the next normal start; make the escrow after it.")
+	if c.SnapshotKey, err = os.ReadFile(r.snapshotKeyPath(cfg)); absentEntry(r.snapshotKeyPath(cfg), err) {
+		reason, _ := r.absentSnapshotKey(cfg)
+		return nil, "", errors.New(unencryptedForPerson(reason))
 	} else if err != nil {
 		logsink.Error("escrow.error", "the snapshot key does not read: %v", err)
 		return nil, "", errors.New("The snapshot key could not be read on this machine.")
+	}
+	if c.SuccessorKey, err = escrow.NewSuccessorKey(); err != nil {
+		logsink.Error("escrow.error", "the successor key could not be made: %v", err)
+		return nil, "", errors.New("The escrow could not be sealed.")
 	}
 	sealed, err := escrow.Seal(c, pass)
 	if err != nil {
@@ -240,12 +259,52 @@ func (r *Runtime) escrowCreateHere(pass []byte) (file []byte, name string, err e
 	}
 	fp := r.w.DoorKey().Fingerprint()
 	logsink.Info("escrow.end", "an escrow file was made for the person to save; nothing was written here and no receipt is signed until it is checked")
-	return sealed, fmt.Sprintf("escrow-%s-%s.age", fp[:12], time.Now().UTC().Format("20060102")), nil
+	return sealed, escrowFileName(fp, sealed, time.Now()), nil
+}
+
+func escrowFileName(fingerprint string, sealed []byte, at time.Time) string {
+	sum := sha256.Sum256(sealed)
+	return fmt.Sprintf("escrow-%s-%s-%s.age", fingerprint[:12], at.UTC().Format("20060102"), hex.EncodeToString(sum[:6]))
+}
+
+func unrecordedCheck(putBack, covered bool) string {
+	switch {
+	case putBack && covered:
+		return "The snapshot key is put back on this machine. The record of this check could not be written; the record of the last check still names this key, so snapshots go on. Check the same file again to write it."
+	case putBack:
+		return "The snapshot key is put back on this machine, and the record of the check could not be written, so new snapshots must wait. Check the same escrow file again."
+	case covered:
+		return "The escrow file checked out. The record of this check could not be written; the record of the last check still names this key, so snapshots go on. Check the same file again to write it."
+	}
+	return "The escrow file checked out, but the record of the check could not be written on this machine, so new snapshots must wait."
+}
+
+func missingKeyNextStep(v dashboard.ContinuityView) string {
+	const opens = "That escrow file opens, and this machine is missing its snapshot key. "
+	switch {
+	case v.NewKeyOpen && v.Unencrypted == store.UnencryptedOriginalKeyMissing:
+		return opens + "To put the key back from this file, use \"Check it and put the key back\" on this page."
+	case v.NewKeyOpen:
+		return opens + "The key is not put back from a file while the record of the last escrow check does not read. To go on, use \"Start a new snapshot key\" on this page, and keep this escrow file."
+	case v.UnencryptedText != "":
+		return opens + v.UnencryptedText
+	}
+	return opens + "The key cannot be put back from it in this start."
 }
 
 const escrowMinPassphrase = 12
 
+var writeEscrowReceipt = escrow.WriteReceipt
+
+func (r *Runtime) escrowPutBackHere(sealed, pass []byte) (dashboard.ContinuityView, error) {
+	return r.escrowCheckWith(sealed, pass, true)
+}
+
 func (r *Runtime) escrowCheckHere(sealed, pass []byte) (dashboard.ContinuityView, error) {
+	return r.escrowCheckWith(sealed, pass, false)
+}
+
+func (r *Runtime) escrowCheckWith(sealed, pass []byte, putBackAsked bool) (dashboard.ContinuityView, error) {
 	fail := func(msg string) (dashboard.ContinuityView, error) { return r.continuityView(), errors.New(msg) }
 	if r.waiting() {
 		return fail("This start is DEGRADED, waiting for Ring 5. An escrow is checked from a start that has completed.")
@@ -276,23 +335,132 @@ func (r *Runtime) escrowCheckHere(sealed, pass []byte) (dashboard.ContinuityView
 	} else if !errors.Is(rerr, os.ErrNotExist) {
 		hostErr = rerr
 	}
+
+	putBack := ""
+	if putBackAsked && hostRecipient == "" && hostErr == nil && c.SnapshotKey != nil {
+		said, err := r.putBackMissingSnapshotKey(cfg, c.SnapshotKey, recipient)
+		if err != nil {
+			return fail(err.Error())
+		}
+		if said != "" {
+			putBack, hostRecipient = said, recipient
+		}
+	}
 	var nc *escrow.NotCovered
 	if err := escrow.Covers(recipient, hostRecipient, hostErr); errors.As(err, &nc) {
 		switch nc.Why {
 		case escrow.NoSnapshotKeyInEscrow:
 			return fail("That escrow file opens and holds the identity's key, but no snapshot key — it was made before snapshots were encrypted. Make a new escrow file.")
 		case escrow.NoSnapshotKeyOnHost:
-			return fail("That escrow file opens, but this machine has no snapshot key for it to cover. One is made at the next normal start; make a new escrow file after it.")
+			v := r.continuityView()
+			return v, errors.New(missingKeyNextStep(v))
 		case escrow.HostSnapshotKeyUnreadable:
 			return fail("That escrow file opens, but the snapshot key on this machine does not read.")
 		default:
 			return fail("That escrow file opens, but it holds an OLDER snapshot key than the one on this machine, so it could not open snapshots made here. Make a new escrow file and check that one.")
 		}
 	}
-	if _, published, err := escrow.WriteReceipt(kp, recipient, r.w.Active(cfg.Identity).KeyPath, time.Now()); err != nil && !published {
+	if _, published, err := writeEscrowReceipt(kp, recipient, r.w.Active(cfg.Identity).KeyPath, time.Now()); err != nil && !published {
 		logsink.Error("escrow.error", "checked, and the receipt could not be written: %v", err)
-		return fail("The escrow file checked out, but the record of the check could not be written on this machine, so snapshots stay unencrypted.")
+
+		v := r.continuityView()
+		return v, errors.New(unrecordedCheck(putBack != "", v.Encrypting))
+	} else if err != nil {
+		logsink.Warn("escrow.error", "checked, and the receipt is written with its durability not proven: %v", err)
+		if putBack != "" {
+			putBack += " The record of the check is written, and this machine could not confirm it is safely on its disk; the host log says why. Check the same file again to confirm it."
+		} else {
+			putBack = "The escrow file is checked, and the record of the check is written; this machine could not confirm it is safely on its disk. The host log says why. Check the same file again to confirm it."
+		}
+	}
+
+	notAside := false
+	if c.SuccessorKey != nil {
+		if published, err := r.w.SetSuccessorAside(c.SuccessorKey); err != nil && !published {
+			notAside = true
+			logsink.Error("escrow.error", "checked, and its successor could not be set aside for the record: %v", err)
+		} else if err != nil {
+			logsink.Warn("escrow.error", "checked, and its successor is set aside for the record, with a warning: %v", err)
+		}
 	}
 	logsink.Info("escrow.end", "an escrow file was checked from the dashboard: it holds this identity and this host's snapshot key; the receipt is signed")
-	return r.continuityView(), nil
+	v := r.continuityView()
+	if putBack != "" {
+		v.EscrowCheckSaid = putBack
+	}
+
+	if v.Successor != nil && c.SuccessorKey == nil {
+
+		v.Successor.Checked = "no_successor"
+	} else if v.Successor != nil && notAside {
+		v.Successor.Checked = "not_set_aside"
+	} else if v.Successor != nil && c.SuccessorKey != nil && v.Successor.Record != "unreadable" {
+		if env, err := escrow.SuccessorEnvelope(c.SuccessorKey); err == nil {
+			if commitment, err := escrow.SuccessorCommitment(env); err == nil {
+				if recs, err := r.w.Store().SuccessorCommitments(); err == nil {
+					v.Successor.Checked = checkedAgainst(recs, commitment)
+					if v.Successor.Checked == "recorded_not_in_force" && !r.anchoring() {
+
+						v.Successor.Checked = "not_in_force_no_witness"
+					}
+				}
+			}
+		}
+	}
+	return v, nil
+}
+
+func (r *Runtime) successorView(cfg Settings) *dashboard.ContinuitySuccessor {
+	st := r.w.Store()
+	if st == nil {
+		return nil
+	}
+	sv := &dashboard.ContinuitySuccessor{Record: "none", SetAside: "none"}
+	recs, rerr := st.SuccessorCommitments()
+	switch {
+	case rerr != nil:
+		sv.Record = "unreadable"
+	case len(recs) > 0 && recs[len(recs)-1].Witnessed:
+		sv.Record = "witnessed"
+	case len(recs) > 0 && !r.anchoring():
+
+		sv.Record = "recorded_no_witness"
+	case len(recs) > 0:
+		sv.Record = "recorded"
+	}
+	aside, aerr := escrow.SuccessorSetAside(r.w.Active(cfg.Identity).KeyPath)
+	switch {
+	case aerr != nil:
+		sv.SetAside = "unreadable"
+	case aside != "" && rerr != nil:
+
+		sv.SetAside = "unknown"
+	case aside != "" && !carries(recs, aside) && !r.anchoring():
+
+		sv.SetAside = "no_witness"
+	case aside != "" && !carries(recs, aside):
+		sv.SetAside = "waiting"
+	}
+	return sv
+}
+
+func (r *Runtime) anchoring() bool { return r.w.Anchoring != nil && r.w.Anchoring() }
+
+func checkedAgainst(recs []store.SuccessorRecord, commitment string) string {
+	switch {
+	case len(recs) > 0 && recs[len(recs)-1].Commitment == commitment:
+		return "in_force"
+	case carries(recs, commitment):
+		return "recorded_not_in_force"
+	}
+	return "to_be_recorded"
+}
+
+func carries(recs []store.SuccessorRecord, commitment string) bool {
+	for _, rec := range recs {
+		if rec.Commitment == commitment {
+			return true
+		}
+	}
+	return false
 }

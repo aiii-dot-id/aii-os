@@ -100,6 +100,11 @@ func (a *Anchorer) SettlePending() error {
 		return nil
 	}
 	dir := filepath.Dir(a.ledger.Path())
+
+	if op, err := a.ownOperation(dir); err == nil && op != nil {
+		_, err := a.settleOperation(dir, op)
+		return err
+	}
 	if err := a.parked(dir); err != nil {
 		return err
 	}
@@ -145,7 +150,7 @@ func (a *Anchorer) standsAsNextHead(dir string, last *WitnessReceipt, r WitnessR
 	if err != nil {
 		return err
 	}
-	return a.standsUnder(heads, r)
+	return a.standsUnder(heads, r, nil)
 }
 
 func (a *Anchorer) headRule(dir string, last *WitnessReceipt) (*HeadVerifier, error) {
@@ -168,7 +173,9 @@ type cannotStand struct{ err error }
 func (e *cannotStand) Error() string { return e.err.Error() }
 func (e *cannotStand) Unwrap() error { return e.err }
 
-func (a *Anchorer) standsUnder(heads *HeadVerifier, r WitnessReceipt) error {
+var ErrWitnessSignerUnknown = errors.New("the witness key that signed this receipt is not held beside the ledger")
+
+func (a *Anchorer) standsUnder(heads *HeadVerifier, r WitnessReceipt, ctx *witnessContext) error {
 
 	var readErr error
 	hashAt := func(seq uint64) (string, bool) {
@@ -180,7 +187,7 @@ func (a *Anchorer) standsUnder(heads *HeadVerifier, r WitnessReceipt) error {
 		return hash, true
 	}
 
-	if r.ContextSHA256 != "" {
+	if r.ContextSHA256 != "" && ctx == nil {
 		return fmt.Errorf("the receipt for record %d: %w", r.LedgerOrdinal, ErrLaterReceiptForm)
 	}
 	end := a.ledger.Last()
@@ -194,9 +201,13 @@ func (a *Anchorer) standsUnder(heads *HeadVerifier, r WitnessReceipt) error {
 		WitnessedAt:                    r.WitnessedAt,
 		WitnessKeyID:                   r.WitnessSignature.KeyID,
 		WitnessSigB64:                  r.WitnessSignature.SigB64,
-	}, nil)
+		ContextSHA256:                  r.ContextSHA256,
+	}, ctx)
 	if readErr != nil {
 		return fmt.Errorf("record %d, which the receipt attests, does not read back: %w", r.LedgerOrdinal, readErr)
+	}
+	if ctx != nil && errors.Is(err, ledger.ErrWitnessKeyUnknown) {
+		return fmt.Errorf("the receipt for record %d, under %s: %w", r.LedgerOrdinal, r.WitnessSignature.KeyID, ErrWitnessSignerUnknown)
 	}
 	if err == nil || errors.Is(err, ledger.ErrWitnessKeyUnknown) {
 		return nil

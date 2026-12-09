@@ -24,7 +24,7 @@ import (
 
 func TestFailedSubagentRunIsDeliveredOnceAndNeverRetried(t *testing.T) {
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError) // the run fails after it began
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer fake.Close()
 
@@ -70,8 +70,6 @@ func TestFailedSubagentRunIsDeliveredOnceAndNeverRetried(t *testing.T) {
 		t.Fatalf("spawn result = %q", got)
 	}
 
-	// The item must settle DONE on attempt one; PENDING-with-backoff is
-	// the replay this law forbids, so poll for a terminal state.
 	deadline := time.Now().Add(5 * time.Second)
 	var state string
 	var retries int
@@ -102,9 +100,6 @@ func TestFailedSubagentRunIsDeliveredOnceAndNeverRetried(t *testing.T) {
 	}
 }
 
-// The store-level half of the same law: a session already delivered
-// with a REAL result refuses replacement; the one lawful overwrite is
-// a retry's outcome replacing the pre-execution failure marker.
 func TestDeliveryRefusesToOverwriteARealResult(t *testing.T) {
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "aii.db"))
 	if err != nil {
@@ -196,9 +191,6 @@ func TestSubagentEventsCarryTheActorLabel(t *testing.T) {
 	}
 }
 
-// The executor seam sets EndTurn for `work yield` and for nothing
-// else — the loop's chosen-ending signal comes from typed observation,
-// never from prose.
 func TestWorkYieldSetsEndTurnAtTheExecutorSeam(t *testing.T) {
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "aii.db"))
 	if err != nil {
@@ -233,8 +225,6 @@ func TestWorkYieldSetsEndTurnAtTheExecutorSeam(t *testing.T) {
 	}
 }
 
-// Every compose renders running workers from the rows, not from the
-// resident's own last sentence about them.
 func TestComposeRendersRunningWorkerTruth(t *testing.T) {
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "aii.db"))
 	if err != nil {
@@ -285,13 +275,10 @@ func TestSubagentCannotYieldTheTurn(t *testing.T) {
 	call.Function.Name = "work"
 	call.Function.Arguments = `{"action":"yield"}`
 
-	// The resident's own path still yields.
 	if obs := a.executeToolCall(t.Context(), call); !obs.EndTurn || obs.Failed {
 		t.Fatalf("the resident lost its yield: Failed=%v EndTurn=%v", obs.Failed, obs.EndTurn)
 	}
 
-	// The same call inside a sub-agent run is refused, and the turn
-	// does NOT end — depth is engine-stamped from ctx, never claimed.
 	subCtx := context.WithValue(t.Context(), identity.SubagentDepth{}, 1)
 	obs := a.executeToolCall(subCtx, call)
 	if obs.EndTurn {
@@ -302,11 +289,6 @@ func TestSubagentCannotYieldTheTurn(t *testing.T) {
 	}
 }
 
-// A run that fails before it starts delivers the host's pre-start marker,
-// not_run, whatever ended its context, and returns the failure so the queue
-// retries the item; a delivery the store refuses joins the returned error.
-// Both of RunWork's pre-start failures (the request estimate, the compose)
-// go through failBeforeStart.
 func TestAFailureBeforeStartDeliversTheMarker(t *testing.T) {
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "aii.db"))
 	if err != nil {
@@ -325,7 +307,7 @@ func TestAFailureBeforeStartDeliversTheMarker(t *testing.T) {
 
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	retried := &store.WorkItem{RetryCount: 0, MaxRetries: 3} // an attempt the queue follows with another
+	retried := &store.WorkItem{RetryCount: 0, MaxRetries: 3}
 	if err := h.failBeforeStart(ended, retried, identity.SubagentRequest{SessionID: "ws_pre"}, 1, limits.Of(4), "compose", errors.New("blew up")); err == nil || err.Error() != "subagent compose: blew up" {
 		t.Fatalf("failure = %v, want the phase and its cause alone", err)
 	}
@@ -346,27 +328,12 @@ func TestAFailureBeforeStartDeliversTheMarker(t *testing.T) {
 	}
 }
 
-// THE LAST FAILURE BEFORE START CLOSES THE CHILD, AND SAYS WHAT IS TRUE OF
-// ITS LEG. The attempt that spends the retries left the item FAILED and the
-// child never closed: no cost row, no notice to the operator, no wake for the
-// parent that had yielded for this delivery, and a fleet still counted whole.
-// It is closed as every finished child is.
-//
-// A first leg: while the queue holds another attempt the marker is all a
-// failure before start leaves, and a retry may replace it; the last attempt
-// closes the child with the marker, "not attempted", which is true of it.
-//
-// A second leg: its session's first leg ran and may have acted, so "not
-// attempted" is never written for it. While the queue holds another attempt
-// nothing is delivered and the session stays active; the last attempt
-// delivers the one sentence the operator approved, as partial, and the cost
-// row carries the sums of the leg before it.
 func TestTheLastFailureBeforeStartClosesTheChild(t *testing.T) {
 	const goal = "count the beans"
 	for _, c := range []struct {
 		name                  string
 		leg, calls, tokens    int
-		between, last, class  string // the session's result while an attempt is left; after the last; its evidence
+		between, last, class  string
 		betweenStatus, notice string
 	}{
 		{name: "a first leg is not attempted", leg: 1,
@@ -387,7 +354,7 @@ func TestTheLastFailureBeforeStartClosesTheChild(t *testing.T) {
 			defer st.Close()
 			a := New(&Config{SourcePath: filepath.Join(t.TempDir(), "config.json")})
 			a.store = st
-			defer func() { a.bgCancel(); a.bgWG.Wait() }() // the harvest wake is the app's goroutine
+			defer stopAppBackground(t, a)
 			h := &subagentHandler{a}
 			const id = "ws_spent"
 			queueChild(t, st, id)
@@ -440,21 +407,12 @@ func TestTheLastFailureBeforeStartClosesTheChild(t *testing.T) {
 	}
 }
 
-// unreadableIdentity is an identity projection that cannot be read, so a
-// prompt cannot be composed: a failure before a leg's start.
 type unreadableIdentity struct{}
 
 func (unreadableIdentity) PromptIdentity() (storerows.PromptIdentity, error) {
 	return storerows.PromptIdentity{}, errors.New("the projection is unreadable")
 }
 
-// THE SAME, THROUGH THE QUEUE. A second leg whose prompt cannot be composed
-// is retried by the queue, and its session stays active while it is: a
-// delivery on an attempt in between would leave the next attempt a
-// delivered session, which it would not run and could not close. The
-// attempt that spends the retries closes the child with the sentence, and
-// its M is the bound the operator configured, here 3, never the leg's own
-// number. The model is never called.
 func TestALaterLegThatCannotStartIsClosedThroughTheQueue(t *testing.T) {
 	srv, n := deliveringChild(t)
 	a, st, _ := legFixture(t, srv.URL, AgencyConfig{MaxToolRounds: limits.Of(6), SubagentMaxToolRounds: limits.Of(6), SubagentMaxToolCalls: limits.Of(64), SubagentMaxLegs: limits.Of(3), SubagentWallSeconds: 5})
@@ -467,9 +425,7 @@ func TestALaterLegThatCannotStartIsClosedThroughTheQueue(t *testing.T) {
 	if _, err := st.EnqueueWork(&store.WorkItem{Kind: identity.SubagentWorkKind, Payload: string(payload), DedupKey: id + "#2", Source: "identity", LeaseMs: 65000}); err != nil {
 		t.Fatal(err)
 	}
-	// A retry is claimed at the queue's next poke or its minute's
-	// heartbeat; the test pokes, so the three attempts take their
-	// backoffs and no more.
+
 	poked := make(chan struct{})
 	defer close(poked)
 	go func() {
@@ -487,8 +443,7 @@ func TestALaterLegThatCannotStartIsClosedThroughTheQueue(t *testing.T) {
 	if ws.Result != want || ws.Evidence != store.EvidencePartialOrMixed {
 		t.Fatalf("the child is closed with %q as %s, want %q as %s", ws.Result, ws.Evidence, want, store.EvidencePartialOrMixed)
 	}
-	// The queue records the attempt after the handler returns, so the row
-	// is read once it has settled.
+
 	var state string
 	var retries int
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {

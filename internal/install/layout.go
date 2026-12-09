@@ -1,6 +1,8 @@
 package install
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -14,16 +16,21 @@ const (
 
 func ConfigPathIn(dir string) string {
 	inDir := filepath.Join(dir, ConfigDirName, ConfigFileName)
-	if _, err := os.Stat(inDir); err == nil {
+	if presentOrUnreadable(inDir) || UnderAFile(inDir) {
 		return inDir
 	}
-	if beside := filepath.Join(dir, ConfigFileName); statOK(beside) {
+	if beside := filepath.Join(dir, ConfigFileName); presentOrUnreadable(beside) {
 		return beside
 	}
 	return inDir
 }
 
-func statOK(path string) bool {
+func presentOrUnreadable(path string) bool {
 	_, err := os.Stat(path)
-	return err == nil
+	return err == nil || !errors.Is(err, fs.ErrNotExist)
+}
+
+func UnderAFile(path string) bool {
+	fi, err := os.Stat(filepath.Dir(path))
+	return err == nil && !fi.IsDir()
 }

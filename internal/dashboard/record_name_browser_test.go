@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -17,7 +15,7 @@ const sockets = window.__sockets;
 const say = m => sockets[sockets.length - 1].say(m);
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
-const stats = name => ({ type: 'status', stats: { name, version: 'test', build: 'test', ledger_seq: 3, lifetime_ticks: 1, belief_count: 1, intention_count: 0, experience_count: 1, reflection_count: 0 } });
+const stats = name => ({ type: 'status', stats: { born: true, name, version: 'test', build: 'test', ledger_seq: 3, lifetime_ticks: 1, belief_count: 1, intention_count: 0, experience_count: 1, reflection_count: 0 } });
 const rows = () => [...document.querySelectorAll('article[aria-label^="Entry "]')];
 const row = seq => document.getElementById('record-' + seq);
 const head = seq => (row(seq)?.querySelector('.record__line') || {}).textContent || '';
@@ -25,7 +23,7 @@ async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
   // Born, and not yet named on this page: the status comes without their name.
-  say(stats('Unnamed'));
+  say(stats(''));
   location.hash = '#/identity/record';
   await until(() => rows().length === 3, 8000);
   check(rows().length === 3, 'rig: the record was not drawn: ' + rows().length + ' rows');

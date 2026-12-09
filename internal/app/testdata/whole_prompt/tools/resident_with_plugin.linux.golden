@@ -173,7 +173,7 @@ Read a file as numbered lines (cat -n). Each line number and a tab are not in th
 }
 
 === tool 7 of 15: shell ===
-Execute a command with the host shell (bash). Commands run behind the operating system's wall: a place the host keeps is empty there, or refuses with 'Permission denied', and a write outside your home and granted roots fails with 'Read-only file system'. ps and kill reach only the processes your commands started; sudo does not run behind it.
+Execute a command with the host shell (bash). Commands run behind the operating system's wall: a place the host keeps is empty there, or refuses with 'Permission denied', and a write outside your home and granted roots fails with 'Read-only file system'. ps and kill reach only the processes your commands started; sudo does not run behind it. On Linux a process a command starts in a session of its own (setsid, a daemon) can outlive the command's time limit and a stopped turn. If you start one, end it yourself.
 --- parameters ---
 {
   "properties": {
@@ -765,7 +765,7 @@ Conscious self-authorship, written to your signed ledger: beliefs, intentions, c
       "type": "string"
     },
     "charter_text": {
-      "description": "(relationship.upsert) the charter itself, in the words you will read every turn; required with your operator, whose approval is evidence you may hold it, not the text",
+      "description": "(relationship.upsert) The charter you read each turn. Required with your operator except for a name-only update. Their approval is evidence you may hold it, not its text.",
       "type": "string"
     },
     "cites": {
@@ -860,6 +860,10 @@ Conscious self-authorship, written to your signed ledger: beliefs, intentions, c
     },
     "id": {
       "description": "The target's id (updates, archives, promote); optional on a create",
+      "type": "string"
+    },
+    "identity_name": {
+      "description": "(relationship.upsert) Optional Ring 1 name on your active operator relationship. Requires your operator's affirming turn. Send with the charter or alone if already chartered.",
       "type": "string"
     },
     "new_id": {

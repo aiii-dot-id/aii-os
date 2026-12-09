@@ -1,5 +1,6 @@
 import { S } from '../../state.js';
 import { $, h, fill } from '../../util.js';
+import { morphHTML, patchChildren } from '../../dom.js';
 import { approvalHTML } from './relationships.js';
 import { readRecord, payloadOf } from './record-read.js';
 import W from '../../strings/identity.js';
@@ -8,22 +9,26 @@ import WH from '../../strings/home.js';
 const day = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleDateString([], { day: 'numeric', month: 'long' }); };
 const voice = (tag, text, cls) => h(tag, { class: 'who__voice' + (cls ? ' ' + cls : '') }, text);
 const said = (named, unnamed, name, slots) => fill(name ? named : unnamed, { name, ...slots });
+const nameSaid = name => name ? null : h('p', { class: 'who__none', 'data-name-said': '' }, S.stats && S.stats.name_unread ? W.nameUnread : W.nameNone);
 const section = (id, title, ...body) => h('section', { class: 'who__part', 'aria-labelledby': id }, h('h2', { id, class: 'who__h' }, title), ...body);
 
 let portraitAsk = 0;
 function portrait(id, name) {
-  const meta = h('p', { class: 'who__meta' });
+  const ask = ++portraitAsk;
+  const meta = h('p', { class: 'who__meta', id: 'who-portrait-meta' });
   const part = section('who-portrait', said(W.portrait, W.portraitUnnamed, name),
     id.synthesis ? voice('p', id.synthesis, 'who__portrait') : h('p', { class: 'who__none' }, said(W.portraitNone, W.portraitNoneUnnamed, name)), meta);
   if (id.synthesis) {
-    const ask = ++portraitAsk, shown = id.synthesis;
+    const shown = id.synthesis;
     readRecord({ type: 'self_model.synthesize' }).then(async page => {
       const row = (page.rows || [])[0];
-      if (ask !== portraitAsk || !meta.isConnected || !row) return;
+      const live = $('who-portrait-meta');
+      if (ask !== portraitAsk || !live || !live.isConnected || !row || (S.identity && S.identity.synthesis) !== shown) return;
       let own;
       try { own = JSON.parse(await payloadOf(row, page.range_bytes)).synthesis_text; } catch (err) { return; }
-      if (ask !== portraitAsk || !meta.isConnected || typeof own !== 'string' || own !== shown) return;
-      meta.replaceChildren(fill(W.portraitMeta, { date: day(row.time) }), ' · ', h('a', { href: '#/identity/record/' + row.seq }, WH.whereFrom));
+      const still = $('who-portrait-meta');
+      if (ask !== portraitAsk || !still || !still.isConnected || (S.identity && S.identity.synthesis) !== shown || typeof own !== 'string' || own !== shown) return;
+      patchChildren(still, fill(W.portraitMeta, { date: day(row.time) }), ' · ', h('a', { href: '#/identity/record/' + row.seq }, WH.whereFrom));
     }, () => {});
   }
   return part;
@@ -32,7 +37,7 @@ function portrait(id, name) {
 function charter(id) {
   if (!id.charter) return null;
   const a = id.approval;
-  const approval = h('div'); approval.innerHTML = approvalHTML(a);
+  const approval = h('div'); morphHTML(approval, approvalHTML(a));
   return section('who-charter', W.charter, approval.firstElementChild, voice('div', id.charter, 'who__charter'),
     a && a.record ? h('p', { class: 'who__meta' }, h('a', { href: '#/identity/record/' + a.record }, W.openInRecord)) : null);
 }
@@ -54,7 +59,7 @@ function alarms(name) {
   if (!Array.isArray(list)) return null;
   const at = ms => { const d = new Date(ms); return isNaN(d) ? '' : d.toLocaleString([], { weekday: 'long', hour: '2-digit', minute: '2-digit' }); };
   const now = Date.now();
-  const row = a => h('li', { class: 'who__alarm' }, h('details', {},
+  const row = (a, i) => h('li', { class: 'who__alarm', 'data-key': 'alarm-' + (a.id || a.tag || i) }, h('details', {},
     h('summary', {}, fill(W.alarmRow, { when: at(a.due_at), message: '' }), voice('span', a.message || a.tag || ''),
       a.every ? ' · ' + fill(W.alarmRepeats, { every: span(a.every) }) : '',
       a.due_at < now ? ' · ' + fill(W.alarmOverdue, { when: at(a.due_at) }) : ''),
@@ -64,9 +69,10 @@ function alarms(name) {
 }
 
 function firm(id) {
-  const held = (id.beliefs || []).filter(b => b.status !== 'archived').sort((a, b) => b.confidence - a.confidence);
+  const held = (id.beliefs || []).filter(b => b.status !== 'archived');
   if (!held.length) return null;
-  return section('who-firm', W.firm, h('ul', { class: 'who__list' }, ...held.slice(0, 3).map(b => h('li', {}, voice('span', b.statement)))),
+  const stated = held.filter(b => b.confidence != null).sort((a, b) => b.confidence - a.confidence);
+  return section('who-firm', W.firm, stated.length ? h('ul', { class: 'who__list' }, ...stated.slice(0, 3).map(b => h('li', {}, voice('span', b.statement)))) : h('p', { class: 'who__none' }, W.noneStated),
     h('p', { class: 'who__more' }, h('a', { href: '#/identity/beliefs' }, fill(W.allBeliefs, { n: held.length.toLocaleString() }))));
 }
 
@@ -82,17 +88,20 @@ function levels(id, name) {
 }
 
 let drawn = '';
+const viewEl = document.getElementById('view-identity');
+if (viewEl) viewEl.setAttribute('aria-label', W.tabs.who);
+
 export function renderWho(entered = false) {
   if (entered) drawn = '';
   const stack = $('identity-stack');
   if (!stack || S.view !== 'identity') return;
   const id = S.identity;
-  const named = (S.stats && S.stats.name) || '', name = named === 'Unnamed' ? '' : named;
-  const key = JSON.stringify([id, name, S.work && S.work.alarms]);
+  const named = (S.stats && S.stats.name) || '', name = named;
+  const key = JSON.stringify([id, name, S.stats && S.stats.name_unread, S.work && S.work.alarms]);
   if (key === drawn) return;
   drawn = key;
-  if (!id) { stack.replaceChildren(); return; }
-  stack.replaceChildren(h('div', { class: 'who' },
-    h('div', { class: 'who__main' }, portrait(id, name), charter(id)),
+  if (!id) { patchChildren(stack); return; }
+  patchChildren(stack, h('div', { class: 'who' },
+    h('div', { class: 'who__main' }, nameSaid(name), portrait(id, name), charter(id)),
     h('aside', { class: 'who__side' }, workingOn(id), alarms(name), firm(id), notes(id, name), levels(id, name))));
 }

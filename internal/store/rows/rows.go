@@ -15,6 +15,7 @@ type PromptIdentity struct {
 	CharterMaxTokens int
 	SelfModel        *SelfModelSynthesis
 	Priorities       []string
+	PausedPriorities []string
 }
 
 type AboutOperator struct {

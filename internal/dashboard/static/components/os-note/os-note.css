@@ -16,4 +16,4 @@
 .c-os-note ul { margin: 0; padding-left: var(--s-5); }
 .c-os-note summary { padding-block: calc((var(--target) - var(--t-sm-lh)) / 2); cursor: pointer; color: var(--accent); }
 .c-os-note summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (max-width: 767px) { .c-os-note summary { padding-block: calc((var(--target-phone) - var(--t-sm-lh)) / 2); } }
+@media not all and (min-width: 768px) { .c-os-note summary { padding-block: calc((var(--target-phone) - var(--t-sm-lh)) / 2); } }

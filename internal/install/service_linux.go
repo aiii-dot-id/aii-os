@@ -3,8 +3,11 @@
 package install
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/hostcap"
 )
@@ -67,8 +70,29 @@ func Stop(slot string) error {
 		return err
 	}
 	unit := Unit + slot + ".service"
-	if out, err := run("systemctl", "--user", "stop", unit); err != nil {
-		return fmt.Errorf("stop %s: %v: %s", unit, err, out)
+	deadline := time.Now().Add(StopWait)
+	if out, err := runWithin(deadline, "systemctl", "--user", "--no-block", "stop", unit); err != nil {
+		if errors.Is(err, errNoAnswerInTime) {
+			return &StopError{Err: ErrStopUnknown, Seen: "systemctl stop did not answer within " + StopWait.String(), Cause: err}
+		}
+		return fmt.Errorf("stop %s: %v: %s", unit, err, strings.TrimSpace(out))
 	}
-	return nil
+	return awaitStopped("systemd", unit, deadline, StopWait, func(deadline time.Time) (stopLook, error) {
+
+		out, err := runWithin(deadline, "systemctl", "--user", "is-active", unit)
+		if errors.Is(err, errNoAnswerInTime) {
+			return lookNeither, err
+		}
+		return readSystemd(out), nil
+	})
+}
+
+func readSystemd(out string) stopLook {
+	switch strings.TrimSpace(out) {
+	case "inactive", "failed":
+		return lookGone
+	case "active", "activating", "deactivating", "reloading", "refreshing":
+		return lookRunning
+	}
+	return lookNeither
 }

@@ -51,7 +51,7 @@ func TestRestoreProofKeepsCommittedWALInBothFormats(t *testing.T) {
 				before[suffix] = sha256.Sum256(b)
 			}
 			record := filepath.Join(set, "ledger.jsonl")
-			if _, _, err := InspectCopy(t.Context(), copyPath); err == nil {
+			if _, _, err := InspectCopy(t.Context(), copyPath, filepath.Join(t.TempDir(), "integrity")); err == nil {
 				t.Fatal("immutable inspection silently ignored the committed WAL")
 			}
 			// This store fixture has runtime rows only, no identity events.
@@ -109,7 +109,7 @@ func TestInspectCopyReadsClosedImagesInBothFormats(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, facts, err := InspectCopy(t.Context(), path)
+			_, facts, err := InspectCopy(t.Context(), path, filepath.Join(t.TempDir(), "integrity"))
 			if err != nil || facts.LastTurnSeq != 3 {
 				t.Fatalf("inspection: %+v %v", facts, err)
 			}

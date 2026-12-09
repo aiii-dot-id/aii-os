@@ -21,7 +21,7 @@ func TestEveryPrivateRouteAnswersUnderThePrivateHeaders(t *testing.T) {
 		{http.MethodPost, "/speech/say"},
 		{http.MethodGet, "/speech/say/some-id"},
 		{http.MethodGet, "/speech/heard"},
-		{http.MethodPost, "/database/export"},
+		{http.MethodPost, "/backups/download"},
 		{http.MethodGet, "/overlay/replacements"},
 		{http.MethodPost, "/overlay/set-aside"},
 		{http.MethodGet, "/interaction/detail"},

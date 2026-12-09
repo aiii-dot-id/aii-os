@@ -48,7 +48,7 @@ object AppRuntime : mobile.WakeScheduler {
                 current = state
                 from = null
             } else {
-                current = state.takeIf { it.runtime != null || (it.error != null && retryFrom != null) }
+                current = state.takeIf { ShellRuntimeSeam.hasRuntime(it) || (it.error != null && retryFrom != null) }
                 if (current == null) {
                     pending.add(done)
                     starting = true
@@ -65,10 +65,12 @@ object AppRuntime : mobile.WakeScheduler {
         Thread {
             val result = try {
                 val home = appContext!!.filesDir.absolutePath
-                val r = if (from == null) mobile.Mobile.start("$home/config.json", home, DeviceKeystore) else from.restart()
-                r.setWakeScheduler(this@AppRuntime)
-                ForegroundBridge.init(appContext!!)
-                r.setForegroundNeedListener(ForegroundBridge)
+                val r = if (from == null) ShellRuntimeSeam.start(home) else ShellRuntimeSeam.restart(from)
+                r?.let { rt ->
+                    rt.setWakeScheduler(this@AppRuntime)
+                    ForegroundBridge.attach(appContext!!, rt)
+                    rt.setForegroundNeedListener(ForegroundBridge)
+                }
                 State(runtime = r)
             } catch (ex: Exception) {
                 State(error = ex.message ?: ex.toString(), retry = from?.canRetryRestart() == true)
@@ -117,17 +119,37 @@ object AppRuntime : mobile.WakeScheduler {
         ensureStarted(context) { _, _ -> }
     }
 
-    fun wakeWithRuntime(context: Context, done: () -> Unit) {
-        ensureStarted(context, wake = true) { _, err ->
-            if (err != null) Log.e("AIIOS", "wake cold-start failed: $err")
-            rt?.timeWake()
-            done()
+    internal fun dispatchWakeCatchUp(
+        ensure: (((String?, String?) -> Unit) -> Unit),
+        onError: (String) -> Unit,
+        catchUp: () -> Unit,
+        done: () -> Unit,
+    ) {
+        ensure { _, err ->
+            if (err != null) onError(err)
+            Thread({
+                try {
+                    catchUp()
+                } finally {
+                    done()
+                }
+            }, "aiios-time-wake").start()
         }
     }
 
-    fun timeWake() { rt?.timeWake() }
+    fun wakeWithRuntime(context: Context, done: () -> Unit) {
+        dispatchWakeCatchUp(
+            ensure = { ready -> ensureStarted(context, wake = true, done = ready) },
+            onError = { err -> Log.e("AIIOS", "wake cold-start failed: $err") },
+            catchUp = { ShellRuntimeSeam.timeWake(rt) },
+            done = done,
+        )
+    }
+
+    fun timeWake() { ShellRuntimeSeam.timeWake(rt) }
 
     override fun schedule(atUnixMs: Long) {
+        ShellRuntimeSeam.onScheduleWake(atUnixMs)
         val ctx = appContext ?: return
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = wakeIntent(ctx, PendingIntent.FLAG_UPDATE_CURRENT) ?: return

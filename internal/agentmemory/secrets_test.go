@@ -197,7 +197,7 @@ func TestANoteHoldingAPrefixedVendorTokenIsLeft(t *testing.T) {
 		write(t, src, "memories/plain-"+name+".md", body)
 	}
 	dst := filepath.Join(t.TempDir(), Folder)
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}

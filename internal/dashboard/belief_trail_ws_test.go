@@ -25,7 +25,7 @@ func TestABeliefTrailCarriesConfidenceAndRecallApart(t *testing.T) {
 					ID:         "belief_anchor",
 					Statement:  "A check is worth nothing until it can say no.",
 					Ring:       2,
-					Confidence: 0.88,
+					Confidence: stated(0.88),
 					Recall:     &recall,
 					Fading:     true,
 				},
@@ -51,8 +51,8 @@ func TestABeliefTrailCarriesConfidenceAndRecallApart(t *testing.T) {
 	}
 	node := reply.BeliefTrail.Belief
 	// Both measures are present and separate: confidence is not recall.
-	if node.Confidence != 0.88 {
-		t.Fatalf("confidence = %v, want 0.88", node.Confidence)
+	if c := node.Confidence; c == nil || *c != 0.88 {
+		t.Fatalf("confidence = %v, want 0.88", c)
 	}
 	if node.Recall == nil || *node.Recall != 0.15 {
 		t.Fatalf("recall = %v, want 0.15", node.Recall)
@@ -99,7 +99,7 @@ func TestAnUnmeasuredRecallIsNotZero(t *testing.T) {
 	h := &WSHandler{
 		GetStats: func() (*StatsResponse, error) { return &StatsResponse{}, nil },
 		BeliefTrail: func(id string) (*BeliefTrail, error) {
-			return &BeliefTrail{Belief: TrailBelief{ID: id, Confidence: 0.9, Recall: nil}}, nil
+			return &BeliefTrail{Belief: TrailBelief{ID: id, Confidence: stated(0.9), Recall: nil}}, nil
 		},
 	}
 	s := New("127.0.0.1", 0, h)

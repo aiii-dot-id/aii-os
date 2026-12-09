@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"github.com/aiii-dot-id/aii-os/internal/hold"
 
 	"fmt"
@@ -401,14 +402,14 @@ func (r *Registry) Resolve(ref string) (string, error) {
 		return matches[0], nil
 	case 0:
 		if near := nearestOperations(ref, entries, 3); len(near) > 0 {
-			return "", fmt.Errorf(missNearestWords, ref, strings.Join(near, ", "))
+			return "", fmt.Errorf(missNearestWords, strings.Join(near, ", "))
 		}
-		return "", fmt.Errorf("%s is not a plugin operation installed beside you", ref)
+		return "", errors.New("the name given is not a plugin operation installed beside you")
 	}
 	return "", fmt.Errorf("%s is declared by more than one plugin — name one of %s", ref, strings.Join(matches, ", "))
 }
 
-const missNearestWords = "%s is not an installed operation. Nearest: %s. tools action=brief shows them all."
+const missNearestWords = "the name given is not an installed operation. Nearest: %s. tools action=brief shows them all."
 
 func nearestOperations(ref string, entries []dynEntry, n int) []string {
 	type near struct {

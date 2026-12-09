@@ -201,7 +201,7 @@ func TestTheLinuxPackagesShipTheProbeBesideAStaticAii(t *testing.T) {
 	arc := readPackaging(t, "archives.sh")
 	for _, want := range []string{
 		`ld="-s -w -d"; [ "$command" = ./cmd/aii-vulkan-probe ] && ld="-s -w"`,
-		`CGO_ENABLED=0 GOOS="$goos" GOARCH="$arch" "$GO" build -trimpath -ldflags "$ld" -o "$stage/$name" "$command"`,
+		`CGO_ENABLED=0 GOOS="$goos" GOARCH="$arch" "$GO" build -trimpath "$AII_BUILDVCS" -ldflags "$ld" -o "$stage/$name" "$command"`,
 		`"$TOOL" archive-files -platform linux | tar -czf "$out/$asset" -C "$stage" -T -`,
 	} {
 		if !strings.Contains(arc, want) {

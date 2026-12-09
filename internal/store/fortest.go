@@ -69,3 +69,15 @@ func NewForTest(path string) (*Store, error) {
 	}
 	return openPreparedStore(path)
 }
+
+func NewWithDriverForTest(path, driverName string) (*Store, error) {
+	if _, err := os.Lstat(path); err != nil {
+		if err := SeedForTest(path); err != nil {
+			return nil, err
+		}
+	}
+	if err := compressvfs.Register(); err != nil {
+		return nil, err
+	}
+	return openPreparedStoreWithDriver(path, driverName)
+}

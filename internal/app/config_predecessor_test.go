@@ -16,7 +16,9 @@ import (
 // does not, derived, never listed by hand: configKeyPaths run on this
 // build's Config, less testdata/config_keys_v0.1.23.txt (the same function
 // run on 0.1.23's). A key inside a new object is the object's: 0.1.23
-// refuses the object whole. Sorted.
+// refuses the object whole. So is a new list's element ("[]"): a list of
+// objects is one key to 0.1.23, refused by its name (llm.failover, H10.S19,
+// the first such list this rig met). Sorted.
 func keysThisBuildAdds(t *testing.T) []string {
 	t.Helper()
 	objects, values := predecessorKeys(t)
@@ -29,8 +31,8 @@ func keysThisBuildAdds(t *testing.T) []string {
 	}
 	var added []string
 	for path := range isNew {
-		inside := false
-		for i := strings.LastIndex(path, "."); i > 0; i = strings.LastIndex(path[:i], ".") {
+		inside := strings.HasSuffix(path, "[]") && isNew[strings.TrimSuffix(path, "[]")]
+		for i := strings.LastIndex(path, "."); i > 0 && !inside; i = strings.LastIndex(path[:i], ".") {
 			if isNew[path[:i]] {
 				inside = true
 				break

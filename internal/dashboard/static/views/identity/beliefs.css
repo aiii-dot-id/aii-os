@@ -16,4 +16,4 @@
 .beliefs__trail-row { list-style:none; padding:0 0 var(--s-3); }
 .beliefs__empty, .beliefs__more { margin:0; font-family:var(--font-page); font-size:var(--t-sm); line-height:var(--t-sm-lh); color:var(--text-2); }
 @media (max-width: 1099px) { .beliefs__body--open { grid-template-columns:minmax(0, 1fr); } .beliefs__trail { position:static; } }
-@media (max-width: 767px) { .beliefs__search-field { min-height:var(--target-phone); font-size:16px; } }
+@media not all and (min-width: 768px) { .beliefs__search-field { min-height:var(--target-phone); font-size:16px; } }

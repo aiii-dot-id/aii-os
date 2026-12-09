@@ -2,7 +2,7 @@ import './interaction-view.js';
 import { hasShellAuth, shellAccessToken } from './shell-auth.js';
 import { keepPageKey, signedFetch, signIn, keptInMemoryOnly, MEMORY_ONLY, PAGE_KEY_STORE } from './pagekey.js';
 
-import { acceptSignIn, abandonSignIn } from './signin.js';
+import { acceptSignIn, abandonSignIn, signInWanted } from './signin.js';
 import { S } from './state.js';
 import { $ } from './util.js';
 import { announceWords } from './announce.js';
@@ -29,15 +29,18 @@ const { acceptSandbox, rejectSandbox, sandboxConnectionLost, acceptTools, reject
   renderMemory, renderIdentity, renderBetween, renderStatus,
   applyBackups, backupsReconnected, backupsConnectionLost, acceptBackupPreferences, rejectBackups, applyRestoreNew,
   renderProviderOptions, discoveryAnswered, discoveryFailed, fbHint, acceptDiscoveryResponse,
-  firstbootConnectionLost, acceptFirstRunConfig, refuseFirstRunConfig, firstRunConfigArrived, beginAgain } = LATER;
+  firstbootConnectionLost, beginAgain } = LATER;
 const { renderProjects, rejectCreate, rejectFocusSave, rejectContractSave, acceptCreate, acceptFocusSave,
   acceptContractSave, projectsConnectionLost } = LATER;
-const theirs = () => { const n = S.stats?.name || ''; return n && n !== 'Unnamed' ? n : CHAT.yourIdentity; };
+const theirs = () => { const n = S.stats?.name || ''; return n || CHAT.yourIdentity; };
 
 S.onThemeApplied = () => { onTokensChanged(); S.renderMarks?.(); };
 
 let ws = null;
 let requestSeq = 0;
+let identityReqSeq = 0;
+let identitySettledSeq = 0;
+const pendingIdentity = new Map();
 
 let reconnectDelay = 1000;
 const RECONNECT_MAX = 10000;
@@ -54,7 +57,7 @@ let refused = false;
 const settingsOpen = () => S.view === 'settings' || S.view === 'phone';
 let admission = 0;
 function foreground() { return document.visibilityState !== 'hidden'; }
-function canRetry() { return foreground() && navigator.onLine !== false; }
+function canRetry() { return foreground() && (ON_THIS_COMPUTER || navigator.onLine !== false); }
 function clearReconnect() {
   if (S.reconnectTimer) clearTimeout(S.reconnectTimer);
   S.reconnectTimer = null;
@@ -75,6 +78,9 @@ const toDraft = f => (draftIn ||= import('./views/chat/draft.js')).then(f, () =>
 function connectionLost(socket, code) {
   if (ws !== socket) return;
   ws = null;
+  pendingIdentity.clear();
+  identityReqSeq = 0;
+  identitySettledSeq = 0;
   if (code === CLOSE_SIGN_IN) refused = true;
   clearProbe();
   if (S.interactionLost) S.interactionLost();
@@ -82,6 +88,7 @@ function connectionLost(socket, code) {
   if (S.gradesLost) S.gradesLost();
   S.passNowLost?.();
   S.beliefTrailLost?.();
+  S.restoreInstallLost?.();
   S.connected = false;
   S.firstConnect = false;
   S.pageFrames = { status: false, continuity: false };
@@ -281,7 +288,8 @@ export function couldBeAccessCode(text) {
   const read = String(text).toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
   return read.length <= ACCESS_CODE_LENGTH && [...read].every(ch => ACCESS_CODE_ALPHABET.includes(ch));
 }
-const ON_THIS_COMPUTER = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+export const onThisComputer = h => h === 'localhost' || /^(127(\.\d+){3}|\[::(1|ffff:7f..:.+)\])$/.test(h);
+const ON_THIS_COMPUTER = onThisComputer(location.hostname);
 const SIGN_IN = ON_THIS_COMPUTER
   ? 'Sign in to use this page. Open the AII OS app on this computer, and it opens this page signed in.'
   : 'Sign in to use this page here. On your computer, open Settings \u2192 Phone and other devices, and scan the code with this phone, or type it here.';
@@ -353,7 +361,7 @@ if (typeof document !== 'undefined') {
     admission++; refused = false;
     if (authForm) { clearManualAuthentication(); wake(); }
   });
-  window.addEventListener('offline', suspendRecovery);
+  window.addEventListener('offline', () => ON_THIS_COMPUTER || suspendRecovery());
   window.addEventListener('pagehide', suspendRecovery);
   window.addEventListener('pageshow', event => { if (event.persisted) wake(); });
   const visibility = () => {
@@ -375,7 +383,16 @@ export function send(obj) {
 export function query(q, extra) {
   if (q === 'history') { if (S.interactionWake) S.interactionWake(); return ''; }
   if (q === 'continuity' && !S.identityExists) return '';
-  return send(Object.assign({ type: 'query', query: q }, extra || {}));
+  const id = send(Object.assign({ type: 'query', query: q }, extra || {}));
+  if (q === 'identity' && id) {
+    pendingIdentity.set(id, ++identityReqSeq);
+    if (S.identityError) {
+      S.identityError = '';
+      S.identityLoaded = false;
+      if (S.view === 'note') S.renderNote?.();
+    }
+  }
+  return id;
 }
 
 function sendVoiceFrame(buf) {
@@ -474,10 +491,28 @@ function onMessage(e) {
     case 'chat_ack': if (S.chatAcknowledged) S.chatAcknowledged(msg.request_id, msg.message); break;
     case 'chat_receipt': if (S.chatReceipt) S.chatReceipt(msg.request_id, msg.chat_recording); break;
     case 'asks': S.asks = msg.asks || []; renderAsks(S.asks); statusOpen(); acceptAsks(S.asks); break;
-    case 'identity': S.identity = msg.identity || null; if (S.view === 'memory') renderMemory(); if (S.view === 'identity') renderIdentity(); if (S.view === 'between') renderBetween(); if (S.view === 'experiences') S.renderExperiences?.(); if (S.view === 'chat') renderHome(); break;
+    case 'identity': {
+      if (msg.request_id) {
+        const seq = pendingIdentity.get(msg.request_id);
+        if (seq === undefined) break;
+        pendingIdentity.delete(msg.request_id);
+        if (seq < identitySettledSeq) break;
+        identitySettledSeq = seq;
+      }
+      S.identityLoaded = true;
+      S.identityError = '';
+      S.identity = msg.identity || null;
+      if (S.view === 'memory') renderMemory();
+      if (S.view === 'identity') renderIdentity();
+      if (S.view === 'between') renderBetween();
+      if (S.view === 'experiences') S.renderExperiences?.();
+      if (S.view === 'chat') renderHome();
+      if (S.view === 'note') S.renderNote?.();
+      break;
+    }
     case 'recall': S.recall = { query: msg.query || '', text: msg.message || '' }; if (S.view === 'memory') renderMemory(); break;
-    case 'tools': S.tools = msg.tools || []; acceptTools(msg.request_id); statusOpen(); if (settingsOpen()) renderSettings(); break;
-    case 'sandbox': S.sandbox = msg.sandbox || null; acceptSandbox(msg.request_id, msg.message); if (settingsOpen()) renderSettings(); break;
+    case 'tools': S.tools = msg.tools || []; acceptTools(msg.request_id); statusOpen(); if (S.view === 'plugins') renderPlugins(); break;
+    case 'sandbox': S.sandbox = msg.sandbox || null; acceptSandbox(msg.request_id, msg.message); if (S.view === 'plugins') renderPlugins(); break;
     case 'work': S.gradeAnswered?.(msg.request_id, null); S.work = msg.work || null; S.gradesRead?.(S.work); statusOpen(); if (S.view === 'chat') renderHome(); if (S.view === 'identity') renderIdentity(); if (S.view === 'projects') renderProjects(); S.renderComposer?.(); break;
 
     case 'workspace': S.workspace = msg.workspace || null; S.workspaceFor = (S.workspace && S.workspace.project) ? S.workspace.project.id : ''; if (S.view === 'projects') renderProjects(); break;
@@ -488,11 +523,12 @@ function onMessage(e) {
     case 'plugin_stored': applyPluginStored(msg.plugin_stored); if (S.view === 'plugins') renderPlugins(); break;
     case 'config':
       S.config = msg.config || null; S.renderMarks?.();
-      firstRunConfigArrived(); acceptFirstRunConfig(msg.request_id);
+      S.restoreInstallDone?.(msg.request_id);
       acceptSettingsConfig(msg.request_id); acceptExpertConfig(msg.request_id); S.revokeAnswered?.(msg.request_id, null);
       settingsSettled(msg.request_id);
       acceptBackupPreferences(msg.request_id);
       if (S.pluginStartAnswered) S.pluginStartAnswered(msg.request_id);
+      S.pluginActionAnswered?.(msg.request_id);
       S.renderModelSwitch?.();
       renderComposer(); statusOpen(); if (settingsOpen()) renderSettings(); if (S.view === 'plugins') renderPlugins();
       S.chipsRedraw?.();
@@ -532,12 +568,22 @@ function onMessage(e) {
       statusOpen();
       if (S.view === 'projects') renderProjects();
       if (S.view === 'chat') renderHome();
+      if (S.view === 'note') S.renderNote?.();
       break;
     }
-    case 'providers': S.providers = msg.providers || []; S.renderModelSwitch?.(); S.brokenProviders = msg.broken_providers || []; S.skipSignInWithValidToken = msg.skip_signin_with_valid_token !== false; acceptProviderSave(msg.request_id); localPart(msg); S.providersLoaded = true; if (!S.identityExists) renderProviderOptions(); statusOpen(); if (settingsOpen()) renderSettings(); break;
+    case 'providers': {
+      const prev = new Map((S.providers || []).map(p => [p.name, p]));
+      S.providers = (msg.providers || []).map(p => {
+        if (!msg.providers_unchecked || p.status || !p.status_unchanged) return p;
+        const old = prev.get(p.name);
+        if (!old || !old.status) return p;
+        return { ...p, status: old.status, status_reason: old.status_reason };
+      });
+      S.renderModelSwitch?.(); S.brokenProviders = msg.broken_providers || []; S.providersError = msg.providers_error || ''; S.skipSignInWithValidToken = msg.skip_signin_with_valid_token !== false; acceptProviderSave(msg.request_id); localPart(msg); S.providersLoaded = true; if (!S.identityExists) renderProviderOptions(); statusOpen(); if (settingsOpen()) renderSettings(); break;
+    }
     case 'provider_signin': case 'profile_signin': acceptSignIn(msg); break;
     case 'backups': applyBackups(msg.backups, msg.request_id); break;
-    case 'restore_new': applyRestoreNew(msg.restore_new); break;
+    case 'restore_new': applyRestoreNew(msg.restore_new, msg.request_id); break;
     case 'update_check': S.update = msg.update || null; if (S.renderUpdate) S.renderUpdate(); if (S.renderUpdateChip) S.renderUpdateChip(); break;
     case 'restart': toast('restarting to run the update \u2014 this page reconnects when the identity is back', 'note'); break;
     case 'public_name': if (S.renderPublicName) S.renderPublicName(msg.public_name || null); break;
@@ -561,8 +607,17 @@ function onMessage(e) {
     case 'steering': S.steering = msg.pending || []; renderSteering(S.steering); break;
     case 'cancelled': receivedTurnRevision++; setThinking(false); finishHistoryReadback(); S.turnEnded?.(); break;
     case 'error':
+      if (msg.turn_failure) {
+        receivedTurnRevision++;
+        setThinking(false);
+        finishHistoryReadback();
+        const text = msg.message || 'unknown error';
+        if (S.stats && !S.identityExists) beginAgain(text, msg.request_id, msg.turn_failure, msg.turn_provider);
+        else S.turnFailed?.(turnFailureWords(text, msg.turn_failure, msg.turn_reason, msg.turn_provider), msg.turn_ref);
+        break;
+      }
       if (msg.said || S.beliefTrailRefused?.(msg.request_id, msg.message || '', msg.request_error_code || '') || S.themeRefused?.(msg.request_id, msg.message || '') || localPart(msg)) break;
-      onError(msg.message || 'unknown error', msg.request_id, msg.provider, !!msg.needs_key, msg.turn_failure, msg.turn_reason, msg.turn_ref); break;
+      onError(msg.message || 'unknown error', msg.request_id, msg.provider, !!msg.needs_key, !!msg.key_refused); break;
     case 'belief_trail': S.beliefTrailAnswered?.(msg); break;
     case 'local_found': localPart(msg); break;
   }
@@ -576,45 +631,72 @@ function onStats(stats) {
   if (S.renderUpdateChip) S.renderUpdateChip();
   S.pluginUpdates = (stats && stats.plugin_updates) || 0;
   if (S.renderNavBadges) S.renderNavBadges();
-  const born = !!(stats && stats.name && stats.name !== '(not born)');
+  const born = !!(stats && stats.born);
   const was = S.identityExists;
   S.identityExists = born;
   if (!born) fetchFirstRun();
   if (born && !was) { query('continuity'); query('projects'); query('work'); query('providers'); query('config'); query('asks'); query('work'); query('identity'); }
   renderPresence(); renderFirstbootVisibility(); renderComposer(); S.recordNamed?.();
-  if (S.view === 'chat') renderHome();
+  if (S.view === 'chat') renderHome(); if (S.view === 'note') S.renderNote?.(); if (S.view === 'between') renderBetween(); if (S.view === 'identity') renderIdentity();
 }
-function turnFailureWords(text, failure, reason) {
+function turnFailureWords(text, failure, reason, turnProvider) {
   const llm = (S.config && S.config.llm) || {};
-  const slots = { provider: llm.resolved_provider || llm.provider || '', name: theirs(), reason: reason || text };
+  const attributed = (turnProvider || '').trim();
+  const provider = (failure === 'provider_quota_limited' || failure === 'provider_rate_limited')
+    ? attributed
+    : (attributed || llm.resolved_provider || llm.provider || '');
+  if (!provider) return text;
+  const entry = (S.providers || []).find(p => p.name === provider) || null;
+  const action = entry && entry.can_sign_in
+    ? (!signInWanted(entry, S.skipSignInWithValidToken !== false)
+      ? 'Use a different account'
+      : 'Sign in with ' + entry.name.replace(/\s*\(.*\)\s*$/, ''))
+    : '';
+  const slots = { provider, name: theirs(), reason: reason || text, action };
   const fill = words => words.replace(/\{(\w+)\}/g, (m, k) => k in slots ? slots[k] : m);
-  if (!slots.provider) return text;
   if (failure === 'provider_timeout') return fill(CHAT.providerTimeout);
+  if (failure === 'provider_rate_limited') return fill(CHAT.providerRateLimited);
+  if (failure === 'provider_quota_limited') return fill(action ? CHAT.providerQuotaSignIn : CHAT.providerQuotaLimit);
   if (failure === 'provider_failed') return fill(CHAT.providerFailed);
   return text;
 }
-function onError(text, requestID, provider, needsKey, turnFailure, turnReason, turnRef) {
+function onError(text, requestID, provider, needsKey, keyRefused) {
   if (S.gradeAnswered?.(requestID, text) || S.revokeAnswered?.(requestID, text)) return;
   if (S.askRefused?.(requestID, text) || S.actRefused?.(requestID, text) || S.chatRefused?.(requestID, text) || S.passNowRefused?.(requestID, text)) return;
+  if (S.restoreInstallRefused?.(requestID, text)) return;
   if (rejectBackups(requestID, text) || rejectSandbox(requestID, text) || rejectTools(requestID, text)) return;
   if (rejectMailRepair(requestID, text) || rejectMessages(requestID, text) || rejectExpertConfig(requestID, text)) return;
-  if (refuseFirstRunConfig(requestID, text)) return;
   abandonSignIn(requestID);
-  if (!requestID) {
-    receivedTurnRevision++;
-    setThinking(false);
-    finishHistoryReadback();
-  }
   if (S.stats && !S.identityExists) {
     if (provider && !acceptDiscoveryResponse(requestID, provider)) return;
     const sel = document.getElementById('fb-provider');
     const current = S.providers[parseInt(sel && sel.value, 10)];
     if (provider && (!current || current.name !== provider)) return;
     if (text === 'not available') return;
+    if (keyRefused) {
+      if (provider) {
+        if (S.fbKeyRefusal?.(text)) return;
+        fbHint(text);
+        return;
+      }
+      if (S.birthKeyRefused?.(text, requestID)) return;
+      beginAgain(text, requestID);
+      return;
+    }
     if (needsKey) { fbHint(text); return; }
     if (provider && discoveryFailed(text)) return;
-    beginAgain(text);
+    beginAgain(text, requestID);
     return;
+  }
+  if (requestID && pendingIdentity.has(requestID)) {
+    const seq = pendingIdentity.get(requestID);
+    pendingIdentity.delete(requestID);
+    if (seq >= identitySettledSeq) {
+      S.identityError = text;
+      if (S.view === 'note') { S.renderNote?.(); return; }
+    } else if (S.view === 'note') {
+      return;
+    }
   }
   if (rejectPluginAction(requestID)) { toast(text); return; }
   if (rejectAccessCode(text, requestID)) return;
@@ -622,10 +704,10 @@ function onError(text, requestID, provider, needsKey, turnFailure, turnReason, t
   if (S.pluginStartRefused && S.pluginStartRefused(requestID, text)) return;
   if (rejectSpeechLists(requestID, text)) return;
   if (settingsSettled(requestID, provider, text, toast)) return;
-  if (rejectProviderSave(text, requestID) || rejectCreate(requestID) || rejectFocusSave(requestID) || rejectContractSave(requestID)) { toast(text); return; }
+  if (rejectProviderSave(text, requestID, keyRefused)) { if (!keyRefused) toast(text); return; }
+  if (rejectCreate(requestID) || rejectFocusSave(requestID) || rejectContractSave(requestID)) { toast(text); return; }
   if (S.logsAskFailed && S.logsAskFailed(requestID, text)) return;
   if (requestID) { toast(text); return; }
-  if (turnFailure) { S.turnFailed?.(turnFailureWords(text, turnFailure, turnReason), turnRef); return; }
   if (ownsThread(S.view)) sysLine(text); else toast(text);
 }
 

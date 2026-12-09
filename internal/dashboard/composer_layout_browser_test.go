@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -27,7 +25,7 @@ const near = (a, b) => Math.abs(a - b) <= 1;
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   S.go('home');
   await until(() => shown($('msg-input')) && shown($('attach-btn')) && shown($('send-btn')), 5000).catch(() => {});
   const row = r(document.querySelector('.c-reply__box')), plus = r($('attach-btn')), text = r($('msg-input')), send = r($('send-btn'));

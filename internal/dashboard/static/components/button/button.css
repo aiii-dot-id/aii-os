@@ -13,4 +13,4 @@
 .c-button--primary:hover:not(:disabled) { background: var(--accent); }
 .c-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .c-button:disabled { cursor: not-allowed; color: var(--text-3); }
-@media (max-width: 767px) { .c-button { min-width: var(--target-phone); min-height: var(--target-phone); } }
+@media not all and (min-width: 768px) { .c-button { min-width: var(--target-phone); min-height: var(--target-phone); } }

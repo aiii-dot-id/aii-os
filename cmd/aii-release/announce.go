@@ -14,6 +14,8 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/plugincatalog"
 )
 
+var loadPlatformTrust = packagefmt.LoadPlatformReleaseTrust
+
 func rootFlags(fs *flag.FlagSet) func() (packagefmt.TrustRoots, error) {
 	platform := fs.String("platform-root", "", "platform_release root envelope (default: the shipped root)")
 	reviewer := fs.String("reviewer-root", "", "plugin_reviewer root envelope (default: the shipped root)")
@@ -21,8 +23,11 @@ func rootFlags(fs *flag.FlagSet) func() (packagefmt.TrustRoots, error) {
 	return func() (packagefmt.TrustRoots, error) {
 		var r packagefmt.TrustRoots
 		var err error
-		if r.PlatformRelease, err = packagefmt.PinnedOrShipped(*platform, packagefmt.KeyTypePlatformRelease); err != nil {
+		if r.PlatformReleaseList, r.PlatformRelease, err = loadPlatformTrust(*platform); err != nil {
 			return r, fmt.Errorf("platform root: %w", err)
+		}
+		if r.PlatformRelease == nil && r.PlatformReleaseList != nil {
+			r.PlatformRelease = r.PlatformReleaseList.Current()
 		}
 		if r.Reviewer, err = packagefmt.PinnedOrShipped(*reviewer, packagefmt.KeyTypeReviewer); err != nil {
 			return r, fmt.Errorf("reviewer root: %w", err)
@@ -165,7 +170,12 @@ func runCatalogVerify(args []string, stdout, stderr *os.File) int {
 		return fail(stderr, err)
 	}
 
-	cat, err := plugincatalog.ParseCatalogForLine(md, sig, r.PlatformRelease, line)
+	var cat *plugincatalog.Index
+	if r.PlatformReleaseList != nil {
+		cat, err = plugincatalog.ParseCatalogForLineWithList(md, sig, r.PlatformReleaseList, line, time.Now())
+	} else {
+		cat, err = plugincatalog.ParseCatalogForLine(md, sig, r.PlatformRelease, line)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "NOT VERIFIED: %v\n", err)
 		return 1

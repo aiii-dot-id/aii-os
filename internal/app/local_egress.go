@@ -15,24 +15,33 @@ var hostAddrsCache struct {
 	mu   sync.Mutex
 	at   time.Time
 	list []net.IP
+	fn   func() ([]net.Addr, error)
 }
 
-func hostAddrs() []net.IP {
+func hostAddrs() ([]net.IP, error) {
 	hostAddrsCache.mu.Lock()
 	defer hostAddrsCache.mu.Unlock()
-	if time.Since(hostAddrsCache.at) < hostAddrsTTL && hostAddrsCache.list != nil {
-		return hostAddrsCache.list
+	if time.Since(hostAddrsCache.at) < hostAddrsTTL && len(hostAddrsCache.list) > 0 {
+		return hostAddrsCache.list, nil
+	}
+	fn := hostAddrsCache.fn
+	if fn == nil {
+		fn = net.InterfaceAddrs
+	}
+	addrs, err := fn()
+	if err != nil {
+		hostAddrsCache.at = time.Time{}
+		hostAddrsCache.list = nil
+		return nil, err
 	}
 	var out []net.IP
-	if addrs, err := net.InterfaceAddrs(); err == nil {
-		for _, a := range addrs {
-			if n, ok := a.(*net.IPNet); ok && n.IP != nil {
-				out = append(out, n.IP)
-			}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP != nil {
+			out = append(out, n.IP)
 		}
 	}
 	hostAddrsCache.at, hostAddrsCache.list = time.Now(), out
-	return out
+	return out, nil
 }
 
 func (a *App) ownPorts() map[int]bool {
@@ -49,14 +58,25 @@ func (a *App) ownPorts() map[int]bool {
 }
 
 func (a *App) ownListener(ip net.IP, port int) bool {
-	return refuseOwn(ip, port, a.ownPorts(), hostAddrs())
+	return refuseOwnAtHost(ip, port, a.ownPorts())
 }
 
-func refuseOwn(ip net.IP, port int, ownPorts map[int]bool, addrs []net.IP) bool {
+func refuseOwnAtHost(ip net.IP, port int, ownPorts map[int]bool) bool {
+	if !ownPorts[port] {
+		return false
+	}
+	addrs, err := hostAddrs()
+	return refuseOwn(ip, port, ownPorts, addrs, err)
+}
+
+func refuseOwn(ip net.IP, port int, ownPorts map[int]bool, addrs []net.IP, addrsErr error) bool {
 	if !ownPorts[port] {
 		return false
 	}
 	if ip.IsLoopback() {
+		return true
+	}
+	if addrsErr != nil {
 		return true
 	}
 	for _, own := range addrs {

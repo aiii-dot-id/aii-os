@@ -2,6 +2,7 @@ export const PLACES = Object.freeze(['chat', 'projects', 'identity', 'settings']
 
 export const VIEWS = Object.freeze({
   chat: { place: 'chat' },
+  note: { place: 'chat' },
   projects: { place: 'projects' },
   identity: { place: 'identity', tab: 'who' },
   between: { place: 'identity', tab: 'between' },
@@ -32,6 +33,8 @@ export const REDIRECTS = Object.freeze({
   memory: '#/identity/beliefs',
   record: '#/identity/record',
   plugins: '#/settings/permissions',
+  'settings/sandbox': '#/settings/permissions',
+  'settings/tools': '#/settings/permissions',
 });
 
 const STATUS = '#/settings, Status';
@@ -39,13 +42,17 @@ const NOTE = 'every page, AII OS\'s note (#page-note)';
 const ABOUT = '#/identity/who, About them';
 const TECH = '#/settings/technical/verification, the state of their record';
 const MIC = 'every page, the microphone and its menu (#mic)';
+const CONTINUITY = STATUS + ' · Continuity, Details', FLOW = STATUS + ' · Flow, Details';
 export const FIELDS = Object.freeze({
   StatsResponse: Object.freeze({ row: 'Status and continuity', fields: Object.freeze({
+    born: 'every page: first run or not, by the host\'s boot, not a read of their record',
+    name_unread: ABOUT + ': with no name, none or not read',
     name: 'every page, the top bar and their name in its words',
-    belief_count: STATUS + ' · Continuity, Details', reflection_count: STATUS + ' · Continuity, Details',
-    experience_count: STATUS + ' · Continuity, Details', intention_count: STATUS + ' · Continuity, Details',
+    belief_count: CONTINUITY, reflection_count: CONTINUITY,
+    experience_count: CONTINUITY, intention_count: CONTINUITY,
     ledger_seq: STATUS + ' · Continuity', lifetime_ticks: STATUS + ' · Continuity, Details (as lifetime)',
-    uptime: STATUS + ' · Flow, Details', foreground_holds: STATUS + ' · Flow, Details',
+    uptime: FLOW, foreground_holds: FLOW,
+    foreground_os: FLOW,
     malformed_calls: STATUS + ' · Tools, Details', suspicious_paths: STATUS + ' · Tools, Details',
     duplicate_arg_keys: STATUS + ' · Tools, Details',
     version: STATUS + ' · Trust, Details', build: STATUS + ' · Trust, Details',
@@ -54,6 +61,7 @@ export const FIELDS = Object.freeze({
     plugin_updates: STATUS + ' · Tools; counted beside Plugins and permissions',
     uninstall_offered: '#/settings/app, Uninstall',
     credential_warning: NOTE + '; ' + STATUS + ' · Trust, Details',
+    rollback_removed: NOTE,
     last_turn: STATUS + ' · Context; Model and cost, Details',
     accounted: STATUS + ' · Model and cost (the month is read again when it moves)',
     voice: MIC, voice_engine: MIC, voice_state: MIC,
@@ -67,9 +75,9 @@ export const FIELDS = Object.freeze({
   ContinuityState: Object.freeze({ row: 'Status and continuity', fields: Object.freeze({
     ledger_seq: STATUS + ' · Continuity', anchored_seq: TECH, witnessed_at: STATUS + ' · Continuity',
     unanchored: TECH, witness_url: STATUS + ' · Continuity, Details (verified by)',
-    lifetime_ticks: STATUS + ' · Continuity, Details', mode: NOTE + '; ' + STATUS + ' · Trust',
+    lifetime_ticks: CONTINUITY, mode: NOTE + '; ' + STATUS + ' · Trust',
     safe_reason: NOTE + '; ' + STATUS + ' · Trust', degraded_since: NOTE, degraded_why: TECH,
-    safe_cleared: TECH, serving_unkept: '#/chat, the state of their record',
+    safe_cleared: TECH, witness_form: TECH, serving_unkept: '#/chat, the state of their record',
     review_at: TECH, review_status: TECH, review_issues: TECH, review_lines: TECH,
   }) }),
   IdentityState: Object.freeze({ row: 'The identity', fields: Object.freeze({
@@ -81,7 +89,7 @@ export const FIELDS = Object.freeze({
     relationships: '#/identity/between, Others they work with', meaning: '#/identity/beliefs, under the beliefs until Settings → Model',
     retired: '#/identity/beliefs · All: the rows "Revised" and "No longer held", each with when and what replaced it (step 9\'s follow-up)',
     retired_more: '#/identity/beliefs · All: "{n} more on the Record page" (step 9\'s follow-up)',
-    note: '#/chat, their note to you at the conversation\'s head, with what did not succeed beside it',
+    note: '#/chat links to #/note, where their note to you stands whole with what did not succeed and a single provenance list at the end',
   }) }),
   ExperienceItem: Object.freeze({ row: 'The identity', fields: Object.freeze({
     id: '#/identity/experiences (each by its id)', content: '#/identity/experiences, in words and as written',

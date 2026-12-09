@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 )
 
@@ -15,6 +14,8 @@ type Result struct {
 	Manifest     *Manifest
 	PackageHash  string
 	ManifestHash string
+
+	ArchiveSHA256 string
 
 	PublisherID string
 
@@ -75,12 +76,34 @@ func (r *Result) MemberDigest(rel string, raw []byte) (want, got string, ok bool
 }
 
 func VerifyFile(path string, roots TrustRoots) (*Result, error) {
-	f, err := os.Open(path)
+	f, err := openPackageForVerify(path)
 	if err != nil {
-		return nil, fail(ReasonEnvelopeMalformed, "open", "%v", err)
+		return nil, err
 	}
 	defer f.Close()
-	return Verify(f, roots)
+	return verifyRead(f, roots)
+}
+
+func verifyRead(r io.Reader, roots TrustRoots) (*Result, error) {
+	rr := &readFailure{r: r}
+	res, err := Verify(rr, roots)
+	if rr.err != nil {
+		return nil, rr.err
+	}
+	return res, err
+}
+
+type readFailure struct {
+	r   io.Reader
+	err error
+}
+
+func (f *readFailure) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && err != io.EOF && f.err == nil {
+		f.err = err
+	}
+	return n, err
 }
 
 type bundleContents struct {
@@ -93,7 +116,8 @@ type bundleContents struct {
 }
 
 func Verify(r io.Reader, roots TrustRoots) (*Result, error) {
-	contents, verr := streamBundle(r)
+	archiveHash := sha256.New()
+	contents, verr := streamBundle(io.TeeReader(r, archiveHash))
 	if verr != nil {
 		return nil, verr
 	}
@@ -173,6 +197,7 @@ func Verify(r io.Reader, roots TrustRoots) (*Result, error) {
 	for rel, hexDigest := range contents.digest.perFile {
 		result.FileDigests[rel] = "sha256:" + hexDigest
 	}
+	result.ArchiveSHA256 = "sha256:" + hex.EncodeToString(archiveHash.Sum(nil))
 
 	return result, nil
 }

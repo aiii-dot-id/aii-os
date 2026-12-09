@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -13,8 +11,8 @@ const sockets = window.__sockets, sent = window.__sent;
 const say = f => sockets[0].say(f);
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
-const IN_FORCE = 'anthropic/claude-opus-5-5', OTHER = 'deepseek/deepseek-v4.1-lite-preview-long-identifier-2026-10-28', LOCAL = 'DeepSeek-V4.1-Lite-MLX-8bit';
-const stats = { name: 'Quill', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const IN_FORCE = 'anthropic/claude-opus-5-5', OTHER = 'deepseek/deepseek-v4.1-lite-preview-long-identifier-2026-10-28', LOCAL = 'DeepSeek-V4.1-Lumen-MLX-8bit';
+const stats = { born: true, name: 'Ivy', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
 const config = { llm: { provider: 'OpenRouter', model: IN_FORCE, resolved_provider: 'OpenRouter', resolved_model: IN_FORCE, timeout_seconds: 120 }, speech: {}, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, cognition: {}, dashboard: { host: '127.0.0.1', port: 1, tls: false }, restart_required: [] };
 const providers = [{ name: 'OpenRouter', default: true, status: 'ok', models: [IN_FORCE, OTHER], default_model: IN_FORCE }, { name: 'A local server', models: [LOCAL], default_model: LOCAL }, { name: 'Speech only', chat: false }, { name: 'A gone service', status: 'unreachable', models: ['gone-1'], default_model: 'gone-1' }];
 const choose = (el, value) => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); };
@@ -98,7 +96,7 @@ async function run() {
   const adopted = { ...config, llm: { ...config.llm, model: OTHER, resolved_model: OTHER, answered: true } };
   say({ type: 'config', request_id: asked.request_id, config: adopted });
   await until(() => said().includes('Active. ' + OTHER));
-  check(said().includes('the model Quill thinks with'), 'the answer is not the Model page\'s: ' + said());
+  check(said().includes('the model Ivy thinks with'), 'the answer is not the Model page\'s: ' + said());
   check(model.value === OTHER && use.disabled && !model.disabled, 'after the answer: ' + model.value + ' use disabled ' + use.disabled);
   location.hash = '#/settings/model';
   await until(() => shown($('cfg-model')));
@@ -143,7 +141,7 @@ const sockets = window.__sockets;
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Quill', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Ivy', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   location.hash = '#/identity/record';
   await until(() => S.view === 'record' && document.querySelector('[data-record-sent] a')?.getClientRects().length);
   const a = document.querySelector('[data-record-sent] a');
@@ -168,7 +166,7 @@ const say = f => sockets[0].say(f);
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
 const beliefs = Array.from({ length: 40 }, (_, i) => ({ id: 'b' + i, statement: 'Belief ' + i + ', held for a reason a person may want to read.', ring: 3, status: 'confirmed', evidence_count: i % 3, confidence: 0.8 }));
-const stats = { name: 'Quill', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 40, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const stats = { born: true, name: 'Ivy', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 40, intention_count: 0, experience_count: 0, reflection_count: 0 };
 const row = id => document.querySelector('#beliefs-view .c-belief[data-belief-id="' + id + '"]');
 const seen = el => { const r = el.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0 && r.width > 0; };
 async function run() {
@@ -213,7 +211,7 @@ import { report, until } from '/__harness.js';
 import { S } from '/state.js';
 const sockets = window.__sockets;
 const say = f => sockets[0].say(f);
-const stats = extra => ({ name: 'Quill', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, ...extra });
+const stats = extra => ({ born: true, name: 'Ivy', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, ...extra });
 const notices = () => [...document.querySelectorAll('#thread-inner .chat-notice, #chat-notices .chat-notice, #chat-notice')].map(e => e.textContent);
 async function run() {
   await until(() => sockets.length > 0);
@@ -243,5 +241,114 @@ run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e)));
 // and so would make the second drawing differ from the first.
 func TestWhatOnlyALivePageSawIsNotInTheConversation(t *testing.T) {
 	page, modules, headers := shippedPageRig(t, nothingOnlyALivePageSawJS)
+	runPageInEnginesAtSizeWithHeaders(t, page, modules, headers, 1280, 900)
+}
+
+const modelSwitchReloadJS = `
+import { report, until } from '/__harness.js';
+import { S } from '/state.js';
+const $ = id => document.getElementById(id);
+const shown = el => !!el && el.getClientRects().length > 0;
+const sockets = window.__sockets;
+const say = f => sockets[0].say(f);
+const problems = [];
+const check = (ok, what) => { if (!ok) problems.push(what); };
+const IN_FORCE = 'anthropic/claude-opus-5-5', OTHER = 'deepseek/deepseek-v4.1-flash-preview-long-identifier-2026-10-28', LOCAL = 'DeepSeek-V4.1-Lumen-MLX-8bit';
+const stats = { born: true, name: 'Ivy', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const makeConfig = (provider, model) => ({ llm: { provider, model, resolved_provider: provider, resolved_model: model, timeout_seconds: 120 }, speech: {}, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, cognition: {}, dashboard: { host: '127.0.0.1', port: 1, tls: false }, restart_required: [] });
+const providers = [{ name: 'OpenRouter', default: true, status: 'ok', models: [IN_FORCE, OTHER], default_model: IN_FORCE }, { name: 'A local server', models: [LOCAL], default_model: LOCAL }];
+const choose = (el, value) => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); };
+const mountOrdinary = () => {
+  let el = $('u2-ordinary');
+  if (!el) {
+    el = document.createElement('input');
+    el.id = 'u2-ordinary';
+    el.defaultValue = 'initial';
+    el.value = 'initial';
+    $('view-chat').append(el);
+  }
+  return el;
+};
+
+async function run() {
+  const stage = sessionStorage.getItem('u2-stage') || 'init';
+  if (stage === 'after-legacy') {
+    let raw = null;
+    try { raw = JSON.parse(sessionStorage.getItem('aii.reloadKeep') || 'null'); } catch {}
+    check(raw && raw.page && raw.page.fields && raw.page.fields['chat-provider'] === 'A local server' && raw.page.fields['chat-model'] === LOCAL && raw.page.fields['u2-ordinary'] === 'legacy-kept',
+      'pre-upgrade reloadKeep record did not carry stale selectors across pagehide: ' + JSON.stringify(raw));
+  }
+  await until(() => sockets.length > 0);
+  sockets[0].open();
+  const wantModel = stage === 'after-legacy' ? IN_FORCE : OTHER;
+  say({ type: 'status', stats });
+  say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 7 } });
+  say({ type: 'config', config: makeConfig('OpenRouter', wantModel) });
+  say({ type: 'providers', providers });
+  if (location.hash !== '#/chat') location.hash = '#/chat';
+  S.go('chat');
+  await until(() => S.view === 'chat' && shown($('chat-provider')) && shown($('chat-model')));
+  const ordinary = mountOrdinary();
+  const provider = $('chat-provider'), model = $('chat-model'), use = $('chat-substrate-apply');
+
+  if (stage === 'init') {
+    check(provider.value === 'OpenRouter' && model.value === OTHER && use.disabled,
+      'initial in-force not drawn: ' + provider.value + ' / ' + model.value + ' use=' + use.disabled);
+    ordinary.value = 'kept-across-reload';
+    ordinary.dispatchEvent(new Event('input', { bubbles: true }));
+    choose(provider, 'A local server');
+    check(provider.value === 'A local server' && model.value === LOCAL && !use.disabled,
+      'unapplied draft not active before reload: ' + provider.value + ' / ' + model.value);
+    if (problems.length) return report('FAIL (init):\n  - ' + problems.join('\n  - '));
+    sessionStorage.setItem('u2-stage', 'after-draft');
+    location.reload();
+    return new Promise(() => {});
+  }
+
+  if (stage === 'after-draft') {
+    await until(() => ordinary.value === 'kept-across-reload', 4000);
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 50)));
+    let kept = null;
+    try { kept = JSON.parse(sessionStorage.getItem('aii.reloadKeep') || 'null'); } catch {}
+    check(kept && kept.page && kept.page.fields && kept.page.fields['u2-ordinary'] === 'kept-across-reload',
+      'ordinary field was not captured by reload-keep: ' + JSON.stringify(kept));
+    check(!(kept && kept.page && kept.page.fields && ('chat-provider' in kept.page.fields || 'chat-model' in kept.page.fields)),
+      'model switch selectors were still captured in aii.reloadKeep: ' + JSON.stringify(kept && kept.page && kept.page.fields));
+    check(provider.value === 'OpenRouter' && model.value === OTHER && use.disabled,
+      'reload restored unapplied model switch draft: ' + provider.value + ' / ' + model.value + ' use=' + use.disabled);
+    if (problems.length) return report('FAIL (after-draft):\n  - ' + problems.join('\n  - '));
+
+    // Seed a legacy pre-upgrade reloadKeep record AFTER reload-keep.js's own
+    // pagehide listener runs, so the next load tests putBack's restore guard
+    // directly even with capture fixed.
+    window.addEventListener('pagehide', () => {
+      sessionStorage.setItem('aii.reloadKeep', JSON.stringify({
+        hash: location.hash,
+        page: { open: {}, scroll: {}, fields: { 'chat-provider': 'A local server', 'chat-model': LOCAL, 'u2-ordinary': 'legacy-kept' }, pressed: [], asked: {} },
+        sections: {},
+      }));
+    });
+    sessionStorage.setItem('u2-stage', 'after-legacy');
+    location.reload();
+    return new Promise(() => {});
+  }
+
+  // stage === 'after-legacy'
+  await until(() => ordinary.value === 'legacy-kept', 4000);
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 50)));
+  check(ordinary.value === 'legacy-kept', 'ordinary field in legacy record was not restored: ' + ordinary.value);
+  check(provider.value === 'OpenRouter' && model.value === IN_FORCE && use.disabled,
+    'legacy reloadKeep record overwrote in-force model switch: ' + provider.value + ' / ' + model.value + ' use=' + use.disabled);
+  report(problems.length ? 'FAIL (after-legacy):\n  - ' + problems.join('\n  - ') : 'OK');
+}
+run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e)));
+`
+
+// EVERY RELOAD SHOWS THE MODEL IN FORCE (UINITS U2, D463.6). Unapplied picks in
+// #chat-provider / #chat-model are neither captured by shell/keep.js nor
+// restored from a carried-over aii.reloadKeep record, while ordinary page
+// fields outside the switch still survive reload.
+func TestModelSwitchShowsInForceAfterReload(t *testing.T) {
+	page, modules, headers := shippedPageRig(t, modelSwitchReloadJS)
 	runPageInEnginesAtSizeWithHeaders(t, page, modules, headers, 1280, 900)
 }

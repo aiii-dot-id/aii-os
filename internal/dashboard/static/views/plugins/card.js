@@ -1,10 +1,11 @@
 import { S } from '../../state.js';
 import { esc } from '../../util.js';
+import { morphHTML } from '../../dom.js';
 import { send } from '../../ws.js';
 import { pendingSlot, pendingKeyed, notTaken, NOT_SENT, LOST } from '../../pending.js';
 import { savebarHTML } from '../settings.js';
 import W from '../../strings/settings-permissions.js';
-import { settingHTML, shown } from '../plugin-setting.js';
+import { pluginSubject, settingHTML, shown } from '../plugin-setting.js';
 import { renderPlugins } from '../plugins.js';
 
 const revoking = pendingSlot();
@@ -60,7 +61,8 @@ export function installedHTML(installed) {
     if (!own.length) {
       return '<div class="card">' + head + (pointer || '<div class="empty">No settings.</div>') + sessionSettingsHTML(p) + '</div>';
     }
-    return '<div class="card">' + head + own.map(s => settingHTML(p.id, s)).join('') + pointer + sessionSettingsHTML(p) +
+    const subject = pluginSubject(p);
+    return '<div class="card">' + head + own.map(s => settingHTML(p.id, s, subject)).join('') + pointer + sessionSettingsHTML(p) +
       savebarHTML('plugin:' + p.id, appliesNote(p)) + '</div>';
   }).join('');
 }
@@ -110,6 +112,7 @@ export function refusalDetailHTML(p) {
   let out = '';
   if (r) {
     out += '<div class="dim-note refusal">' + esc(r.class || '') + (r.stage ? ' at ' + esc(r.stage) : '') + (r.remedy ? ' — ' + esc(r.remedy) : '') + '</div>';
+    if (r.cleanup) out += '<div class="prep-err" data-refusal-cleanup>cleanup did not complete: ' + esc(r.cleanup) + '</div>';
     if (r.evidence) out += '<details class="dim-note"><summary>evidence</summary><pre>' + esc(r.evidence) + '</pre></details>';
   }
   if (p.residue && p.residue.length) out += '<div class="dim-note">still held: ' + esc(p.residue.join('; ')) + '</div>';
@@ -225,12 +228,14 @@ const GRANTS = [
 function grantsHTML(p) {
   const g = p.grants || {};
   const caps = p.capabilities || [];
+  const subject = pluginSubject(p);
+  const grantAttrs = field => subject ? ' data-grant-subject="' + esc(subject) + '" name="grant:' + esc(p.id + ':' + field + ':' + subject) + '"' : '';
   const key = field => 'plugins.grants.' + esc(p.id) + '.' + field;
   const listed = (v, none) => v && v.length ? esc(v.join(', ')) : none;
   const rows = GRANTS.filter(x => caps.includes(x[0])).map(x =>
-    '<label class="grant-row"><input type="checkbox" data-grant-plugin="' + esc(p.id) + '" data-grant-field="' + x[1] + '"' + (g[x[1]] ? ' checked' : '') + '>' +
+    '<label class="grant-row"><input type="checkbox" data-grant-plugin="' + esc(p.id) + '" data-grant-field="' + x[1] + '"' + grantAttrs(x[1]) + (g[x[1]] ? ' checked' : '') + '>' +
     '<span><b>' + x[2] + '</b> <span class="store-hint">' + esc(x[3]) + '</span></span></label>');
-  rows.push('<label class="grant-row"><input type="checkbox" data-grant-plugin="' + esc(p.id) + '" data-grant-field="read_only"' + (g.read_only ? ' checked' : '') + '>' +
+  rows.push('<label class="grant-row"><input type="checkbox" data-grant-plugin="' + esc(p.id) + '" data-grant-field="read_only"' + grantAttrs('read_only') + (g.read_only ? ' checked' : '') + '>' +
     '<span><b>Read only</b> <span class="store-hint">it can look, not change anything</span></span></label>');
   const lists = [];
   const standing = g.auto_confirm || [];
@@ -241,8 +246,9 @@ function grantsHTML(p) {
   if (caps.some(c => c === 'net.outbound' || c.startsWith('net.outbound:'))) lists.push('outbound hosts: ' + listed(g.hosts, 'none') + ' — granted with a key pasted or an account chosen on this card (the one host the package signs for), or set as ' + key('hosts') + ' in the config file');
   if (caps.includes('net.local')) lists.push('local network: ' + listed(g.local, 'none') + ' — a list, set as ' + key('local') + ' (an address, a range like 192.168.1.0/24, or a name on your own network, each with :port or :* for any); ' + (g.plaintext_credentials ? 'credentials may be sent in the clear to these devices' : 'a credential over plain http needs ' + key('plaintext_credentials') + ': true — anyone on your network could read it'));
   if ((p.settings || []).some(s => s.type === 'secret') || (g.handles && g.handles.length)) lists.push('credential handles: ' + listed(g.handles, 'none') + ' — granted with a key pasted or an account chosen on this card, or set as ' + key('credential_handles') + ' in the config file');
-  if (!rows.length && !lists.length) return '';
-  return '<div class="grants"><label class="f">WHAT YOU ALLOW</label>' + rows.join('') +
+  const withheld = g.withheld_reason ? '<div class="prep-err" data-grants-withheld="' + esc(p.id) + '">' + esc(g.withheld_reason) + '</div>' : '';
+  if (!rows.length && !lists.length && !withheld) return '';
+  return '<div class="grants"><label class="f">WHAT YOU ALLOW</label>' + withheld + rows.join('') +
     lists.map(l => '<div class="store-hint grant-list">' + l + '</div>').join('') +
     (rows.length ? savebarHTML('grants:' + p.id, 'Applies from its next use.', { label: 'Save' }) : '') +
     '</div>';
@@ -251,7 +257,7 @@ function operationsHTML(p) {
   const ops = p.operations || [];
   if (!ops.length) return '';
   return '<div class="plugin-ops"><label class="f">OPERATIONS, IN THE AUTHOR\'S WORDS</label>' +
-    '<div class="store-hint">Each summary below is what this plugin\'s author wrote, whole. The identity is given one quoted line of it, cut when it is long (Settings, Tools shows that line).</div>' +
+    '<div class="store-hint">Each summary below is what this plugin\'s author wrote, whole. The identity is given one quoted line of it, cut when it is long (Tools, on this page, shows that line).</div>' +
     ops.map(o => '<div class="plugin-op"><b>' + esc(o.operation || o.tool) + '</b> <span class="store-hint">' + esc(o.tool) + '</span>' +
       (o.summary ? '<div class="pkg-desc author-words">' + esc(o.summary) + '</div>'
         : '<div class="store-hint">' + (o.published ? 'the plugin gave no summary for it' : 'the package declared no summary for it') + '</div>') +
@@ -295,8 +301,9 @@ function wireChoiceFilters(st) {
       const q = inp.value.trim().toLowerCase();
       const current = sel.value;
       const kept = all.filter(o => !q || o.value === current || o.value.toLowerCase().includes(q) || o.text.toLowerCase().includes(q));
-      sel.innerHTML = kept.map(o => '<option value="' + esc(o.value) + '" title="' + esc(o.value) + '"' + (o.value === current ? ' selected' : '') + '>' + esc(o.text) + '</option>').join('');
-      sel.value = current;
+      morphHTML(sel, kept.map(o => '<option value="' + esc(o.value) + '" title="' + esc(o.value) + '"' + (o.value === current ? ' selected' : '') + '>' + esc(o.text) + '</option>').join(''), () => {
+        if (sel.value !== current) sel.value = current;
+      });
       inp.title = q ? kept.length + ' of ' + all.length + ' listed' : '';
     };
   });

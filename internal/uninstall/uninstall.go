@@ -24,7 +24,7 @@ type Env struct {
 	MachineDir   func() (string, error)
 	StartupSlots func() ([]install.StartupSlot, error)
 	SlotDirs     func(root string) ([]string, error)
-	Name         func(dir string) string
+	Born         func(dir string) install.Birth
 
 	SlotKey     func(dir string) (*crypto.KeyPair, error)
 	SlotService func(dir string) (string, error)
@@ -58,14 +58,14 @@ type Process struct {
 	Exe string
 }
 
-func DefaultEnv(slotKey func(string) (*crypto.KeyPair, error), slotService func(string) (string, error)) Env {
+func DefaultEnv(slotKey func(string) (*crypto.KeyPair, error), slotService func(string) (string, error), slotBorn func(string) install.Birth) Env {
 	return Env{
 		OwnAccount:          install.OwnAccount,
 		Root:                install.Root,
 		MachineDir:          install.MachineDir,
 		StartupSlots:        install.StartupSlots,
 		SlotDirs:            install.SlotDirs,
-		Name:                install.Name,
+		Born:                slotBorn,
 		SlotKey:             slotKey,
 		SlotService:         slotService,
 		SlotRunning:         install.SlotRunning,
@@ -138,7 +138,8 @@ func (e Env) survey() (survey, error) {
 		add(filepath.Base(d), d, false)
 	}
 	for _, sl := range byName {
-		sl.Name = e.Name(sl.dir)
+		b := e.Born(sl.dir)
+		sl.Name, sl.Birth = b.Name, b.Says()
 		if dev, err := e.SlotService(sl.dir); err == nil {
 			sl.Service = dev
 		}
@@ -381,7 +382,7 @@ func (e Env) app(s survey, r *Report) {
 func staysOf(s survey) []Stay {
 	stays := []Stay{}
 	for _, sl := range s.slots {
-		stays = append(stays, Stay{What: StayIdentity, Path: sl.Path, RealPath: sl.RealPath, Name: sl.Name,
+		stays = append(stays, Stay{What: StayIdentity, Path: sl.Path, RealPath: sl.RealPath, Name: sl.Name, Birth: sl.Birth,
 			Why: "an identity's slot is never touched: its record, its key and its data stay, and aii register runs it again"})
 		if sl.Service != "" {
 			stays = append(stays, Stay{What: StayDevelop, Path: sl.Service, Why: sl.Slot + "'s config names this development service: it is not the account's, and is not removed"})
@@ -430,9 +431,9 @@ func planOf(s survey) []string {
 	for _, sl := range s.slots {
 		switch {
 		case sl.Registered && sl.Running:
-			out = append(out, "stop and unregister "+sl.Slot+" ("+nameOr(sl.Name)+"); its data stays")
+			out = append(out, "stop and unregister "+sl.Slot+" ("+sl.Birth+"); its data stays")
 		case sl.Registered:
-			out = append(out, "unregister "+sl.Slot+" ("+nameOr(sl.Name)+"); its data stays")
+			out = append(out, "unregister "+sl.Slot+" ("+sl.Birth+"); its data stays")
 		case sl.Running && sl.Service == "":
 			out = append(out, "stop: "+sl.Slot+" runs outside its registration, and is never killed — quit it first")
 		}
@@ -452,13 +453,6 @@ func planOf(s survey) []string {
 		out = append(out, removeInstruction(p.Exe))
 	}
 	return out
-}
-
-func nameOr(name string) string {
-	if name == "" {
-		return "not yet born"
-	}
-	return name
 }
 
 func slotLess(a, b string) bool {

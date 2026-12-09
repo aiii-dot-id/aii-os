@@ -13,8 +13,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
-// recordingProjectsPush records push calls — the app-side test's
-// observation point at the seam the real server implements.
 type recordingProjectsPush struct {
 	mu     sync.Mutex
 	calls  []string
@@ -44,9 +42,6 @@ func (r *recordingProjectsPush) lastFor(id string) *dashboard.WorkspaceState {
 	return r.wsByID[id]
 }
 
-// projectsWatchFixture is the house shape (focusFixture): a real
-// store — activeOpenProject reads it — plus a projects Manager at a
-// temp root, no dashboard.
 func projectsWatchFixture(t *testing.T) (*App, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -62,21 +57,26 @@ func projectsWatchFixture(t *testing.T) (*App, string) {
 	return a, root
 }
 
+func startFixtureProjectsWatcher(t *testing.T, a *App) {
+	t.Helper()
+	if !a.runBackground(a.watchProjects) {
+		t.Fatal("fixture refused to start its project watcher")
+	}
+	t.Cleanup(func() { stopAppBackground(t, a) })
+}
+
 func TestProjectsWatcherPushesWorkspaceOnFileEdit(t *testing.T) {
 	a, _ := projectsWatchFixture(t)
 	a.watchEvery = 30 * time.Millisecond
 	rec := newRecordingProjectsPush()
 	a.projectsPush = rec.record
-	go a.watchProjects()
-	defer a.bgCancel()
+	startFixtureProjectsWatcher(t, a)
 
-	// A project with one file, created through the real Manager.
 	p, err := a.projects.Create("board", "co-build target", "identity", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The watcher's initial snapshot must settle first (the overlay
-	// pattern: the baseline is stored before edits can be diffs).
+
 	deadline := time.Now().Add(5 * time.Second)
 	for a.project.projectsLast.Load() == nil && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -85,7 +85,6 @@ func TestProjectsWatcherPushesWorkspaceOnFileEdit(t *testing.T) {
 		t.Fatal("watcher never stored an initial snapshot")
 	}
 
-	// The edit that must reach the screen.
 	note := filepath.Join(p.Dir, "note.md")
 	if err := os.WriteFile(note, []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
@@ -95,26 +94,22 @@ func TestProjectsWatcherPushesWorkspaceOnFileEdit(t *testing.T) {
 		if ws := rec.lastFor(p.ID); ws != nil {
 			for _, f := range ws.Files {
 				if f.Name == "note.md" {
-					return // green: the push carried the edit
+					return
 				}
 			}
-			// push fired but stale payload — keep waiting
+
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("watcher never pushed a workspace payload carrying the edit — the Files tab stays stale")
 }
 
-// TestProjectsWatcherSilentWhenRootAbsent: an absent projects root is
-// the normal case for fresh installs — the watcher stays silent. The
-// silence discipline: a watcher that fires on nothing is noise.
 func TestProjectsWatcherSilentWhenRootAbsent(t *testing.T) {
 	a, _ := projectsWatchFixture(t)
 	a.watchEvery = 30 * time.Millisecond
 	rec := newRecordingProjectsPush()
 	a.projectsPush = rec.record
-	go a.watchProjects()
-	defer a.bgCancel()
+	startFixtureProjectsWatcher(t, a)
 
 	deadline := time.Now().Add(700 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -132,11 +127,8 @@ func TestProjectsWatcherBroadcastsProjectsOnManifestChange(t *testing.T) {
 	a.projectsPush = rec.record
 	listRec := &recordingListPush{}
 	a.projectsListPush = listRec.bump
-	go a.watchProjects()
-	defer a.bgCancel()
+	startFixtureProjectsWatcher(t, a)
 
-	// Wait for the watcher's initial snapshot (empty root) so the
-	// manifest write is a diff against a settled baseline.
 	deadline := time.Now().Add(5 * time.Second)
 	for a.project.projectsLast.Load() == nil && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -155,7 +147,7 @@ func TestProjectsWatcherBroadcastsProjectsOnManifestChange(t *testing.T) {
 	deadline = time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if listRec.load() > 0 {
-			return // green: manifest change reached the dock seam
+			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

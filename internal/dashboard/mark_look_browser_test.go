@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -10,21 +8,12 @@ import (
 	"testing"
 )
 
-// THEIR LOOK IS SET IN SETTINGS → APP, AND EVERY PAGE DRAWS IT. Once their
-// mark is known, App has a part for it: their own mark, live, beside four
-// sliders that start at theme.json's values. Moving one redraws the preview
-// and nothing else; letting it go sends its own token (theme_set), says
-// "Saving…", then "Saved." once the host answers under its request, and the
-// bar's mark takes the new look from the theme the host sent. A refusal is
-// said in the host's words under the sliders. At a phone's width the part
-// stays inside the page.
 func TestTheirLookIsSetInSettingsAndEveryPageDrawsIt(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
-	// A server of its own for each engine and width: a look one saved is
-	// not the next one's starting look.
+
 	for _, e := range engines {
 		for _, size := range [][2]int{{1280, 800}, {390, 844}} {
 			t.Run(e.engine.name, func(t *testing.T) {
@@ -43,7 +32,7 @@ func theirLookAt(t *testing.T, size [2]int) {
 		tokens := map[string]string{}
 		h := s.currentHandler()
 		h.GetStats = func() (*StatsResponse, error) {
-			return &StatsResponse{Name: "Mira", LedgerSeq: 25, LifetimeTicks: 480}, nil
+			return &StatsResponse{Born: true, Name: "Mira", LedgerSeq: 25, LifetimeTicks: 480}, nil
 		}
 		h.GetConfig = func() *ConfigState { return &ConfigState{Cognition: CognitionConfigState{PulseSeconds: 300}} }
 		h.SetThemeTokens = func(set map[string]string) error {
@@ -103,8 +92,7 @@ const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(
 `
 		runRecordInEngines(t, s, "", driver, size[0], size[1])
 		mu.Lock()
-		// A slider sends its own token alone, so another page's change to the
-		// others is kept by the merge.
+
 		if len(sent) == 0 || sent[0]["--mark-shape"] != "1" || len(sent[0]) != 1 {
 			t.Errorf("at %d px the first save did not send the shape alone: %v", size[0], sent)
 		}

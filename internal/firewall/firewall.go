@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -55,6 +56,8 @@ type UncheckedError struct {
 	Reason string
 
 	Stops []Stop
+
+	Class UnnamedClass
 }
 
 func (e *UncheckedError) Error() string { return e.Reason }
@@ -80,12 +83,26 @@ type Policy struct {
 	gone []string
 
 	links *look
+
+	outerUnnamed UnnamedClass
+
+	tickets   atomic.Uint64
+	published uint64
+
+	beside []*Rule
+
+	roots  []string
+	rooted bool
+
+	looked uint64
+
+	turn sync.Mutex
 }
 
 func (p *Policy) Without(paths ...string) *Policy {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return &Policy{rules: slices.Clone(p.rules), gone: append(slices.Clone(p.gone), paths...), links: p.links}
+	return &Policy{rules: slices.Clone(p.rules), gone: append(slices.Clone(p.gone), paths...), links: p.links, outerUnnamed: p.outerUnnamed}
 }
 
 func (p *Policy) isGone(path string) bool {
@@ -132,6 +149,7 @@ func (p *Policy) Check(tool, path string) Verdict {
 	}
 	file := fileOf(resolved)
 	pathLower, fileLower := canonical(resolved), canonical(file)
+	pathRawLower, fileRawLower := lowered(resolved), lowered(file)
 	p.mu.RLock()
 
 	var folded, foldedOnly []*Rule
@@ -139,17 +157,25 @@ func (p *Policy) Check(tool, path string) Verdict {
 		if !r.Enforced || r.Kind != KindSubstrate {
 			continue
 		}
+		if r.Pattern != "" {
+			patCanon := canonical(r.Pattern)
+			if patternMatchesPath(pathLower, patCanon) || patternMatchesPath(fileLower, patCanon) {
+				patLower := lowered(r.Pattern)
 
-		if r.Pattern != "" && strings.Contains(pathLower, canonical(r.Pattern)) && !strings.Contains(lowered(resolved), lowered(r.Pattern)) {
-			foldedOnly = append(foldedOnly, r)
-			continue
+				if !patternMatchesPath(pathRawLower, patLower) && !patternMatchesPath(fileRawLower, patLower) {
+					foldedOnly = append(foldedOnly, r)
+					continue
+				}
+				p.mu.RUnlock()
+				return Verdict{Allowed: false, Rule: r, Path: path, Tool: tool}
+			}
 		}
-		if r.Pattern != "" && strings.Contains(pathLower, canonical(r.Pattern)) || (covers(r, pathLower) || covers(r, fileLower)) && !r.opensTo(tool) {
+		if (covers(r, pathLower) || covers(r, fileLower)) && !r.opensTo(tool) {
 			p.mu.RUnlock()
 			return Verdict{Allowed: false, Rule: r, Path: path, Tool: tool}
 		}
 
-		if r.Pattern != "" && strings.EqualFold(filepath.Base(path), r.Pattern) {
+		if r.Pattern != "" && strings.EqualFold(filepath.Base(file), r.Pattern) {
 			folded = append(folded, r)
 		}
 	}
@@ -253,13 +279,13 @@ func Unplaced(path string) *Rule { return unplacedAt(path, ResolvePath(path)) }
 func unplacedAt(path, resolved string) *Rule {
 	if strings.HasPrefix(resolved, unresolvable) {
 		return &Rule{ID: "sub.unplaced", Kind: KindUnplaced, Enforced: true,
-			Reason: path + " goes through a link whose target cannot be read, so the host cannot judge where it leads: name the file by a path with no such link"}
+			Reason: "goes through a link whose target cannot be read, so the host cannot judge where it leads: name the file by a path with no such link"}
 	}
 	if !byIdentity(path) && !byIdentity(resolved) {
 		return nil
 	}
 	return &Rule{ID: "sub.unplaced", Kind: KindUnplaced, Enforced: true,
-		Reason: path + " names a file by the number of its volume and of its inode (" + volfs + "), not by where it lies, so the host cannot judge it by place: name the file by its path"}
+		Reason: "names a file by the number of its volume and of its inode (" + volfs + "), not by where it lies, so the host cannot judge it by place: name the file by its path"}
 }
 
 func fileOf(resolved string) string {
@@ -617,6 +643,10 @@ func (p *Policy) PlaceRules() []*Rule {
 func (p *Policy) placePaths(outer bool) []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	return p.placePathsLocked(outer)
+}
+
+func (p *Policy) placePathsLocked(outer bool) []string {
 	var out []string
 	for _, r := range p.rules {
 		if r.Enforced && r.Kind == KindSubstrate && r.Path != "" && (outer || !r.Outer) {
@@ -629,6 +659,10 @@ func (p *Policy) placePaths(outer bool) []string {
 func (p *Policy) SetBoundary(enforced bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.setBoundaryLocked(enforced)
+}
+
+func (p *Policy) setBoundaryLocked(enforced bool) {
 	for i, r := range p.rules {
 		if r.Kind == KindBoundary && r.Enforced != enforced {
 			moved := *r
@@ -645,20 +679,77 @@ func (p *Policy) Boundary() bool {
 }
 
 func (p *Policy) SetPlaces(rules []*Rule) {
+	n := p.BeginNaming()
+	n.Places, n.Lifted = rules, p.Lifted()
+	n.Classify(Named)
+	p.Publish(n)
+}
 
-	resolved := make([]*Rule, 0, len(rules))
-	for _, r := range rules {
+func (p *Policy) Lifted() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.boundaryLifted()
+}
+
+type Naming struct {
+	ticket uint64
+	Places []*Rule
+
+	outcome    UnnamedClass
+	classified bool
+	Lifted     bool
+
+	Beside []*Rule
+	roots  []string
+	rooted bool
+}
+
+func (n *Naming) ForRoots(roots []string) { n.roots, n.rooted = slices.Clone(roots), true }
+
+func (n *Naming) Classify(c UnnamedClass) { n.outcome, n.classified = c, true }
+
+func (p *Policy) BeginNaming() Naming { return Naming{ticket: p.tickets.Add(1)} }
+
+func (p *Policy) Publish(n Naming) (changed, published bool) { return p.publish(n, false) }
+
+func (p *Policy) PublishMoving(n Naming) (changed, published bool) { return p.publish(n, true) }
+
+func (p *Policy) publish(n Naming, move bool) (changed, published bool) {
+
+	if !n.classified {
+		return false, false
+	}
+	resolved := make([]*Rule, 0, len(n.Places))
+	for _, r := range n.Places {
 		resolved = append(resolved, r.resolved())
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	kept := make([]*Rule, 0, len(p.rules)+len(rules))
+	looked := n.ticket
+	if move {
+
+		n.ticket = p.tickets.Add(1)
+		p.setBoundaryLocked(!n.Lifted)
+	} else if n.ticket <= p.published || n.Lifted != p.boundaryLifted() {
+		return false, false
+	}
+	p.published = n.ticket
+	before, was := p.placePathsLocked(true), p.outerUnnamed
+	kept := make([]*Rule, 0, len(p.rules)+len(resolved))
 	for _, r := range p.rules {
 		if r.Path == "" {
 			kept = append(kept, r)
 		}
 	}
 	p.rules = append(kept, resolved...)
+	p.beside = p.beside[:0:0]
+	for _, r := range n.Beside {
+		p.beside = append(p.beside, r.resolved())
+	}
+	p.outerUnnamed = n.outcome
+	p.roots, p.rooted = n.roots, n.rooted
+	p.looked = looked
+	return was != n.outcome || !slices.Equal(before, p.placePathsLocked(true)), true
 }
 
 func (r *Rule) resolved() *Rule {
@@ -697,6 +788,8 @@ func StemPath(path string) string {
 }
 
 func ResolvePath(path string) string { return resolvePath(path, 0) }
+
+func ResolveExisting(path string) (string, error) { return evalLinks(path) }
 
 const unresolvable = `\\?\aii-unresolvable-link\`
 
@@ -743,6 +836,32 @@ func canonical(path string) string {
 
 func lowered(path string) string {
 	return filepath.ToSlash(strings.ToLower(path))
+}
+
+func patternMatchesPath(normPath, normPattern string) bool {
+	if normPattern == "" {
+		return false
+	}
+	dirOnly := strings.HasSuffix(normPattern, "/")
+	pat := strings.Trim(normPattern, "/")
+	if pat == "" {
+		return false
+	}
+	for off := 0; off < len(normPath); {
+		idx := strings.Index(normPath[off:], pat)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(pat)
+		leftOK := start == 0 || normPath[start-1] == '/' || (start == 2 && normPath[1] == ':' && normPath[0] >= 'a' && normPath[0] <= 'z')
+		rightOK := (end == len(normPath) && !dirOnly) || (end < len(normPath) && normPath[end] == '/')
+		if leftOK && rightOK {
+			return true
+		}
+		off = start + 1
+	}
+	return false
 }
 
 func foldRune(r rune) rune {
@@ -812,16 +931,24 @@ func (p *Policy) LocalFloor() string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString("## Your Walls\n\n")
-	sb.WriteString("Your substrate is protected by the tools layer and sandbox. These are\n")
-	sb.WriteString("facts of your architecture — enforced below you, not rules you obey:\n\n")
+	if p.boundaryLifted() {
+
+		sb.WriteString(PlacesLifted)
+	} else {
+		sb.WriteString("## Your Walls\n\n")
+		sb.WriteString("Your substrate files are protected. These are facts of your architecture — enforced below you, not rules you obey:\n\n")
+	}
 	for _, e := range enforced {
 		sb.WriteString(e + "\n")
 	}
 	switch {
 	case p.hasBoundary():
-		sb.WriteString("\nYour file access is rooted at your home directory; paths outside fail.\n")
+		sb.WriteString("\nYour structured file tools reach only your home directory and granted roots; paths outside fail.\n")
 	case p.boundaryLifted():
+
+		if p.outerUnnamed != Named {
+			sb.WriteString("\n" + PlacesUnnamed + "\n")
+		}
 
 		sb.WriteString("\n" + BoundaryLifted + "\n")
 	}
@@ -846,6 +973,12 @@ func (p *Policy) boundaryLifted() bool {
 	return false
 }
 
-const BoundaryLifted = "Your operator has turned off the boundary at your home directory: your file tools and your shell reach any path the account you run as can reach. " +
-	"The walls above hold wherever a path lies. " +
-	"The shell takes a path outside your home and granted roots only when it is written in full, and takes no folder that holds your home or one of the places above."
+const PlacesLifted = "## Your Places\n\n" +
+	"What each of these is, and what breaks if it is changed:\n\n"
+
+const PlacesUnnamed = "Your host could not finish listing the places beside your home. " +
+	"Other identities' records and credentials your host borrows may be missing from the list above."
+
+const BoundaryLifted = "Your operator has turned the sandbox off: your file tools and your shell reach any path the account you run as can reach. " +
+	"Nothing is refused to them while it is off, the places above included: your own record, keys and store, the program's own files, and other identities' records. " +
+	"The account's own permissions are the only limit."

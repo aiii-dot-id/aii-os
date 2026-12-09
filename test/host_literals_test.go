@@ -39,16 +39,17 @@ var hostLiteralsAllowed = map[hostLiteral]struct {
 	{"internal/dashboard/static/components/top-bar/top-bar.js", "http://www.w3.org/2000/svg"}: {1, "the SVG namespace the phone bar's icons are made in: a name, never fetched"},
 	{"internal/dashboard/static/shell/page-note.js", "http://www.w3.org/2000/svg"}:            {1, "the SVG namespace the phone band's triangle is made in: a name, never fetched"},
 	{"internal/dashboard/static/components/mark/mark.js", "http://www.w3.org/2000/svg"}:       {1, "the SVG namespace their mark is drawn in: a name, never fetched"},
+	{"internal/dashboard/static/dom-morph.js", "http://www.w3.org/2000/svg"}:                  {1, "the SVG namespace a redrawn element is compared against: a name, never fetched"},
 	{"internal/dashboard/static/strings/settings-voice.js", "http://localhost:8000/v1"}:       {1, "the hint for an operator's own speech server's address"},
 	{"internal/dashboard/static/views/settings/save.js", "http://localhost:8000/v1"}:          {1, "the refusal that asks for an operator's own server's address, with an example"},
 	{"internal/dashboard/static/strings/firstrun.js", "http://localhost:8000/v1"}:             {1, "first run's example of an operator's own model server, in the words beside its address"},
 	{"internal/dashboard/static/strings/settings-model.js", "http://localhost:8000/v1"}:       {1, "the hint for an operator's own model server's address"},
 	{"internal/dashboard/static/views/plugins/card.js", "192.168.1.0"}:                        {1, "an example of a range, in the words beside a plugin's network list"},
 	{"internal/updates/updates.go", "https://api.github.com"}:                                 {1, "the one default of updates.api_url"},
-	{"internal/updates/updates.go", "github.com"}:                                             {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
-	{"internal/updates/updates.go", "api.github.com"}:                                         {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
-	{"internal/updates/updates.go", "codeload.github.com"}:                                    {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
-	{"internal/updates/updates.go", "githubusercontent.com"}:                                  {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
+	{"internal/updates/release_source.go", "github.com"}:                                      {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
+	{"internal/updates/release_source.go", "api.github.com"}:                                  {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
+	{"internal/updates/release_source.go", "codeload.github.com"}:                             {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
+	{"internal/updates/release_source.go", "githubusercontent.com"}:                           {1, "GitHub's asset fence, in force only while updates.api_url names the default's host"},
 	{"config/config.json", "https://witness.aiii.id"}:                                         {1, "the default of witness_server.url, a platform service this rule is not about"},
 	{"config/config.json", "https://genesis.aiii.id"}:                                         {1, "the default of genesis.server_url, a platform service this rule is not about"},
 	{"config/config.json", "https://firewall.aiii.id"}:                                        {1, "the default of genesis.firewall_url, a platform service this rule is not about"},
@@ -147,6 +148,7 @@ func withoutImports(t *testing.T, path string, raw []byte) string {
 	return string(out)
 }
 
+// guard:tree
 func TestNoHostIsWrittenIntoTheCodeThatReachesOne(t *testing.T) {
 	found := hostLiteralsIn(t, repoRoot(t), hostLiteralRoots)
 	var wrong []string
@@ -181,6 +183,8 @@ func TestNoHostIsWrittenIntoTheCodeThatReachesOne(t *testing.T) {
 // "test" and is no test kit; and it passes by what is not one: a test, a
 // test kit, a module's import path, this machine's own address, a property
 // read in the page's code.
+//
+// guard:tree
 func TestTheHostLiteralReadingFindsWhatItIsFor(t *testing.T) {
 	root := t.TempDir()
 	plant := func(rel, body string) {

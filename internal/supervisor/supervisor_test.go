@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/bbb"
+	"github.com/aiii-dot-id/aii-os/internal/helpertest"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
@@ -37,6 +38,14 @@ func TestMain(m *testing.M) {
 		fakechildBin = bin
 		os.Exit(m.Run())
 	}
+	if sel, prebuilt, err := helpertest.Resolve("fakechild"); err != nil {
+		fmt.Fprintf(os.Stderr, "resolve prebuilt supervisor helper: %v\n", err)
+		os.Exit(1)
+	} else if prebuilt {
+		fakechildBin = sel.Paths["fakechild"]
+		fmt.Fprintln(os.Stderr, helpertest.FormatLog("supervisor", sel, "fakechild"))
+		os.Exit(m.Run())
+	}
 	started := time.Now()
 	tmp, err := os.MkdirTemp("", "supervisor-fakechild")
 	if err != nil {
@@ -47,7 +56,7 @@ func TestMain(m *testing.M) {
 	if runtime.GOOS == "windows" {
 		fakechildBin += ".exe"
 	}
-	out, err := exec.Command("go", "build", "-o", fakechildBin, "./testdata/fakechild").CombinedOutput()
+	out, err := exec.Command("go", "build", "-o", fakechildBin, "-buildvcs=false", "./testdata/fakechild").CombinedOutput()
 	code := 0
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build fakechild: %v\n%s", err, out)
@@ -104,7 +113,7 @@ func TestSupervisorPreparationKeepsDiscoveryCheapAndCleansUp(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, tc.selection, "-test.v")
 			cmd.WaitDelay = 5 * time.Second
-			cmd.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
+			cmd.Env = append(helpertest.WithoutEnv(os.Environ()), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"TMPDIR="+temporary, "AII_PREPARATION_LOG="+log,
 				"AII_PREPARATION_EXIT="+tc.buildExit, "AII_PREPARATION_PROBE="+tc.probe)
 			output, err := cmd.CombinedOutput()

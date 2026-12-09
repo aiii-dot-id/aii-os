@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1052,8 +1053,10 @@ func TestGhostEdgesRefusedAndReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("note itself must succeed (capture never gated): %v", err)
 	}
-	if !strings.Contains(result, "Edge refusals") || !strings.Contains(result, "bel_ghost") {
-		t.Fatalf("ghost-edge refusal must be reported in the result, got: %q", result)
+	// The refusal names the argument; the id it gave is the caller's and is
+	// not repeated.
+	if result != "Noted. Edge refusals: supports names no entity in your record" {
+		t.Fatalf("ghost-edge refusal must be reported in the result, naming the argument and not the id, got: %q", result)
 	}
 
 	// commit edge.create with a ghost endpoint: refused fail-closed
@@ -1063,8 +1066,16 @@ func TestGhostEdgesRefusedAndReported(t *testing.T) {
 		"from_id":   "exp_ghost",
 		"to_id":     "bel_real",
 	})
-	if err == nil || !strings.Contains(err.Error(), "no such entity") {
+	if err == nil || !strings.Contains(err.Error(), "edge.create refused: an endpoint is no entity in your record") || strings.Contains(err.Error(), "exp_ghost") {
 		t.Fatalf("edge.create with ghost endpoint must be refused, got: %v", err)
+	}
+	// Which endpoint is kept apart, for the model's frame.
+	if kept := (*Apart)(nil); !errors.As(err, &kept) || !slices.Equal(kept.Values, []string{"exp_ghost"}) || kept.Source != "endpoint id your call gave, quoted" {
+		t.Fatalf("the ghost endpoint is not kept apart: %+v", kept)
+	}
+	// Refused before any effect, with its code.
+	if rj := (*Rejection)(nil); !errors.As(err, &rj) || rj.Code != "edge.endpoint" {
+		t.Fatalf("the ghost endpoint's refusal is not a rejection before effect: %v", err)
 	}
 
 	// A ghost origin refuses the whole belief before append.

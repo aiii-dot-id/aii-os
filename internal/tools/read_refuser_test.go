@@ -12,12 +12,12 @@ import (
 
 func TestAReadTheOperatingSystemDeniedNamesTheRefuser(t *testing.T) {
 	denied := &fs.PathError{Op: "open", Path: "/x/note.txt", Err: fs.ErrPermission}
-	if got, want := osRefused(denied), "open /x/note.txt: permission denied — the operating system refused it, not AII's wall"; got != want {
+	if got, want := osRefused(denied), "open: permission denied — the operating system refused it, not AII's wall"; got != want {
 		t.Fatalf("a denied open reads %q, want %q", got, want)
 	}
 	missing := &fs.PathError{Op: "stat", Path: "/x/none.txt", Err: fs.ErrNotExist}
-	if got := osRefused(missing); got != missing.Error() {
-		t.Fatalf("a failure that is no refusal reads %q, want it unchanged", got)
+	if got, want := osRefused(missing), "stat: file does not exist"; got != want {
+		t.Fatalf("a failure that is no refusal reads %q, want %q: its own words, without the caller's path", got, want)
 	}
 }
 

@@ -15,11 +15,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// The SDK engine has finished generating, but the page has rendered only
-// part of the reply. An empty-id interruption cannot fence that generation.
-// Exercise the real driver, audio pump, reference engine and receipt path;
-// the speech_start case injects the observer's input event, not microphone
-// recognition (the reference engine has no recognizer).
 func TestBufferedReplyStopsAndDrainsWithTheSDKEngine(t *testing.T) {
 	engine := sdkVoiceEngine(t)
 	for _, action := range []string{"stop", "speech-start", "spoken-replacement", "typed-replacement"} {
@@ -79,7 +74,7 @@ func TestBufferedReplyStopsAndDrainsWithTheSDKEngine(t *testing.T) {
 				}
 			case "speech-start":
 				a.voiceObserved(decodeVoiceFrame(pluginhost.Event{Type: "speech_start", SessionID: h.id}))
-				a.bgWG.Wait() // the existing owner joins the fence, never a timing guess
+				a.bgWG.Wait()
 			case "spoken-replacement":
 				produce("A new spoken-turn reply replaces the buffered tail.")
 			case "typed-replacement":
@@ -136,8 +131,7 @@ func bufferedReplyApp(t *testing.T, engine []byte) (*App, *pluginhost.VoiceSessi
 	a := New(&Config{})
 	setPlugins(a, []*pluginhost.ActivePlugin{ap})
 	t.Cleanup(func() {
-		a.bgCancel()
-		a.bgWG.Wait()
+		stopAppBackground(t, a)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := ap.Deactivate(ctx); err != nil {

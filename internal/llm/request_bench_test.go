@@ -71,7 +71,7 @@ var benchConfigs = []struct {
 
 func benchChatRequest(c *Client, msgs []Message, tools []ToolDefinition) ChatRequest {
 	return ChatRequest{Model: c.model, Messages: wireMessages(msgs), Tools: tools,
-		ReasoningEffort: c.effortPlan().Wire, MaxTokens: DefaultMaxOutputTokens, Temperature: c.temperature, TopP: c.topP}
+		ReasoningEffort: c.effortPlan.Wire, MaxTokens: DefaultMaxOutputTokens, Temperature: c.temperature, TopP: c.topP}
 }
 
 // The body Chat sends on the first streamed rung, from the typed request

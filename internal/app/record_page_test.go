@@ -21,7 +21,7 @@ import (
 )
 
 func TestTheRecordPageReadsALiveIdentitysWholeRecord(t *testing.T) {
-	a, dir, _ := maintApp(t)
+	a, _, _ := maintApp(t)
 	a.databaseView.Store(&databaseView{store: a.store})
 	old := a.door.appendAsAnEarlierRelease(t, ledger.EventExperienceCreate, 3, map[string]any{
 		"id": "exp_marked", "content": "words a note once called sealed " + strings.Repeat("x", 9000),
@@ -60,15 +60,12 @@ func TestTheRecordPageReadsALiveIdentitysWholeRecord(t *testing.T) {
 	}
 
 	set := h.RecordSettings()
-	want, _ := filepath.Abs(dir)
+	want, _ := filepath.Abs(identityHomeFromConfig(a.configSnapshot().SourcePath))
 	if set.PageRows != 0 || set.FirstViewBytes != 0 || set.Dir != want {
 		t.Fatalf("with nothing set the page reads %+v, want the defaults and the directory %s", set, want)
 	}
 }
 
-// THE RECORD PAGE'S NUMBERS ARE SET AT THE DOOR AND APPLY AT ONCE. Both keys
-// are config.json's, read at each request and so never held for a restart,
-// and held to their bounds with the key named.
 func TestTheRecordPagesNumbersAreSetAtTheDoor(t *testing.T) {
 	a := routeApp(t, true, serviceOffersRelays)
 	st, err := a.applyConfigChange(map[string]any{"dashboard.record.page_rows": float64(20), "dashboard.record.first_view_bytes": float64(1024)})
@@ -101,7 +98,6 @@ func TestTheRecordPagesNumbersAreSetAtTheDoor(t *testing.T) {
 	}
 }
 
-// walkFiles is every file under dir with its size and modification time.
 func walkFiles(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -122,13 +118,6 @@ func walkFiles(t *testing.T, dir string) map[string]string {
 	return out
 }
 
-// WHAT THE MODEL IS SENT IS KEPT IN MEMORY, AS THE PROVIDER RECEIVED IT, AND
-// NEVER WRITTEN. A client the app builds for a provider entry, the way every
-// client is built (entryTransport), writes each request it sends to the
-// app's ring: the bytes a test provider received, under the entry and model,
-// with nothing of the key that went in Authorization. The page is handed the
-// same ring. Nothing under the identity's directory changed: the ring is in
-// memory only.
 func TestWhatTheModelIsSentIsKeptInMemoryAsReceivedAndNeverWritten(t *testing.T) {
 	a, dir, _ := maintApp(t)
 	const key = "sentinel-api-key-4c1e-never-kept"
@@ -177,9 +166,6 @@ func TestWhatTheModelIsSentIsKeptInMemoryAsReceivedAndNeverWritten(t *testing.T)
 	}
 }
 
-// THE RING'S NUMBERS ARE SET AT THE DOOR AND APPLY TO THE NEXT REQUEST. Kept
-// 0 is a value (keep none), not the default; both are held to their bounds
-// with the key named; the card reads them.
 func TestTheSentRequestsNumbersAreSetAtTheDoor(t *testing.T) {
 	a := routeApp(t, true, serviceOffersRelays)
 	if kept, most := a.sentLimits(); kept != dashboard.DefaultSentKept || most != dashboard.DefaultSentMaxBytes {

@@ -27,7 +27,7 @@ type trailRecord struct {
 	BeliefID          string
 	Statement         string
 	Ring              int
-	Confidence        float64
+	Confidence        *float64
 	Evidence          int
 	Archived          bool
 	SupersededBy      string
@@ -77,7 +77,7 @@ func recordOf(t *testing.T, s *Store, beliefID string) trailRecord {
 func sameRecord(t *testing.T, before, after trailRecord) {
 	t.Helper()
 	if before.BeliefID != after.BeliefID || before.Statement != after.Statement ||
-		before.Ring != after.Ring || before.Confidence != after.Confidence ||
+		before.Ring != after.Ring || !sameConfidence(before.Confidence, after.Confidence) ||
 		before.Evidence != after.Evidence || before.Archived != after.Archived ||
 		before.SupersededBy != after.SupersededBy {
 		t.Fatalf("the belief changed under replay:\n before %+v\n after  %+v", before, after)
@@ -188,4 +188,9 @@ func TestTheNewestContradictionSurvivesAFullOriginArm(t *testing.T) {
 	// applied (internal/app/dashboard_reads.go), not here: TrailArms
 	// carries the links and the caller decides what a full arm means.
 	// TestBeliefTrailBoundsEachArmAndSaysSo asserts those flag values.
+}
+
+// sameConfidence: both not stated, or both the same stated number.
+func sameConfidence(a, b *float64) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }

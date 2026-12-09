@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -39,8 +37,17 @@ run(() => {
   assert(!document.getElementById('file-viewer'), 'Close did not close the viewer');
   assert(document.activeElement === opener(), 'focus did not return to the file that opened the viewer');
 
+  // A refresh while the viewer is open keeps the unchanged row.
   const first = opener(); first.focus(); first.click(); renderProjects();
-  assert(!first.isConnected && opener(), 'the refresh did not replace the row');
+  assert(first.isConnected && opener() === first, 'the refresh did not keep the unchanged row');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  assert(!document.getElementById('file-viewer'), 'Escape did not close the viewer');
+  assert(document.activeElement === first, 'focus did not return to the kept file');
+
+  // A refresh that really replaces the row while the viewer is open.
+  const kept = opener(); kept.focus(); kept.click();
+  kept.closest('.fl-file').parentNode.replaceChildren(); renderProjects();
+  assert(!kept.isConnected && opener(), 'the refresh did not replace the row');
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   assert(!document.getElementById('file-viewer'), 'Escape did not close the viewer');
   assert(document.activeElement === opener(), 'focus did not reach the same file in the refreshed list');

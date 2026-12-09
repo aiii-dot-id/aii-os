@@ -1,5 +1,6 @@
 import { S } from '../state.js';
 import { $, esc, bytes, b64, fill, loadingCard } from '../util.js';
+import { markClean, markDirty } from '../dom.js';
 import { send } from '../ws.js';
 import { pendingSlot } from '../pending.js';
 import { holdReloadWhile } from '../overlay.js';
@@ -10,10 +11,11 @@ import C from '../strings/components.js';
 
 let styled = false;
 function style() { if (!styled) sheet('views/backups.css').then(() => { styled = true; }, () => {}); }
-const nameOf = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+const nameOf = () => (S.stats && S.stats.name) || '';
 const named = (withName, unnamed) => { const n = nameOf(); return n ? fill(withName, { name: n }) : unnamed; };
 
 let said = null;
+let newKeyAsked = false;
 let step = 1;
 let held = '';
 let savedAs = '';
@@ -34,11 +36,14 @@ const controls = new Map();
 let focus = null;
 let reader = null;
 const valueOf = el => el.type === 'checkbox' ? el.checked : el.value;
-holdReloadWhile(() => !!held || [...controls.values()].some(f => valueOf(f.el) !== f.saved));
+const isPref = id => id === 'bk-keep' || id === 'bk-enabled';
+holdReloadWhile(() => !!held || [...controls.entries()].some(([id, f]) =>
+  isPref(id) ? (f.dirty || valueOf(f.el) !== f.saved) : valueOf(f.el) !== f.saved));
 function clearControls(predicate) {
   controls.forEach((field, id) => {
     if (!predicate(id)) return;
     field.el.value = '';
+    markClean(field.el);
     controls.delete(id);
   });
 }
@@ -47,7 +52,7 @@ function clearEscrow() {
   held = ''; step = 1; savedAs = '';
   clearControls(id => !['bk-keep', 'bk-enabled', 'bk-confirm'].includes(id) && !id.startsWith('bk-pick-'));
 }
-function actionCard(action) { return action.startsWith('identity_') ? 'choice' : action.startsWith('escrow') || action === 'key_back' || action === 'snapshot_key_back' ? 'escrow' : action.startsWith('restore') ? 'restore' : 'kept'; }
+function actionCard(action) { return action.startsWith('identity_') ? 'choice' : action.startsWith('escrow') || action === 'key_back' || action === 'snapshot_key_back' || action === 'snapshot_key_new' || action === 'snapshot_key_put_back' ? 'escrow' : action.startsWith('restore') ? 'restore' : 'kept'; }
 function showPreferenceDraft() {
   const note = $('bk-draft');
   if (note) note.hidden = !['bk-keep','bk-enabled'].some(id => {
@@ -98,9 +103,12 @@ export function applyBackups(reply, requestID) {
   } else if (reply.action === 'snapshot_key_back') {
     clearEscrow();
     said = { kind: 'good', text: reply.said || W.keyInPlace, at };
-  } else if (reply.action === 'escrow_check') {
+  } else if (reply.action === 'snapshot_key_new') {
+    newKeyAsked = false;
+    said = { kind: 'good', text: reply.said || W.newKeyDone, at };
+  } else if (reply.action === 'escrow_check' || reply.action === 'snapshot_key_put_back') {
     clearEscrow(); form = 'none';
-    said = { kind: 'good', text: W.escrowCheckedSaid, at };
+    said = { kind: 'good', text: (reply.view && reply.view.escrow_check_said) || W.escrowCheckedSaid, at };
   }
   rerender();
 }
@@ -215,15 +223,35 @@ function wayBackHTML(v, busy, waiting) {
   const snaps = v.snapshots || [];
   let html = '<section class="backups__part" data-card="escrow" aria-labelledby="bk-way" aria-describedby="bk-way-what">' +
     '<h3 id="bk-way" class="backups__h3">' + esc(W.wayBack) + '<span class="backups__h3-more"> · ' + esc(W.wayBackHint) + '</span></h3>' +
-    '<p class="backups__line" data-escrow-line>' + (v.escrow_checked_at
+    '<p class="backups__line" data-escrow-line>' + (v.escrow_status ? esc(v.escrow_status) : v.escrow_checked_at
       ? '<span class="backups__ok">' + esc(fill(v.escrow_covers ? W.escrowChecked : W.escrowCheckedOther, { when: when(v.escrow_checked_at) })) + '</span>'
-      : '<span class="backups__bad">' + esc(W.escrowNone) + '</span>') + '</p>';
+      : '<span class="backups__bad">' + esc(W.escrowNone) + '</span>') + '</p>' + successorHTML(v.successor);
   if (!v.encrypting) html += '<p class="backups__line backups__bad" data-encrypting>' + (v.unencrypted_text ? '<span data-why>' + esc(v.unencrypted_text) + '</span>' : esc(W.notEncryptedNow)) + '</p>';
   html += '<p id="bk-way-what" class="backups__hint">' + esc(named(W.escrowExplained, W.escrowExplainedUnnamed)) + ' ' + esc(named(W.escrowComesBack, W.escrowComesBackUnnamed)) + '</p>';
   const kept = snaps.some(s => s.encrypted);
   const note = osNote({ text: kept ? W.keepOff : W.downloadNeedsEscrow, live: false }).outerHTML.replace('<div class="c-os-note', '<div data-offsite class="c-os-note');
   html += (kept ? '' : note) + escrowHTML(v, busy, waiting) + (kept ? note : '');
   return html + saidHTML('escrow') + '</section>';
+}
+
+function successorHTML(s) {
+  if (!s) return '';
+  const line = (text, cls, attr) => '<p class="backups__line ' + cls + '" data-successor="' + attr + '">' + esc(text) + '</p>';
+  let html = '';
+  if (s.checked === 'in_force') html += line(named(W.successorCheckedInForce, W.successorCheckedInForceUnnamed), 'backups__ok', 'checked-in-force');
+  else if (s.checked === 'recorded_not_in_force') html += line(named(W.successorCheckedNotInForce, W.successorCheckedNotInForceUnnamed), 'backups__bad', 'checked-not-in-force');
+  else if (s.checked === 'not_in_force_no_witness') html += line(named(W.successorCheckedNotInForceNoWitness, W.successorCheckedNotInForceNoWitnessUnnamed), 'backups__bad', 'checked-not-in-force-no-witness');
+  else if (s.checked === 'not_set_aside') html += line(W.successorCheckedNotSetAside, 'backups__bad', 'checked-not-set-aside');
+  else if (s.checked === 'no_successor') html += line(W.successorCheckedNone, 'backups__hint', 'checked-no-successor');
+  if (s.record === 'witnessed') html += line(named(W.successorWitnessed, W.successorWitnessedUnnamed), 'backups__ok', 'record-witnessed');
+  else if (s.record === 'recorded') html += line(named(W.successorRecorded, W.successorRecordedUnnamed), 'backups__ok', 'record-recorded');
+  else if (s.record === 'recorded_no_witness') html += line(named(W.successorRecordedNoWitness, W.successorRecordedNoWitnessUnnamed), 'backups__hint', 'record-recorded-no-witness');
+  else if (s.record === 'unreadable') html += line(named(W.successorRecordUnread, W.successorRecordUnreadUnnamed), 'backups__bad', 'record-unreadable');
+  if (s.set_aside === 'waiting') html += line(named(W.successorWaiting, W.successorWaitingUnnamed), 'backups__hint', 'aside-waiting');
+  else if (s.set_aside === 'no_witness') html += line(named(W.successorAsideNoWitness, W.successorAsideNoWitnessUnnamed), 'backups__hint', 'aside-no-witness');
+  else if (s.set_aside === 'unknown') html += line(named(W.successorAsideUnknown, W.successorAsideUnknownUnnamed), 'backups__hint', 'aside-unknown');
+  else if (s.set_aside === 'unreadable') html += line(W.successorAsideUnread, 'backups__bad', 'aside-unreadable');
+  return html;
 }
 
 function escrowHTML(v, busy, waiting) {
@@ -256,6 +284,18 @@ function escrowHTML(v, busy, waiting) {
       '<div class="backups__buttons"><button class="c-button c-button--primary" id="bk-snapback"' + (waiting ? ' disabled' : '') + '>' + (busy === 'snapshot_key_back' ? esc(W.snapKeyBusy) : esc(W.snapKeyGo)) + '</button></div></div>';
   }
   if (v.safe) return '<p class="backups__hint">' + esc(W.safeEscrow) + '</p>';
+  if (v.new_key_open) {
+    const missing = v.unencrypted === 'original_snapshot_key_missing';
+    const html = '<div class="backups__form" data-missing-key><b>' + esc(missing ? W.missingTitle : W.recordFaultTitle) + '</b>' + (missing ?
+      '<p class="backups__hint">' + esc(W.missingBackHint) + '</p>' +
+      '<input type="file" id="bk-missfile" accept=".age">' +
+      '<label for="bk-misspass">' + esc(W.passphrase) + '</label><input type="password" id="bk-misspass" autocomplete="off">' +
+      '<div class="backups__buttons"><button class="c-button c-button--primary" id="bk-missback"' + (waiting ? ' disabled' : '') + '>' + (busy === 'snapshot_key_put_back' ? esc(W.checking) : esc(W.missingBackGo)) + '</button></div>' : '') +
+      '<p class="backups__hint">' + esc(W.newKeyHint) + '</p>';
+    return html + (newKeyAsked
+      ? '<div data-newkey-confirm><p class="backups__line backups__bad">' + esc(W.newKeyConfirm) + '</p><div class="backups__buttons"><button class="c-button c-button--primary" id="bk-newkey-yes"' + (waiting ? ' disabled' : '') + '>' + (busy === 'snapshot_key_new' ? esc(W.newKeyBusy) : esc(W.newKeyYes)) + '</button><button class="c-button c-button--quiet" id="bk-newkey-no">' + esc(C.cancel) + '</button></div></div>'
+      : '<div class="backups__buttons"><button class="c-button" id="bk-newkey"' + (waiting ? ' disabled' : '') + '>' + esc(W.newKeyGo) + '</button></div>') + '</div>';
+  }
   if (step === 2) {
     return '<div class="backups__form" data-step="2"><b>' + esc(W.step2) + '</b>' +
       '<p class="backups__hint">' + fill(esc(W.step2Saved), { file: '<span class="backups__code">' + esc(savedAs) + '</span>' }) + '</p>' +
@@ -397,25 +437,38 @@ function readFileB64(input, then) {
   rerender();
 }
 
+const serverPref = id => {
+  const v = S.backups || {};
+  if (id === 'bk-enabled') return !!v.enabled;
+  if (id === 'bk-keep') return String(v.backup_keep == null ? '' : v.backup_keep);
+  return null;
+};
+
 export function wireBackups(root) {
   root.querySelectorAll('[data-card] input').forEach(fresh => {
     const field = controls.get(fresh.id);
-    const preference = fresh.id === 'bk-keep' || fresh.id === 'bk-enabled';
-    if (field) {
-      const dirty = field.dirty || valueOf(field.el) !== field.saved;
-      if (preference && !dirty) {
-        if (fresh.type === 'checkbox') field.el.checked = fresh.checked;
-        else field.el.value = fresh.value;
+    const preference = isPref(fresh.id);
+    const base = preference ? serverPref(fresh.id) : valueOf(fresh);
+    if (field && field.el === fresh) {
+      if (preference) field.saved = base;
+      if (preference && field.dirty) markDirty(fresh);
+    } else if (field) {
+      const dirty = preference ? (field.dirty || valueOf(field.el) !== field.saved) : valueOf(field.el) !== field.saved;
+      if (preference && dirty) {
+        if (fresh.type === 'checkbox') fresh.checked = field.el.checked;
+        else fresh.value = field.el.value;
+        markDirty(fresh);
       }
-      field.dirty = dirty;
-      field.saved = valueOf(fresh);
-      fresh.replaceWith(field.el);
-    } else controls.set(fresh.id, { el: fresh, saved: valueOf(fresh), dirty: false });
+      controls.set(fresh.id, { el: fresh, saved: base, dirty: preference && dirty });
+    } else {
+      controls.set(fresh.id, { el: fresh, saved: base, dirty: false });
+    }
     const heldField = controls.get(fresh.id);
-    heldField.el.oninput = heldField.el.onchange = () => { heldField.dirty = true; showPreferenceDraft(); };
+    heldField.el.oninput = heldField.el.onchange = () => { if (preference) heldField.dirty = true; showPreferenceDraft(); };
   });
   showPreferenceDraft();
-  if (focus && root.contains(focus.el)) {
+  const cur = document.activeElement;
+  if (focus && (!cur || cur === document.body) && root.contains(focus.el)) {
     focus.el.focus();
     if (focus.start !== null) focus.el.setSelectionRange(focus.start, focus.end);
   }
@@ -501,6 +554,18 @@ export function wireBackups(root) {
     if (!p) { say('bad', W.typePassphrase, 'escrow'); return; }
     readFileB64($('bk-snapfile'), b64 => ask('snapshot_key_back', { file_b64: b64, passphrase: p }));
   };
+  const missBack = $('bk-missback');
+  if (missBack) missBack.onclick = () => {
+    const p = $('bk-misspass').value;
+    if (!p) { say('bad', W.typePassphrase, 'escrow'); return; }
+    readFileB64($('bk-missfile'), b64 => ask('snapshot_key_put_back', { file_b64: b64, passphrase: p }));
+  };
+  const newKey = $('bk-newkey');
+  if (newKey) newKey.onclick = () => { newKeyAsked = true; rerender(); };
+  const newKeyNo = $('bk-newkey-no');
+  if (newKeyNo) newKeyNo.onclick = () => { newKeyAsked = false; rerender(); };
+  const newKeyYes = $('bk-newkey-yes');
+  if (newKeyYes) newKeyYes.onclick = () => ask('snapshot_key_new');
   const check = $('bk-check');
   if (check) check.onclick = () => {
     const p = $('bk-pass2').value;
@@ -511,7 +576,7 @@ export function wireBackups(root) {
 
 export function forgetBackupsSecrets() {
   clearEscrow(); clearControls(id => id === 'bk-confirm');
-  actionReply.drop(); said = null; plan = null; restarting = false; keyRestarting = false; choiceRestarting = false; form = null;
+  actionReply.drop(); said = null; plan = null; restarting = false; keyRestarting = false; choiceRestarting = false; form = null; newKeyAsked = false;
 }
 export function acceptBackupPreferences(requestID) {
   const saved = S.config?.maintenance;
@@ -524,7 +589,7 @@ export function acceptBackupPreferences(requestID) {
   }
   asked.fields.forEach((value, id) => {
     const field = controls.get(id);
-    if (field && valueOf(field.el) === value) { field.saved = value; field.dirty = false; }
+    if (field && valueOf(field.el) === value) { field.saved = value; field.dirty = false; markClean(field.el); }
   });
   say('good', W.prefsSaved, 'keep');
   requestBackups();

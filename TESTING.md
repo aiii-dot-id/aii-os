@@ -2,7 +2,7 @@
 
 This source tree includes the unit, integration, migration and protocol tests,
 their synthetic fixtures, shared SDK vectors and the scripts used to qualify
-the source. Run commands from the repository root with Go 1.27.1 and Git
+the source. Run commands from the repository root with Go 1.27.3 and Git
 installed. Tests use temporary stores; do not point them at a running identity.
 
 ## Local checks

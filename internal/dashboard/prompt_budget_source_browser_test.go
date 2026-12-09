@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -30,6 +28,13 @@ run(() => {
 
   text = show({});
   assert(text.includes('context —'), 'with nothing known the line must stay a dash: ' + text.slice(0, 400));
+
+  // A known window too small for its reserves is not a missing one
+  // maximum output leaves 808, and the safety margin takes those. The line says
+  // so, and the default in force, and does not ask for a length already known.
+  text = show({ context_length: 9000, max_output_tokens: 8192, prompt_budget: 32000, prompt_budget_source: 'fallback' });
+  assert(text.includes("context 9000 (too small once the maximum output and a safety margin are set aside: the default 32000 is used; check the provider's context length and maximum output)") && !text.includes('set context length on the provider'),
+    'a known window too small for its reserves is told to set its length: ' + text.slice(0, 600));
 });
 </script>`
 

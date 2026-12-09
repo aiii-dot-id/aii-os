@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/canonicaljson"
@@ -289,7 +290,8 @@ type Ledger struct {
 	writer   *bufio.Writer
 	lastSeq  uint64
 	lastHash string
-	modelID  string
+
+	modelID atomic.Pointer[string]
 
 	sealedSeq  uint64
 	sealedHash string
@@ -297,22 +299,46 @@ type Ledger struct {
 
 	sealErr error
 
-	frozenReason  string
-	frozenWaiting bool
+	hold atomic.Pointer[hold.Hold]
+
+	beforeSync func()
 }
 
-func (l *Ledger) frozenName() string {
-	return hold.Hold{Waiting: l.frozenWaiting}.Name()
+func (l *Ledger) frozenHold() (hold.Hold, bool) {
+	h := l.hold.Load()
+	if h == nil {
+		return hold.Hold{}, false
+	}
+	return *h, true
+}
+
+func (l *Ledger) frozenErr(op string) error {
+	h, frozen := l.frozenHold()
+	if !frozen {
+		return nil
+	}
+	return fmt.Errorf("%s refused — %w (%s): %s", op, ErrFrozen, h.Name(), h.Reason)
+}
+
+func (l *Ledger) FrozenError() error {
+	return l.frozenErr("append")
+}
+
+func (l *Ledger) currentModelID() string {
+	if p := l.modelID.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 func (l *Ledger) SetFrozen(reason string) { l.SetHold(hold.Safe(reason)) }
 
 func (l *Ledger) SetHold(h hold.Hold) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.frozenReason == "" {
-		l.frozenReason, l.frozenWaiting = h.Reason, h.Waiting
+	if h.Reason == "" {
+		return
 	}
+	cp := h
+	l.hold.CompareAndSwap(nil, &cp)
 }
 
 func New(path string) (*Ledger, error) {
@@ -472,9 +498,8 @@ func (l *Ledger) readChainState(file *os.File) error {
 }
 
 func (l *Ledger) SetModelID(modelID string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.modelID = modelID
+	cp := modelID
+	l.modelID.Store(&cp)
 }
 
 const tailCheckDepth = 8
@@ -564,20 +589,48 @@ func (p PreparedPayload) Bytes() []byte {
 }
 
 func (l *Ledger) PreparePayload(payload any) (PreparedPayload, error) {
-	l.mu.Lock()
-	modelID := l.modelID
-	l.mu.Unlock()
-	return preparePayload(payload, modelID)
+	return preparePayload(payload, l.currentModelID())
 }
 
 func (l *Ledger) PreparePayloadWithModel(payload any, modelID string) (PreparedPayload, error) {
 	return preparePayload(payload, modelID)
 }
 
+type ScreenFunc func(eventType EventType, canonical []byte) ([]byte, error)
+
+func (l *Ledger) PreparePayloadScreened(eventType EventType, payload any, modelID string, screen ScreenFunc) (PreparedPayload, error) {
+	if screen == nil {
+		return PreparedPayload{}, errors.New("no secret screen was given; nothing is signed without it")
+	}
+	if modelID == "" {
+		modelID = l.currentModelID()
+	}
+	prepared, err := preparePayload(payload, modelID)
+	if err != nil {
+		return PreparedPayload{}, err
+	}
+	screened, err := screen(eventType, prepared.raw)
+	if err != nil {
+		return PreparedPayload{}, err
+	}
+	if bytes.Equal(screened, prepared.raw) {
+		return prepared, nil
+	}
+	canonical, err := canonicaljson.CanonicalizeV1(screened)
+	if err != nil {
+		return PreparedPayload{}, fmt.Errorf("the screened payload is not canonicalizable: %w", err)
+	}
+	return PreparedPayload{raw: canonical}, nil
+}
+
 func preparePayload(payload any, modelID string) (PreparedPayload, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return PreparedPayload{}, fmt.Errorf("payload marshal failed: %w", err)
+	}
+
+	if _, err := canonicaljson.CanonicalizeV1(raw); err != nil {
+		return PreparedPayload{}, fmt.Errorf("payload is not canonicalizable: %w", err)
 	}
 	raw, err = stampModelID(raw, modelID)
 	if err != nil {
@@ -592,6 +645,9 @@ func preparePayload(payload any, modelID string) (PreparedPayload, error) {
 }
 
 func (l *Ledger) Append(eventType EventType, ring int, payload any, kp *crypto.KeyPair) (*Event, error) {
+	if err := l.frozenErr("append"); err != nil {
+		return nil, err
+	}
 	prepared, err := l.PreparePayload(payload)
 	if err != nil {
 		return nil, err
@@ -600,12 +656,16 @@ func (l *Ledger) Append(eventType EventType, ring int, payload any, kp *crypto.K
 }
 
 func (l *Ledger) AppendPrepared(eventType EventType, ring int, payload PreparedPayload, kp *crypto.KeyPair) (*Event, error) {
+
+	if err := l.frozenErr("append"); err != nil {
+		return nil, err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	raw := payload.raw
 
-	if l.frozenReason != "" {
-		return nil, fmt.Errorf("append refused — %w (%s): %s", ErrFrozen, l.frozenName(), l.frozenReason)
+	if err := l.frozenErr("append"); err != nil {
+		return nil, err
 	}
 	if l.dirLock == nil {
 		return nil, os.ErrClosed
@@ -616,7 +676,7 @@ func (l *Ledger) AppendPrepared(eventType EventType, ring int, payload PreparedP
 
 	if err := l.verifyTailBeforeAppend(kp); err != nil {
 		err = fmt.Errorf("%w: %w", ErrTailIntegrity, err)
-		l.frozenReason = err.Error()
+		l.SetFrozen(err.Error())
 		return nil, err
 	}
 
@@ -657,6 +717,10 @@ func (l *Ledger) AppendPrepared(eventType EventType, ring int, payload PreparedP
 			ErrEventTooLarge, eventType, len(line), MaxEventLineBytes)
 	}
 
+	if err := l.frozenErr("append"); err != nil {
+		return nil, err
+	}
+
 	if _, err := l.writer.Write(line); err != nil {
 		return nil, l.uncertainAppend(fmt.Errorf("write failed: %w", err))
 	}
@@ -665,6 +729,9 @@ func (l *Ledger) AppendPrepared(eventType EventType, ring int, payload PreparedP
 	}
 	if err := l.writer.Flush(); err != nil {
 		return nil, l.uncertainAppend(fmt.Errorf("flush failed: %w", err))
+	}
+	if l.beforeSync != nil {
+		l.beforeSync()
 	}
 
 	if err := l.file.Sync(); err != nil {
@@ -679,9 +746,7 @@ func (l *Ledger) AppendPrepared(eventType EventType, ring int, payload PreparedP
 
 func (l *Ledger) uncertainAppend(cause error) error {
 	err := fmt.Errorf("%w: %w", ErrAppendUncertain, cause)
-	if l.frozenReason == "" {
-		l.frozenReason = err.Error()
-	}
+	l.SetFrozen(err.Error())
 	return err
 }
 

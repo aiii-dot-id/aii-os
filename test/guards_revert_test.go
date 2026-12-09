@@ -39,6 +39,7 @@ func guardsIn(t *testing.T, dir, base string) (int, string) {
 			t.Fatal(err)
 		}
 	}
+	copyIfDirExists(t, filepath.Join(repoRoot(t), "test", "testselect"), filepath.Join(dir, "test", "testselect"))
 	write(t, dir, "go.mod", "module stale\n\ngo 1.21\n")
 	write(t, dir, "held_test.go", "package stale\n\nimport \"testing\"\n\n// guard:tree\nfunc TestHeld(t *testing.T) {}\n")
 

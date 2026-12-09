@@ -381,7 +381,9 @@ func (c *SessionClient) upstreamWorker(ctx context.Context) {
 			case c.disp == nil:
 				reply = upstreamError(req.id, "no dispatcher: every hostcall is denied")
 			default:
-				resp, derr := c.disp.Dispatch(ctx, importName, req.params)
+
+				overhead := len(upstreamReply(req.id, json.RawMessage("0"))) - 1
+				resp, derr := c.disp.Dispatch(bbb.WithReplyFrameOverhead(ctx, overhead), importName, req.params)
 				if derr != nil {
 					reply = upstreamError(req.id, derr.Error())
 				} else {

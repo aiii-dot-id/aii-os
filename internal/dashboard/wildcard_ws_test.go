@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/aiii-dot-id/aii-os/internal/testnet"
 )
 
 // gateAdmits runs the REAL hostGate handler — the page half of the pair.
@@ -45,17 +47,13 @@ func originAdmitsAt(s *Server, origin, host string) bool {
 }
 
 func TestWildcardBindAdmitsTheSameHostOnThePageAndTheSocket(t *testing.T) {
-	// EVERY WILDCARD BIND, and the KERNEL says which those are. A literal
-	// list only ever proves the spellings someone remembered to type: the
-	// resolver net.Listen goes through accepts inet_aton shorthand, so
-	// "0", "0.0" and "0x0" each bind every address while net.ParseIP —
-	// which the gate used to consult — calls them nothing. So the
-	// expectation below is taken from ln.Addr(), the one answer that
-	// cannot disagree with what was actually bound.
+	// Resolve each spelling as a TCP address, then bind its loopback peer.
+	// Some host resolvers accept inet_aton shorthand that net.ParseIP rejects.
+	// The Host and Origin rules must follow the resolved address.
 	for _, host := range []string{"0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0", "0", "0.0", "0x0", "127.0.0.1", "127.1"} {
 		t.Run(host, func(t *testing.T) {
 			s := New(host, 0, nil)
-			addr, err := s.Start(t.TempDir())
+			addr, err := s.StartWithListen(t.TempDir(), new(testnet.Dashboard).Listen)
 			if err != nil {
 				// The inet_aton SHORTHAND spellings ("0", "0.0", "0x0",
 				// "127.1") bind only where the cgo resolver answers —
@@ -73,16 +71,14 @@ func TestWildcardBindAdmitsTheSameHostOnThePageAndTheSocket(t *testing.T) {
 				t.Fatalf("start: %v", err)
 			}
 			defer s.Shutdown(context.Background())
-			// GROUND TRUTH: is this bind actually wide? Not "did the
-			// operator type a spelling we recognise" — what did the kernel
-			// hand back.
+			// Check the resolved address presented to the server by the fixture.
 			boundHost, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				t.Fatalf("split bound addr %q: %v", addr, err)
 			}
 			ip := net.ParseIP(boundHost)
 			if ip == nil {
-				t.Fatalf("the kernel returned a bound host we cannot parse: %q", boundHost)
+				t.Fatalf("the fixture returned a resolved host we cannot parse: %q", boundHost)
 			}
 			wide := ip.IsUnspecified()
 
@@ -152,7 +148,7 @@ func TestLoopbackBindStillRefusesAForeignHostOnBothGates(t *testing.T) {
 // request was sent to, which a browser's own page always is.
 func TestASiblingNamesPageCannotOpenTheSocketOnAWideBind(t *testing.T) {
 	s := New("0.0.0.0", 0, nil)
-	addr, err := s.Start(t.TempDir())
+	addr, err := s.StartWithListen(t.TempDir(), new(testnet.Dashboard).Listen)
 	if err != nil {
 		t.Fatal(err)
 	}

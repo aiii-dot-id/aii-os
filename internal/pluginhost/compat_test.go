@@ -37,7 +37,10 @@ func TestTheHostWindowIsInclusiveBelowAndExclusiveAbove(t *testing.T) {
 		{"the maximum is exclusive", win("", "0.2.0"), "0.2.0", false, false},
 		{"below the maximum runs", win("", "0.2.0"), "0.1.9", true, false},
 		{"inside both runs", win("0.1.0", "0.2.0"), "0.1.6", true, false},
-		{"a prerelease host cannot be ranked against a bound, and refuses", win("0.2.0", ""), "0.2.0-beta.1", false, false},
+		{"a prerelease host ranks strictly below its matching minimum", win("0.2.0", ""), "0.2.0-beta.1", false, true},
+		{"a milestone prerelease host runs inside [0.2.0, 0.3.0)", win("0.2.0", "0.3.0"), "0.2.3-m.1", true, false},
+		{"a milestone prerelease host runs below upper-exclusive 0.2.3", win("0.2.0", "0.2.3"), "0.2.3-m.1", true, false},
+		{"a milestone prerelease host is refused as too old for minimum 0.2.3", win("0.2.3", ""), "0.2.3-m.1", false, true},
 		{"a package with no window runs on a host that cannot rank itself", win("", ""), "not-a-version", true, false},
 		{"a nil manifest is not a refusal", nil, "0.1.6", true, false},
 	} {
@@ -74,9 +77,18 @@ func TestTheHostWindowIsInclusiveBelowAndExclusiveAbove(t *testing.T) {
 	}
 
 	// With no option set the host is the version compiled in, so a
-	// package authored for this very host is admitted without a caller
-	// having to say so.
-	if err := checkHostWindow(win(version.Authored(), ""), hostVersionFor(nil)); err != nil {
+	// package authored for this host is ranked against it without a
+	// caller having to say so. When VERSION is a milestone prerelease
+	// (X.Y.Z-m.N), its three-part core sits strictly above it.
+	if core, _, hasPre := strings.Cut(version.Authored(), "-"); hasPre {
+		if err := checkHostWindow(win("", core), hostVersionFor(nil)); err != nil {
+			t.Fatalf("a prerelease host (%s) must run a package with upper-exclusive %s: %v", version.Authored(), core, err)
+		}
+		var hv *HostVersionError
+		if err := checkHostWindow(win(core, ""), hostVersionFor(nil)); !errors.As(err, &hv) || !hv.HostTooOld || hv.Unknown {
+			t.Fatalf("a prerelease host (%s) must refuse a package requiring final %s as too old: %v", version.Authored(), core, err)
+		}
+	} else if err := checkHostWindow(win(core, ""), hostVersionFor(nil)); err != nil {
 		t.Fatalf("this host must run a package authored for it: %v", err)
 	}
 	if got := hostVersionFor(&Options{HostVersion: "1.2.3"}); got != "1.2.3" {

@@ -35,6 +35,15 @@ func (e *ChildExitError) Error() string {
 	return msg
 }
 
+type HostStopError struct {
+	PluginID   string
+	Dispatched bool
+	Err        error
+}
+
+func (e *HostStopError) Error() string { return e.Err.Error() }
+func (e *HostStopError) Unwrap() error { return e.Err }
+
 type NotReadyError struct {
 	PluginID  string
 	Allowance time.Duration

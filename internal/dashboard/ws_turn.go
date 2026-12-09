@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/aiii-dot-id/aii-os/internal/interaction"
+	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
 
 func (s *Server) wsProbe(ctx context.Context, conn carrier, msg ClientMessage) {
@@ -78,25 +80,62 @@ func (s *Server) wsCancel(ctx context.Context, conn carrier) {
 func (s *Server) wsGenesis(ctx context.Context, conn carrier, msg ClientMessage) {
 	h := s.currentHandler()
 	if msg.Genesis == nil {
-		s.sendError(ctx, conn, "genesis request is empty")
+		s.sendErrorFor(ctx, conn, msg.RequestID, "genesis request is empty")
 		return
 	}
 	if h.HandleGenesis == nil {
-		s.sendError(ctx, conn, "genesis not configured")
+		s.sendErrorFor(ctx, conn, msg.RequestID, "genesis not configured")
 		return
 	}
-	response, err := h.HandleGenesis(ctx, msg.Genesis)
-	if err != nil {
 
-		var refused *RestoreNewRefusal
-		if errors.As(err, &refused) {
-			s.sendError(ctx, conn, refused.Text)
+	if !s.genesisInFlight.CompareAndSwap(false, true) {
+		s.sendErrorFor(ctx, conn, msg.RequestID, "a birth is already in progress")
+		return
+	}
+	req, reqID := msg.Genesis, msg.RequestID
+
+	var releaseOnce sync.Once
+	releaseGenesis := func() { releaseOnce.Do(func() { s.genesisInFlight.Store(false) }) }
+	if !s.background(h, func() {
+		defer releaseGenesis()
+		gctx := withTurnProvider(ctx)
+		response, err := h.HandleGenesis(gctx, req)
+		releaseGenesis()
+		if err != nil {
+
+			var refused *RestoreNewRefusal
+			if errors.As(err, &refused) {
+				s.sendErrorFor(ctx, conn, reqID, refused.Text)
+				return
+			}
+			failure, reason := turnFailure(err)
+			tp := turnProviderOf(gctx)
+			if tp == "" {
+				tp = req.Provider
+			}
+			s.sendMsg(ctx, conn, ServerMessage{
+				Type:         "error",
+				RequestID:    reqID,
+				TurnFailure:  failure,
+				TurnReason:   reason,
+				TurnProvider: tp,
+				Message:      fmt.Sprintf("genesis failed: %v", err),
+				KeyRefused:   errors.Is(err, llm.ErrInvalidAPIKey),
+			})
 			return
 		}
-		s.sendError(ctx, conn, fmt.Sprintf("genesis failed: %v", err))
-		return
-	}
 
-	s.sendStatus(ctx, conn, s.currentHandler())
-	s.sendMsg(ctx, conn, s.spokenAloud(ServerMessage{Type: "response", Message: response, Role: "identity", Done: true}))
+		live := s.currentHandler()
+		s.sendStatus(ctx, conn, live)
+		s.sendMsg(ctx, conn, s.spokenAloud(ServerMessage{Type: "response", Message: response, Role: "identity", Done: true}))
+
+		if others := s.conns(func(c carrier, _ *wsClient) bool { return c != conn }); len(others) > 0 {
+			if st, ok := s.statusMessage(live); ok {
+				s.fanOut(s.serverTurnCtx(), others, st)
+			}
+		}
+	}) {
+		releaseGenesis()
+		s.sendErrorFor(ctx, conn, reqID, "identity is stopping")
+	}
 }

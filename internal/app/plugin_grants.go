@@ -37,22 +37,20 @@ func setGrantField(g *broker.Grant, field string, on bool) bool {
 }
 
 func grantEmpty(g broker.Grant) bool {
-	return !g.KV && !g.Memory && !g.Interactions && !g.Voice && !g.Embeddings && !g.Tools && !g.Files && !g.ReadOnly && !g.PlaintextCredentials &&
-		len(g.Hosts) == 0 && len(g.Local) == 0 && len(g.CredentialHandles) == 0 && len(g.AutoConfirm) == 0
+	return g.IsAllEmpty()
 }
 
-func applyPluginGrant(cfg *Config, key string, v any) error {
+func applyPluginGrantFor(c *configChange, key string, v any) error {
+	return applyPluginGrantTo(c.cfg, key, v, c)
+}
+
+func applyPluginGrantTo(cfg *Config, key string, v any, c *configChange) error {
 	rest := strings.TrimPrefix(key, "plugins.grants.")
 	dot := strings.LastIndexByte(rest, '.')
 	if dot <= 0 || dot == len(rest)-1 {
 		return fmt.Errorf("%s: want plugins.grants.<plugin id>.<%s>", key, strings.Join(grantFields, "|"))
 	}
 	id, field := rest[:dot], rest[dot+1:]
-	next := make(map[string]broker.Grant, len(cfg.Plugins.Grants)+1)
-	for pid, g := range cfg.Plugins.Grants {
-		next[pid] = g
-	}
-	g := next[id]
 	if field == "auto_confirm" {
 
 		return standingListRefused(key)
@@ -61,9 +59,27 @@ func applyPluginGrant(cfg *Config, key string, v any) error {
 	if !ok {
 		return fmt.Errorf("%s: want a boolean", key)
 	}
-	if !setGrantField(&g, field, on) {
-		return fmt.Errorf("%s: %q is not a grant the page sets (%s); hosts and credential_handles are granted by a key pasted on the plugin's card or an account chosen on it, or in the config file, and local in the config file; folders are the identity's sandbox (tools.extra_roots, Settings → Sandbox)", key, field, strings.Join(grantFields, ", "))
+	var probe broker.Grant
+	if !setGrantField(&probe, field, on) {
+		return fmt.Errorf("%s: %q is not a grant the page sets (%s); hosts and credential_handles are granted by a key pasted on the plugin's card or an account chosen on it, or in the config file, and local in the config file; folders are the identity's sandbox (tools.extra_roots, Settings → Plugins and permissions)", key, field, strings.Join(grantFields, ", "))
 	}
+	if c != nil {
+		c.markPluginTouched(id)
+		target, hasTarget, err := c.expectSubjectCheck(id, c.requirePluginExpectSubject)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if hasTarget {
+			c.prepareGrantBase(id, target, true)
+			c.recordGrantCommitTarget(id, target)
+		}
+	}
+	next := make(map[string]broker.Grant, len(cfg.Plugins.Grants)+1)
+	for pid, g := range cfg.Plugins.Grants {
+		next[pid] = g
+	}
+	g := next[id]
+	setGrantField(&g, field, on)
 	if grantEmpty(g) {
 		delete(next, id)
 	} else {

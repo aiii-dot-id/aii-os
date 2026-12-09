@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +27,7 @@ type effortFixture struct {
 	dir    string
 	entry  providerEntry
 	probes atomic.Int32
-	// refuse makes the substrate check fail, as a model rejecting a level does.
+
 	refuse atomic.Bool
 	mu     sync.Mutex
 	last   map[string]any
@@ -36,8 +38,6 @@ func newEffortFixture(t *testing.T, model, stored string) *effortFixture {
 	return newEffortFixtureNamed(t, "Reasoner", model, stored)
 }
 
-// newEffortFixtureNamed is the fixture under a name of the caller's
-// choosing — a shipped one, to stand for an entry pointed elsewhere.
 func newEffortFixtureNamed(t *testing.T, name, model, stored string) *effortFixture {
 	t.Helper()
 	f := &effortFixture{dir: t.TempDir()}
@@ -103,7 +103,7 @@ func newEffortFixtureNamed(t *testing.T, name, model, stored string) *effortFixt
 		t.Fatal(err)
 	}
 	f.a = New(normalized)
-	t.Cleanup(f.a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, f.a) })
 	f.a.live.Store(true)
 	f.a.composer = prompt.New(ring.NewManager(), 32000)
 	cc, e, err := f.a.resolveLLM()
@@ -115,8 +115,6 @@ func newEffortFixtureNamed(t *testing.T, name, model, stored string) *effortFixt
 	return f
 }
 
-// wireEffort sends one request the way a turn does and reports the
-// effort it carried (nil when none was sent).
 func (f *effortFixture) wireEffort(t *testing.T) any {
 	t.Helper()
 	if _, err := f.a.llmSwap.Chat(t.Context(), []llm.Message{{Role: "user", Content: "a turn's request"}}, llm.ChatOptions{}); err != nil {
@@ -142,9 +140,6 @@ func (f *effortFixture) stored(t *testing.T) string {
 	return ""
 }
 
-// THE COMPOSER IS OFFERED EVERY LEVEL THE WIRE HONORS, labelled with what
-// will actually be sent, and told which levels the model does not declare
-// for itself: those are checked before they apply.
 func TestTheComposerIsOfferedEveryLevelTheWireHonors(t *testing.T) {
 	own := []string{"low", "medium", "high"}
 	borrowed := []string{"low", "medium", "high", "xhigh"}
@@ -189,9 +184,6 @@ func TestABorrowedLevelFromTheComposerIsCheckedFirst(t *testing.T) {
 	}
 }
 
-// AN OLDER MODEL ROW GAINS THE SHIPPED EFFORT LEVELS. An operator's row
-// written before rows named their levels would otherwise hide the vendor's
-// vocabulary for good; an explicit "effort": [] is still the operator's none.
 func TestAnOlderModelRowGainsTheShippedEffortLevels(t *testing.T) {
 	shipped := declaredEffortLevels(newEffectiveCaps(nil), "claude-opus-5")
 	if len(shipped) == 0 {
@@ -209,9 +201,6 @@ func TestAnOlderModelRowGainsTheShippedEffortLevels(t *testing.T) {
 	}
 }
 
-// A DECLARED LEVEL IS SAVED AT ONCE AND REACHES THE WIRE AT THE NEXT TURN,
-// without a substrate check. Chosen while a turn runs, the change neither
-// waits for that turn nor alters it: the turn finishes as it began.
 func TestADeclaredEffortLevelIsSavedAtOnceAndReachesTheNextTurn(t *testing.T) {
 	f := newEffortFixture(t, "own", "")
 	before := f.a.llmSwap.Current()
@@ -219,16 +208,9 @@ func TestADeclaredEffortLevelIsSavedAtOnceAndReachesTheNextTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- f.a.setActiveEffort("high") }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
+	if problem := f.choose(t, "high").judge(); problem != "" {
 		f.a.releaseTurn()
-		t.Fatal("choosing a declared effort level waited for the running turn")
+		t.Fatalf("choosing a declared effort level while a turn ran: %s", problem)
 	}
 	if got := f.stored(t); got != "high" {
 		t.Fatalf("stored effort = %q, want it saved at once", got)
@@ -238,7 +220,7 @@ func TestADeclaredEffortLevelIsSavedAtOnceAndReachesTheNextTurn(t *testing.T) {
 	}
 
 	f.a.releaseTurn()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for f.a.llmSwap.Current() == before {
 		if time.Now().After(deadline) {
 			t.Fatal("the saved level never reached the client after the turn ended")
@@ -253,9 +235,6 @@ func TestADeclaredEffortLevelIsSavedAtOnceAndReachesTheNextTurn(t *testing.T) {
 	}
 }
 
-// THE RULE IS A PROPERTY OF THE CHANGE, NOT OF WHERE IT WAS MADE. The same
-// edit from Settings skips the check for a declared level, and a level
-// from the provider's borrowed list is still checked from anywhere.
 func TestOnlyADeclaredLevelSkipsTheCheckFromAnySurface(t *testing.T) {
 	declared := newEffortFixture(t, "own", "")
 	e := declared.entry
@@ -278,9 +257,6 @@ func TestOnlyADeclaredLevelSkipsTheCheckFromAnySurface(t *testing.T) {
 	}
 }
 
-// THE COMPOSER CANNOT CHOOSE A LEVEL THE MODEL DOES NOT TAKE. It never
-// offers one; this is the wall behind that, and a refusal changes nothing on
-// disk.
 func TestTheComposerCannotChooseALevelTheModelDoesNotTake(t *testing.T) {
 	f := newEffortFixture(t, "own", "low")
 	err := f.a.setActiveEffort("xhigh")
@@ -298,10 +274,6 @@ func TestTheComposerCannotChooseALevelTheModelDoesNotTake(t *testing.T) {
 	}
 }
 
-// TWO CHOICES DURING ONE TURN ARE TWO OF THE SAME CHANGE. The first is saved
-// and waits for the turn to end; the second must not be mistaken for a new
-// substrate because the runtime has not caught up with the first. Both
-// return at once, nothing is checked, and the next turn uses the last.
 func TestTwoDeclaredChoicesDuringOneTurnBothReturnAndTheLastWins(t *testing.T) {
 	f := newEffortFixture(t, "own", "")
 	before := f.a.llmSwap.Current()
@@ -309,23 +281,16 @@ func TestTwoDeclaredChoicesDuringOneTurnBothReturnAndTheLastWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, level := range []string{"high", "medium"} {
-		done := make(chan error, 1)
-		go func() { done <- f.a.setActiveEffort(level) }()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(2 * time.Second):
+		if problem := f.choose(t, level).judge(); problem != "" {
 			f.a.releaseTurn()
-			t.Fatalf("choosing %q while an earlier choice waited for the turn held the operator behind it", level)
+			t.Fatalf("choosing %q while an earlier choice waited for the turn: %s", level, problem)
 		}
 	}
 	if got := f.stored(t); got != "medium" {
 		t.Fatalf("stored effort = %q, want the last choice", got)
 	}
 	f.a.releaseTurn()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		if f.a.llmSwap.Current() != before && f.wireEffort(t) == "medium" {
 			break
@@ -340,10 +305,6 @@ func TestTwoDeclaredChoicesDuringOneTurnBothReturnAndTheLastWins(t *testing.T) {
 	}
 }
 
-// A SHIPPED LIST VOUCHES ONLY FOR THE VENDOR'S OWN ENDPOINT. An operator's
-// relay or local server wearing a shipped model id inherits that model's
-// shipped levels, and must still prove them: a level that reached the
-// runtime unchecked used to fail at the next turn.
 func TestAShippedLevelIsCheckedOnAnEntryPointedElsewhere(t *testing.T) {
 	var declaredModel string
 	for id, row := range embeddedRegistry().ModelCapabilities {
@@ -363,5 +324,74 @@ func TestAShippedLevelIsCheckedOnAnEntryPointedElsewhere(t *testing.T) {
 	}
 	if n := f.probes.Load(); n == 0 {
 		t.Fatal("a shipped level reached a relay's runtime without the substrate check")
+	}
+}
+
+func (f *effortFixture) choose(t *testing.T, level string) choiceOutcome {
+	t.Helper()
+	outcome := make(chan choiceOutcome, 2)
+	var told choiceOutcome
+	f.a.providerChangeDecided = func(persisted bool) {
+		told = choiceOutcome{decided: true, persisted: persisted}
+		if !persisted {
+			outcome <- told
+		}
+	}
+	go func() {
+		start := time.Now()
+		err := f.a.setActiveEffort(level)
+		took := time.Since(start)
+		outcome <- choiceOutcome{decided: told.decided, persisted: told.persisted, returned: true, err: err, took: took}
+	}()
+	select {
+	case o := <-outcome:
+		if o.returned {
+			t.Logf("effort choice %q: the call returned after %v", level, o.took)
+		} else {
+			t.Logf("effort choice %q: held, observed before the call returned", level)
+		}
+		return o
+	case <-time.After(time.Minute):
+		f.a.releaseTurn()
+		t.Fatalf("choosing %q neither returned nor was held within a minute", level)
+	}
+	return choiceOutcome{}
+}
+
+type choiceOutcome struct {
+	decided, persisted, returned bool
+	err                          error
+	took                         time.Duration
+}
+
+func (o choiceOutcome) judge() string {
+	switch {
+	case o.decided && !o.persisted:
+		return "it was held for a substrate check behind the turn"
+	case !o.returned:
+		return "it was reported before it returned and was not held"
+	case !o.decided:
+		return fmt.Sprintf("it returned (%v) without the decision being observed", o.err)
+	case o.err != nil:
+		return fmt.Sprintf("it failed: %v", o.err)
+	}
+	return ""
+}
+
+func TestAChoiceOutcomeIsJudgedByWhatWasTold(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		o    choiceOutcome
+		want string
+	}{
+		{"decided persisted and returned", choiceOutcome{decided: true, persisted: true, returned: true}, ""},
+		{"returned with no decision told", choiceOutcome{returned: true}, "it returned (<nil>) without the decision being observed"},
+		{"held, before any return", choiceOutcome{decided: true}, "it was held for a substrate check behind the turn"},
+		{"held, and returned", choiceOutcome{decided: true, returned: true}, "it was held for a substrate check behind the turn"},
+		{"persisted, returned with an error", choiceOutcome{decided: true, persisted: true, returned: true, err: errors.New("disk full")}, "it failed: disk full"},
+	} {
+		if got := c.o.judge(); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }

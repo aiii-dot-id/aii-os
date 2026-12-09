@@ -27,7 +27,7 @@
 .backups__words { flex:0 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; font-size:var(--t-sm); line-height:var(--t-sm-lh); color:var(--text); }
 .backups__words > :first-child { font-weight:600; }
 .backups__field input[type="number"] { width:96px; min-height:40px; padding:8px 12px; background:rgba(var(--ink2-rgb),.65); border:1px solid var(--line); border-radius:var(--r-sm); color:var(--txt); font:inherit; font-size:var(--t-sm); }
-@media (max-width: 767px) { .backups__field input[type="number"] { font-size:16px; } }
+@media not all and (min-width: 768px) { .backups__field input[type="number"] { font-size:16px; } }
 .backups__switch { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-3); min-height:44px; font-size:var(--t-sm); line-height:var(--t-sm-lh); color:var(--text); cursor:pointer; }
 .backups__sw { width:40px; height:22px; margin:0; accent-color:var(--accent); }
 .backups__buttons { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-2); }

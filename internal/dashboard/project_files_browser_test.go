@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -134,6 +132,87 @@ setTimeout(() => {
 
 func TestProjectFileLateFetchCannotOverwriteNewViewer(t *testing.T) {
 	runPageInEngines(t, projectFilesViewerRacePage, overrideModuleStubs(
+		"/util.js", utilStub("export const $ = id => document.getElementById(id); export const esc = value => String(value ?? ''); export const hueOf = id => 200;"),
+	))
+}
+
+const projectFilesKeyedFocusPage = `<!doctype html>
+<div id="proj-space"></div>
+<div id="dock"></div>
+<div id="crumb"></div><div id="toast"></div><div id="firstboot"></div><div id="composer-wrap"></div>
+<span id="pill-proj"></span>
+<script type="module">
+import { run, assert } from '/__harness.js';
+import { S } from '/state.js';
+import { renderProjects } from '/views/projects.js';
+
+run(async () => {
+  S.projects = [{ id: 'proj-x', name: 'X', state: 'open', active: true, dir: '/p/x', focus: '' }];
+  S.activeProject = S.projects[0];
+  S.viewedProject = 'proj-x';
+  S.workspaceFor = 'proj-x';
+  S.workspace = {
+    files: [
+      { name: 'b.txt', size: 10, dir: false },
+      { name: 'c.txt', size: 20, dir: false },
+    ],
+    work: [],
+  };
+  renderProjects();
+
+  const bBtn = document.querySelector('#proj-space .fl-file[data-name="b.txt"] .fl-name');
+  assert(bBtn, 'missing b.txt button');
+  bBtn.focus();
+  assert(document.activeElement === bBtn, 'b.txt button did not take focus');
+
+  // Insert an earlier file ahead of focused b.txt and redraw.
+  S.workspace = {
+    files: [
+      { name: 'a.txt', size: 5, dir: false },
+      { name: 'b.txt', size: 10, dir: false },
+      { name: 'c.txt', size: 20, dir: false },
+    ],
+    work: [],
+  };
+  renderProjects();
+  assert(document.activeElement === bBtn && bBtn.isConnected, 'inserting a.txt detached or blurred focused b.txt button');
+  assert(bBtn.closest('.fl-file')?.dataset.name === 'b.txt', 'focused button row shifted away from b.txt');
+
+  const asked = [];
+  const realFetch = window.fetch;
+  window.fetch = (url, init) => {
+    const u = String(url);
+    if (u.startsWith('/__result') || u.startsWith('/__harness.js')) return realFetch(url, init);
+    asked.push(u);
+    return Promise.resolve({ ok: true, headers: { get: () => 'text/plain' }, text: () => Promise.resolve('body:' + u) });
+  };
+
+  // Activating the retained focused button must request b.txt, not a.txt.
+  document.activeElement.click();
+  assert(document.getElementById('file-viewer'), 'clicking focused b.txt button did not open viewer');
+  assert(document.getElementById('fv-title').textContent === 'b.txt', 'viewer opened wrong file: ' + document.getElementById('fv-title').textContent);
+  assert(asked.length === 1 && asked[0] === '/p/proj-x/b.txt', 'request target wrong: ' + asked.join(','));
+
+  // Remove b.txt while its viewer is open, redraw, then close the viewer.
+  S.workspace = {
+    files: [
+      { name: 'a.txt', size: 5, dir: false },
+      { name: 'c.txt', size: 20, dir: false },
+    ],
+    work: [],
+  };
+  renderProjects();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  assert(!document.getElementById('file-viewer'), 'Escape did not close viewer');
+  assert(document.activeElement === document.getElementById('fl-refresh'),
+    'closing viewer after b.txt removal focused ' + (document.activeElement && (document.activeElement.id || document.activeElement.textContent)));
+});
+</script>`
+
+func TestProjectFilesKeyedFocusAndViewerCloseFallback(t *testing.T) {
+	runPageInEngines(t, projectFilesKeyedFocusPage, overrideModuleStubs(
+		"/ws.js", []byte(wsRecordingStub),
+		"/state.js", []byte("export const S = { view:'projects', projects:[], activeProject:null, viewedProject:null, dockFilter:'', identityExists:true, stats:{}, workspace:null, workspaceFor:'', projTab:'overview', focusDraft:null };"),
 		"/util.js", utilStub("export const $ = id => document.getElementById(id); export const esc = value => String(value ?? ''); export const hueOf = id => 200;"),
 	))
 }

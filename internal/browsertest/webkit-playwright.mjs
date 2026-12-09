@@ -3,11 +3,12 @@ import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
 
-let size = '800x600', profile = '', url = '';
+let size = '800x600', profile = '', proxy = '', url = '';
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === '--size') size = argv[++i] || '';
   else if (argv[i] === '--profile') profile = argv[++i] || '';
+  else if (argv[i] === '--proxy') proxy = argv[++i] || '';
   else url = argv[i];
 }
 const dir = process.env.AII_PLAYWRIGHT_DIR || '';
@@ -19,10 +20,14 @@ if (!dir || !profile || !url || !(width > 0) || !(height > 0)) {
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= path.join(dir, 'browsers');
 const { webkit } = createRequire(path.join(dir, 'package.json'))('playwright-core');
 
+process.on('SIGTERM', () => process.exit(0));
+
 const context = await webkit.launchPersistentContext(profile, {
   headless: true,
   viewport: { width, height },
   reducedMotion: 'reduce',
+  handleSIGTERM: false,
+  ...(proxy ? { proxy: { server: proxy } } : {}),
 });
 const page = context.pages()[0] || await context.newPage();
 page.on('console', (m) => process.stderr.write(`console.${m.type()}: ${m.text()}\n`));

@@ -38,7 +38,7 @@ func (h *swapHost) setRoom(a pluginfacility.Availability) { h.mu.Lock(); h.room 
 func (h *swapHost) opts(acq *Acquirer, serving *ServingSet) *Options {
 	return &Options{Roots: h.s.roots, WorkerBinary: "unused-before-start", StoreDir: h.store.Dir,
 		Acquirer: acq, Serving: serving, RuntimeLimits: h.operatorTreeLimits,
-		FreeDisk: func(string) (int64, error) { return 500 * gib, nil },
+		FreeDisk: func(string) (int64, int64, error) { return 500 * gib, 0, nil },
 		ResourceFacts: func(context.Context) (pluginfacility.Availability, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()

@@ -25,6 +25,10 @@ var recordStream = ledger.Stream
 
 var startRetryAfter = time.AfterFunc
 
+var speechTroubleAfter = time.AfterFunc
+
+var hearUtteranceAfterSTTSnapshot func()
+
 var endedStartsRestart = defaultEndedStartsRestart
 
 var openForStartup = store.OpenForStartup
@@ -47,7 +51,15 @@ var floorStep = func(step string) {}
 
 var limitsStep = func(step string) {}
 
+var substrateStep = func(step string) {}
+
+var shownStep = func(step string) {}
+
 var reloadStep = func(step string) {}
+
+var oauthContractsStep = func(step string) {}
+
+var startupClaimStep = func(step string) {}
 
 var snapshotStep = func(step string) {}
 
@@ -63,12 +75,25 @@ var speakerDecisionBound = 16 * time.Second
 
 var voiceSynthesize = (*App).synthesizeReply
 
+var voicePageRebound = func(*voiceHandle) {}
+
+var voicePageAdmitting = func(*voiceHandle) {}
+
+var voiceSpeechBetween = func(*voiceHandle) {}
+
 var voicePassWait = 5 * time.Minute
 
-var voiceWake = (*App).wake
+var voiceWake = (*App).wakeReply
+
+var voiceEndHeld = func(*voiceHandle) {}
+
+var voiceOpenHeld = func(string) {}
+var voiceNoticeAdmitHeld = func(string) {}
 
 var voiceEngineOpen = (*pluginhost.VoiceSession).OpenWithAudio
 
 var voiceNow = time.Now
 
 var voiceFallbackMint = (*App).speakAhead
+
+var pluginDirsStep = func(step string) {}

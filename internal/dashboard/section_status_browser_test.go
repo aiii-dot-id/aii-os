@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -18,10 +16,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/sections"
 )
 
-// reportingTree is a built-in section's real tree, with its page given one
-// more script: the section cannot reach the rig, and a page cannot read inside
-// a sandboxed frame, so the script tells the page what the frame holds. Nothing
-// else of the section differs.
 type reportingTree struct{ builtInTree }
 
 func (t reportingTree) Open(name string) (fs.File, error) {
@@ -80,7 +74,20 @@ window.addEventListener('message', e => {
       unnamed: controls.filter(el => !nameOf(el)).map(el => el.outerHTML.slice(0, 120)),
       unroled: controls.filter(el => !native[el.tagName] && !el.getAttribute('role')).map(el => el.outerHTML.slice(0, 120)),
       heading: (([...view.querySelectorAll('h1,h2,h3,[role="heading"]')].find(shown) || {}).textContent || '').trim(),
-      region: (([...view.querySelectorAll('section[aria-label],[role="region"][aria-label]')].find(shown) || { getAttribute: () => '' }).getAttribute('aria-label') || '').trim(),
+      // The view itself is a place too: a name it carries counts, as one on a region inside it does.
+      region: (([view, ...view.querySelectorAll('section[aria-label],[role="region"][aria-label]')].find(el => el.matches('section[aria-label],[role="region"][aria-label]') && shown(el)) || { getAttribute: () => '' }).getAttribute('aria-label') || '').trim(),
+      // The view's own name, apart from any name inside it; and what each aria-labelledby in the view resolves to,
+      // by the element's first class, as the text of the elements it names.
+      own: (view.getAttribute('aria-label') || '').trim(),
+      labels: [...view.querySelectorAll('[aria-labelledby]')].map(el => ((typeof el.className === 'string' && el.className.split(' ')[0]) || el.tagName.toLowerCase()) + '->' + el.getAttribute('aria-labelledby').split(' ').filter(Boolean).map(id => ((document.getElementById(id) || {}).textContent || '').trim()).join(' ')),
+      // A reference to a name that is not there: each element whose aria-labelledby names an id the page lacks.
+      dangling: [...view.querySelectorAll('[aria-labelledby]')].filter(el => el.getAttribute('aria-labelledby').split(' ').filter(Boolean).some(id => !document.getElementById(id))).map(el => el.outerHTML.slice(0, 120)),
+      // What was there to be read, kept for a failure to say: each place and heading, its name and whether it is drawn.
+      candidates: [view, ...view.querySelectorAll('section,[role="region"],h1,h2,h3,[role="heading"]')].slice(0, 12).map(el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + '[' + (el.getAttribute('aria-label') || '') + '] rects ' + el.getClientRects().length + ' ' + getComputedStyle(el).visibility + ' ' + getComputedStyle(el).display),
+      // Every section and region of the view, uncapped, each with its classes, name, rect count, visibility and display.
+      sections: [...view.querySelectorAll('section,[role="region"]')].map(el => ({ cls: typeof el.className === 'string' ? el.className : '', aria: el.getAttribute('aria-label') || '', rects: el.getClientRects().length, vis: getComputedStyle(el).visibility, disp: getComputedStyle(el).display })),
+      // The view as it stood, its first 2000 characters, for a failure to show what was drawn.
+      dom: view.outerHTML.slice(0, 2000),
       live: [...document.querySelectorAll('[aria-live],[role="status"],[role="alert"],[role="log"]')].map(el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') + '[' + (el.getAttribute('aria-live') || el.getAttribute('role')) + ']') }, '*');
   }
   if (!e.data || e.data.type !== 'press') return;
@@ -89,15 +96,6 @@ window.addEventListener('message', e => {
 });
 `
 
-// STATUS RUNS AS A BUILT-IN SECTION, its own view module unchanged, on the
-// dashboard's own server, in three engines:
-//   - nothing of it is fetched until Status is first opened: Home costs nothing;
-//   - the frame's own copy draws nothing, and the page's module is not fetched;
-//   - what the host sent reaches it through the bridge alone: its heading, its
-//     blocks and the identity's name;
-//   - its colours follow the page's theme, both ways;
-//   - "Reflect now" asks the host through the bridge, and its answer
-//     is said beside it.
 const statusSectionDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const problems = [];
@@ -148,9 +146,6 @@ const fetched = p => performance.getEntriesByType('resource').some(r => r.name.e
 })().catch(e => report('FAIL: the driver stopped: ' + ((e && e.message) || e)));
 `
 
-// builtInSection is the built-in section id as the binary registers it. A
-// section whose tree differs from its digest is not registered, and a test
-// that needs it fails here, by name, rather than on a list without it.
 func builtInSection(t testing.TB, id string) *sections.Section {
 	t.Helper()
 	for _, s := range BuiltInSections() {
@@ -164,7 +159,7 @@ func builtInSection(t testing.TB, id string) *sections.Section {
 
 func statusSectionHandler(pressed *int) *WSHandler {
 	return &WSHandler{
-		GetStats:      func() (*StatsResponse, error) { return &StatsResponse{Name: "Mira"}, nil },
+		GetStats:      func() (*StatsResponse, error) { return &StatsResponse{Born: true, Name: "Mira"}, nil },
 		GetContinuity: func() (*ContinuityState, error) { return &ContinuityState{Mode: "normal", LedgerSeq: 9}, nil },
 		PassNow: func(context.Context) (PassNowResult, error) {
 			*pressed++
@@ -198,9 +193,6 @@ func TestStatusRunsAsABuiltInSection(t *testing.T) {
 	}
 }
 
-// A PLACE OPENED BEFORE THE SECTIONS LIST CAME IS THE SECTION'S WHEN IT COMES: a
-// reload at Status's own address, with the page's own view on its way when the list
-// comes, and with it already drawn. It must not take the place back after.
 const statusOpenedEarlyDriverJS = `
 location.hash = '#/settings';
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
@@ -245,7 +237,7 @@ func TestAPlaceOpenedBeforeTheSectionsListIsTheSectionsWhenItComes(t *testing.T)
 			return s
 		}, "/", strings.ReplaceAll(statusOpenedEarlyDriverJS, "__DRAWN__", "false"))
 	})
-	// The list comes when the driver asks, once the page has drawn its own.
+
 	t.Run("the page's view already drawn", func(t *testing.T) {
 		runDashboardInEachEngine(t, func(t *testing.T) *Server {
 			reg := sections.NewRegistry()
@@ -268,9 +260,6 @@ func TestAPlaceOpenedBeforeTheSectionsListIsTheSectionsWhenItComes(t *testing.T)
 	})
 }
 
-// A BUILT-IN SECTION THAT DOES NOT RUN LEAVES THE PLACE TO THE PAGE. A module of
-// its tree does not arrive, so it says no hello; when its page has loaded, the
-// page draws the view itself, the same module, and nothing stands blank.
 const statusFallbackDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
@@ -308,10 +297,6 @@ func TestABuiltInSectionThatDoesNotRunLeavesThePlaceToThePage(t *testing.T) {
 	}, "/", statusFallbackDriverJS)
 }
 
-// THE BINARY'S BUILT-IN SECTION IS WHAT ITS BUILD EMBEDDED: every file it serves
-// matches the digest the build carries, and one that does not refuses the
-// section. A change to a file a section shares with the frame changes its
-// digest: AII_UPDATE_SECTION_DIGESTS=1 writes the new manifest.
 func TestABuiltInSectionIsCheckedAgainstItsDigests(t *testing.T) {
 	for _, sec := range []struct {
 		id, file, carried string
@@ -353,10 +338,6 @@ func TestABuiltInSectionIsCheckedAgainstItsDigests(t *testing.T) {
 	}
 }
 
-// A BUILT-IN SECTION'S TREE HOLDS WHAT ITS MODULES IMPORT: from its page, every
-// script and sheet it names, and every module those import, is in the tree, or
-// is one of the two addresses the frame serves it across origins. A view that
-// gains an import outside the tree fails here, not as a place left to the page.
 func TestABuiltInSectionsTreeHoldsWhatItLoads(t *testing.T) {
 	for view, build := range map[string]func() (builtInTree, error){"views/settings/status.js": builtInStatusTree, "views/memory.js": builtInAboutTree} {
 		tree, err := build()
@@ -383,8 +364,10 @@ func TestABuiltInSectionsTreeHoldsWhatItLoads(t *testing.T) {
 					named = append(named, m[1])
 				}
 			case ".js":
-				for _, m := range staticRef.FindAllStringSubmatch(string(b), -1) {
-					named = append(named, m[1]+m[2])
+				for _, m := range moduleRef.FindAllStringSubmatch(string(b), -1) {
+					if r := m[1] + m[2] + m[3]; r != "" {
+						named = append(named, r)
+					}
 				}
 			}
 			for _, n := range named {
@@ -409,9 +392,6 @@ func TestABuiltInSectionsTreeHoldsWhatItLoads(t *testing.T) {
 	}
 }
 
-// AN IDENTITY'S OVERLAY APPLIES INSIDE THE STATUS SECTION, as it does in the
-// page: its custom.css, and its approved copy of a file the view runs on, by the
-// address minted for the signed-in page, without a token and under one.
 const statusOverlayDriverJS = `
 import { signIn } from '/pagekey.js';
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
@@ -448,7 +428,7 @@ func statusOverlay(t *testing.T) (dir string, approved []ApprovedScript) {
 		t.Fatal("rig: the heading's words are not in strings/status.js")
 	}
 	writeOverlay(t, dir, "strings/status.js", copied)
-	// A rule of :root would reach the section as a token, its custom.css or not.
+
 	writeOverlay(t, dir, "custom.css", "body { --overlay-own: 7; }\n")
 	return dir, []ApprovedScript{{Path: "strings/status.js", SHA256: digestOf(t, filepath.Join(dir, "strings/status.js"))}}
 }
@@ -483,10 +463,6 @@ func TestAnIdentitysOverlayAppliesInsideTheStatusSection(t *testing.T) {
 	}
 }
 
-// ANOTHER SITE READS NOTHING OF THE OVERLAY. The built-in route says the
-// cross-origin header, so a page of another origin can read what it answers:
-// with no token on, the worst case, that is the shipped bytes alone. A made-up
-// address is refused, and an installed section's route says no such header.
 const otherSitePage = `<!doctype html><script type="module">
 import { run } from '/__harness.js';
 const site = '__SITE__';

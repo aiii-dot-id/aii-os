@@ -17,6 +17,8 @@ if [ "$VERSION" != "$authored" ]; then
   echo "build-dmg: VERSION=$VERSION is set, but the VERSION file says $authored — the binaries report the file's version (it is compiled in); unset VERSION or bump the file" >&2
   exit 1
 fi
+. packaging/vcs-mode.sh
+aii_prepare_vcs "$root"
 mkdir -p "$OUT"
 
 app="$OUT/AII OS.app"
@@ -29,10 +31,10 @@ if [ -n "$BIN_DIR" ]; then
   cp "$BIN_DIR/aii" "$app/Contents/MacOS/aii"
   cp "$BIN_DIR/aii-app" "$app/Contents/MacOS/AII OS"
 else
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath \
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath "$AII_BUILDVCS" \
     -ldflags "-s -w" \
     -o "$app/Contents/MacOS/aii" ./cmd/aii
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath \
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath "$AII_BUILDVCS" \
     -ldflags "-s -w" -o "$app/Contents/MacOS/AII OS" ./cmd/aii-app
 fi
 chmod +x "$app/Contents/MacOS/aii" "$app/Contents/MacOS/AII OS"
@@ -131,7 +133,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname "AII OS" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+diskutil image create from --format UDZO --volumeName "AII OS" "$stage" "$dmg" >/dev/null
 
 echo "==> sign the dmg"
 codesign --force --timestamp -s "$IDENTITY" "$dmg"

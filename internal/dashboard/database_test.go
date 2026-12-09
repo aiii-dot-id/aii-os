@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -12,7 +11,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-func TestDatabaseExportHTTPBoundary(t *testing.T) {
+func TestSnapshotDownloadHTTPBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name, origin, site string
 		authorized, fail   bool
@@ -22,20 +21,21 @@ func TestDatabaseExportHTTPBoundary(t *testing.T) {
 		{"token-required", "http://localhost", "same-origin", false, false, 401},
 		{"foreign-origin", "https://foreign.invalid", "same-origin", true, false, 403},
 		{"opaque-origin", "null", "same-origin", true, false, 403},
-		{"failed-export", "http://localhost", "same-origin", true, true, 409},
+		{"failed-download", "http://localhost", "same-origin", true, true, 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			body := "SQLite format 3\x00private test data"
-			s := New("localhost", 0, &WSHandler{DatabaseExport: func(ctx context.Context) (io.ReadCloser, int64, error) {
+			body := "fixture ciphertext"
+			s := New("localhost", 0, &WSHandler{Continuity: &ContinuityHooks{Download: func(name string) (io.ReadCloser, int64, error) {
 				called = true
 				if tc.fail {
-					return nil, 0, errors.New("injected export refusal")
+					return nil, 0, errors.New("injected download refusal")
 				}
-				return io.NopCloser(strings.NewReader(body)), int64(len(body)), ctx.Err()
-			}})
+				return io.NopCloser(strings.NewReader(body)), int64(len(body)), nil
+			}}})
 			s.SetAccessToken(true, "test-token")
-			r := httptest.NewRequest(http.MethodPost, "http://localhost/database/export", nil)
+			r := httptest.NewRequest(http.MethodPost, "http://localhost/backups/download", strings.NewReader("name=fixture.tar.age"))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			r.Header.Set("Origin", tc.origin)
 			r.Header.Set("Sec-Fetch-Site", tc.site)
 			if tc.authorized {
@@ -51,24 +51,20 @@ func TestDatabaseExportHTTPBoundary(t *testing.T) {
 				t.Fatalf("status %d: %s", w.Code, w.Body)
 			}
 			if called != (tc.status == 200 || tc.fail) {
-				t.Fatalf("export called=%v", called)
+				t.Fatalf("download called=%v", called)
 			}
-			if tc.status == 200 && (w.Body.String() != body || w.Header().Get("Content-Disposition") != `attachment; filename="aii-export.db"`) {
-				t.Fatalf("not the export: %v %s", w.Header(), w.Body)
+			if tc.status == 200 && (w.Body.String() != body || w.Header().Get("Content-Disposition") != `attachment; filename="fixture.tar.age"`) {
+				t.Fatalf("wrong snapshot: %v %s", w.Header(), w.Body)
 			}
 			if w.Header().Get("Cache-Control") != "no-store" {
-				t.Fatal("private export can be cached")
+				t.Fatal("private download can be cached")
 			}
 		})
 	}
 }
 
-// The page's export button is a plain form POST. Under no-referrer the
-// browser sends Origin: null for that non-CORS navigation, which the
-// export's origin guard correctly refuses. Keep the document's policy
-// same-origin so its own form carries a usable Origin, without sending a
-// referrer to any other site. Non-document assets retain no-referrer.
-func TestDatabaseExportFormDocumentHasSameOriginReferrerPolicy(t *testing.T) {
+// Private same-origin downloads retain the document's referrer policy.
+func TestDownloadFormDocumentHasSameOriginReferrerPolicy(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{})
 	for _, tc := range []struct{ path, want string }{
 		{"/", "same-origin"},
@@ -88,16 +84,17 @@ func TestDatabaseExportFormDocumentHasSameOriginReferrerPolicy(t *testing.T) {
 	}
 }
 
-func TestTheDatabaseExportIsNotReachableByNavigation(t *testing.T) {
+// A foreign page cannot trigger the dashboard's snapshot download by navigation.
+func TestSnapshotDownloadIsNotReachableByNavigation(t *testing.T) {
 	// The route is POST, which the Lax cookie does not follow cross-site: a
 	// GET — what a link on another page makes — is not served at all.
 	// Not served at all: the mux answers a method it has no route for, and
 	// what answers instead never reads the database.
-	if got := exportRouteStatus(t, http.MethodGet); got != http.StatusMethodNotAllowed && got != http.StatusNotFound {
-		t.Fatalf("a GET of the export answered %d: a cross-site navigation carries the Lax cookie to it", got)
+	if got := downloadRouteStatus(t, http.MethodGet, "/backups/download"); got != http.StatusMethodNotAllowed && got != http.StatusNotFound {
+		t.Fatalf("a GET of the snapshot answered %d: a cross-site navigation carries the Lax cookie to it", got)
 	}
-	if got := exportRouteStatus(t, http.MethodPost); got == http.StatusMethodNotAllowed || got == http.StatusNotFound {
-		t.Fatalf("a POST of the export answered %d: the page cannot ask for it", got)
+	if got := downloadRouteStatus(t, http.MethodPost, "/backups/download"); got == http.StatusMethodNotAllowed || got == http.StatusNotFound {
+		t.Fatalf("a POST of the snapshot answered %d: the page cannot ask for it", got)
 	}
 	// And where the browser says what kind of request this is, it is held to.
 	for _, tc := range []struct {
@@ -111,14 +108,15 @@ func TestTheDatabaseExportIsNotReachableByNavigation(t *testing.T) {
 		{"a browser that says nothing", "", 200},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
-			body := "SQLite format 3\x00private test data"
+			body := "fixture ciphertext"
 			called := false
-			s := New("localhost", 0, &WSHandler{DatabaseExport: func(ctx context.Context) (io.ReadCloser, int64, error) {
+			s := New("localhost", 0, &WSHandler{Continuity: &ContinuityHooks{Download: func(name string) (io.ReadCloser, int64, error) {
 				called = true
 				return io.NopCloser(strings.NewReader(body)), int64(len(body)), nil
-			}})
+			}}})
 			s.SetAccessToken(true, "test-token")
-			r := httptest.NewRequest(http.MethodPost, "http://localhost/database/export", nil)
+			r := httptest.NewRequest(http.MethodPost, "http://localhost/backups/download", strings.NewReader("name=fixture.tar.age"))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			if tc.site != "" {
 				r.Header.Set("Sec-Fetch-Site", tc.site)
 				r.Header.Set("Sec-Fetch-Mode", "navigate")
@@ -126,7 +124,7 @@ func TestTheDatabaseExportIsNotReachableByNavigation(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: dashboardCookieName(r), Value: s.accessHash()})
 			r.Header.Set(pageKeyHeader, pageKeyFor(s))
 			w := httptest.NewRecorder()
-			s.handleDatabaseExport(w, r)
+			s.handleSnapshotDownload(w, r)
 			if w.Code != tc.status || called != (tc.status == 200) {
 				t.Fatalf("%s: status %d (want %d), the database was read=%v", tc.what, w.Code, tc.status, called)
 			}
@@ -134,25 +132,38 @@ func TestTheDatabaseExportIsNotReachableByNavigation(t *testing.T) {
 	}
 }
 
-// exportRouteStatus asks the server's own routing what each method gets at
-// the export's path, so the wall cannot be undone in server.go alone.
-func exportRouteStatus(t *testing.T, method string) int {
+// The same cookie and page key authorize the fixture snapshot and still cannot
+// open a raw database download, even on an explicit same-origin POST.
+func TestAuthenticatedDatabaseDownloadIsRemoved(t *testing.T) {
+	if got := downloadRouteStatus(t, http.MethodPost, "/backups/download"); got != http.StatusOK {
+		t.Fatalf("authorized snapshot fixture returned %d", got)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if got := downloadRouteStatus(t, method, "/database/export"); got != http.StatusMethodNotAllowed && got != http.StatusNotFound {
+			t.Errorf("%s of former database download returned %d", method, got)
+		}
+	}
+}
+
+func downloadRouteStatus(t *testing.T, method, path string) int {
 	t.Helper()
 	// 127.0.0.1, because this probe goes through the whole handler — the
 	// host gate included — and httptest binds there.
-	s := New("127.0.0.1", 0, &WSHandler{DatabaseExport: func(context.Context) (io.ReadCloser, int64, error) {
+	s := New("127.0.0.1", 0, &WSHandler{Continuity: &ContinuityHooks{Download: func(string) (io.ReadCloser, int64, error) {
 		return io.NopCloser(strings.NewReader("x")), 1, nil
-	}})
+	}}})
 	s.SetAccessToken(true, "test-token")
 	srv := httptest.NewServer(s.server.Handler)
 	defer srv.Close()
-	req, err := http.NewRequest(method, srv.URL+"/database/export", nil)
+	req, err := http.NewRequest(method, srv.URL+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.AllowHost(req.Host) // the port is the test server's, not the configured one
 	req.AddCookie(&http.Cookie{Name: dashboardCookieName(req), Value: s.accessHash()})
 	req.Header.Set(pageKeyHeader, pageKeyFor(s))
+	req.Header.Set("Origin", srv.URL)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -162,19 +173,20 @@ func exportRouteStatus(t *testing.T, method string) int {
 }
 
 // AN INTERRUPTED DOWNLOAD IS THE DASHBOARD'S FAILURE, LOGGED AS ONE (deep
-// dive T48). The copy to the browser stopped short — the store's export had
+// dive T48). The copy to the browser stopped short — the snapshot provider had
 // already answered — so the line belongs to dashboard.error, where an
 // operator filtering the dashboard finds it, not to store.error.
-func TestAnInterruptedExportDownloadIsLoggedAsTheDashboards(t *testing.T) {
-	body := "SQLite format 3\x00short"
-	s := New("localhost", 0, &WSHandler{DatabaseExport: func(ctx context.Context) (io.ReadCloser, int64, error) {
+func TestAnInterruptedSnapshotDownloadIsLoggedAsTheDashboards(t *testing.T) {
+	body := "short fixture"
+	s := New("localhost", 0, &WSHandler{Continuity: &ContinuityHooks{Download: func(name string) (io.ReadCloser, int64, error) {
 		return io.NopCloser(strings.NewReader(body)), int64(len(body)) + 10, nil
-	}})
-	r := httptest.NewRequest(http.MethodPost, "http://localhost/database/export", nil)
+	}}})
+	r := httptest.NewRequest(http.MethodPost, "http://localhost/backups/download", strings.NewReader("name=fixture.tar.age"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	lines := logsink.CaptureForTest(t)
-	s.handleDatabaseExport(httptest.NewRecorder(), r)
-	if !strings.Contains(lines.String(), "dashboard.error: database export download interrupted") {
+	s.handleSnapshotDownload(httptest.NewRecorder(), r)
+	if !strings.Contains(lines.String(), "dashboard.error: snapshot download interrupted") {
 		t.Fatalf("the interrupted download was not logged as dashboard.error: %q", lines.String())
 	}
 }

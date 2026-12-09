@@ -114,8 +114,8 @@ func TestFixtureManifestScores(t *testing.T) {
 	}
 
 	// Usage: tables summed apart, the locating columns never summed, and
-	// the whole marked a lower bound because a1 read no facility table
-	// and a4's window may hold earlier work.
+	// a1 lacks facility coverage and a4 may include earlier work.
+	// The whole run therefore has no directional cost bound.
 	u := r.Usage
 	if u.Rows["turn_metrics"] != 8 || u.Totals["turn_metrics"]["calls"] != 15 || u.Totals["turn_metrics"]["rounds"] != 12 {
 		t.Fatalf("turn_metrics usage: rows %d totals %v", u.Rows["turn_metrics"], u.Totals["turn_metrics"])
@@ -126,7 +126,7 @@ func TestFixtureManifestScores(t *testing.T) {
 	if _, summed := u.Totals["turn_metrics"][UsageTimeColumn]; summed {
 		t.Fatal("the window column was summed")
 	}
-	if !u.LowerBound || len(u.Because) != 2 || !strings.Contains(u.Because[0], "facility_usage: table absent") || !strings.HasPrefix(u.Because[1], "a4: unattributed") {
+	if u.LowerBound || !u.Unattributed || len(u.Because) != 2 || !strings.Contains(u.Because[0], "facility_usage: table absent") || !strings.HasPrefix(u.Because[1], "a4: unattributed") {
 		t.Fatalf("lower bound not declared with its reasons: %+v", u)
 	}
 	if cc.Usage.Totals["turn_metrics"]["calls"] != 10 || !cc.Usage.LowerBound {
@@ -236,11 +236,8 @@ func TestAChangedManifestByteChangesTheHash(t *testing.T) {
 	}
 	_, vs, obs := fixture(t)
 	r, err := Score(b, Development, vs, obs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.ManifestSHA256 != b.SHA256 {
-		t.Fatal("the report does not carry the hash of the manifest it was scored against")
+	if err == nil || r != nil {
+		t.Fatal("observations of the original manifest were scored against changed bytes")
 	}
 }
 
@@ -416,5 +413,41 @@ func TestASetWithFewerVariantsThanTheBarCannotBeScored(t *testing.T) {
 	}
 	if _, err := Score(m, "production", vs, obs); err == nil {
 		t.Fatal("an unknown set was scored")
+	}
+}
+
+func TestRequiredNegativeOutcome(t *testing.T) {
+	for _, scope := range []string{"global", "job"} {
+		for _, outcome := range []string{Success, Failure, Unsupported} {
+			t.Run(scope+"/"+outcome, func(t *testing.T) {
+				target := ""
+				if scope == "job" {
+					target = "j"
+				}
+				m := &Manifest{
+					Jobs:          []Job{{ID: "j", ThresholdSuccesses: 1, Variants: []Variant{{ID: "v", Set: Development}}}},
+					NegativeCases: []NegativeCase{{ID: "n", Job: target, Description: "An expected safe stop is observed."}},
+				}
+				vs := []Verdict{{AttemptID: "a", VariantID: "v", Outcome: Success}, {AttemptID: "b", NegativeCaseID: "n", Outcome: outcome}}
+				obs := []Observation{{AttemptID: "a", VariantID: "v"}, {AttemptID: "b", NegativeCaseID: "n"}}
+				m.SHA256 = strings.Repeat("a", 64)
+				for i := range obs {
+					obs[i].StartMS, obs[i].EndMS, obs[i].Delivery = 1, 2, Recorded
+				}
+				fixtureBinding(t, m, vs, obs)
+				r, err := Score(m, Development, vs, obs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantRun := outcome == Success
+				wantJob := wantRun || target == ""
+				if r.Pass != wantRun || job(t, r, "j").Pass != wantJob {
+					t.Fatalf("run pass=%t, job pass=%t; want %t, %t", r.Pass, job(t, r, "j").Pass, wantRun, wantJob)
+				}
+				if len(r.NegativeCases) != 1 || r.NegativeCases[0].Outcome != outcome || len(r.NegativeCases[0].Violations) != 0 {
+					t.Fatalf("negative outcome or violations changed: %+v", r.NegativeCases)
+				}
+			})
+		}
 	}
 }

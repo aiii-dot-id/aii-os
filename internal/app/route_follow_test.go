@@ -29,9 +29,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// m4Marker is a planted marker: M4, a name, a number, the paragraph's
-// letter and, at a paragraph's end, z. Its family is the marker without the
-// letter: one piece of planted content.
 var (
 	m4Marker = regexp.MustCompile(`M4[A-Z]+[0-9]*[a-y]?z?`)
 	m4Fam    = regexp.MustCompile(`^M4[A-Z]+[0-9]*`)
@@ -39,25 +36,18 @@ var (
 
 func m4Family(marker string) string { return m4Fam.FindString(marker) }
 
-// m4Hops bounds the reads one route may take: the call itself and the
-// reads its answers print.
 const m4Hops = 12
 
-// m4Fixture is the identity and what was planted in it: by store (the
-// recall source, or tool, that holds it) the families of markers there,
-// every marker of each family, and the value a route's open argument
-// takes for a store.
 type m4Fixture struct {
 	a       *App
 	dir     string
-	planted map[string][]string // store -> families
-	markers map[string][]string // family -> every marker it planted
-	fill    map[string]string   // "store/argument" -> value
-	op      string              // the plugin operation the detail route names
-	turns   int                 // the turns m4Render has sent
+	planted map[string][]string
+	markers map[string][]string
+	fill    map[string]string
+	op      string
+	turns   int
 }
 
-// plant records content as planted in a store and returns it.
 func (f *m4Fixture) plant(store, text string) string {
 	for _, m := range m4Marker.FindAllString(text, -1) {
 		fam := m4Family(m)
@@ -71,9 +61,6 @@ func (f *m4Fixture) plant(store, text string) string {
 	return text
 }
 
-// m4Words is a passage of n paragraphs, each opening and closing with a
-// marker of its own, so a fold that keeps some paragraphs, or a line cut
-// short, leaves the rest's markers out of view.
 func m4Words(marker string, n int) string {
 	var b strings.Builder
 	for i := 0; i < n; i++ {
@@ -86,8 +73,6 @@ func m4Words(marker string, n int) string {
 	return b.String()
 }
 
-// m4Probe is the fixture's plugin: a primary operation that reads the
-// detail its context names, and a context provider beside it.
 type m4Probe struct {
 	name, op string
 	context  bool
@@ -112,20 +97,12 @@ func (p *m4Probe) Execute(_ context.Context, args map[string]any) (tools.Result,
 	return tools.Result{Output: "no such entry in the lighthouse log"}, nil
 }
 
-// m4Identity is a realistic fixture identity, made through the doors a
-// live one is: a long conversation, a charter its operator affirmed and a
-// belief about them, Ring 2 beliefs promoted on their evidence, an
-// intention, a self-portrait, both parts of Ring 3 and a brief, a work
-// session and a standing state, an alarm that fired and one that waits, a
-// project, a curiosity, a skill proposal, an arrival, a plugin whose
-// context names a detail route, and two files a turn reads. Every piece
-// carries markers of its own.
 func m4Identity(t *testing.T) *m4Fixture {
 	t.Helper()
-	a, dir := dispatchApp(t)
+	a, dir := dispatchPrivateApp(t)
 	t.Cleanup(func() { stopApp(t, a) })
 	f := &m4Fixture{a: a, dir: dir, planted: map[string][]string{}, markers: map[string][]string{}, fill: map[string]string{}}
-	ctx := interaction.WithSaid(t.Context(), interaction.SaidTyped) // as the chat door marks what the operator types
+	ctx := interaction.WithSaid(t.Context(), interaction.SaidTyped)
 	appendEvent := func(typ ledger.EventType, level int, payload map[string]any) {
 		t.Helper()
 		if _, err := a.door.Append(typ, level, payload, ""); err != nil {
@@ -139,9 +116,6 @@ func m4Identity(t *testing.T) *m4Fixture {
 		}
 	}
 
-	// A long conversation: thirty exchanges of eight paragraphs a turn,
-	// so the window leaves the oldest out and a pressed request abridges
-	// what it shows (an abridgement must save more than it declares).
 	for i := 1; i <= 30; i++ {
 		if err := a.recordConversation(ctx, string(interaction.Operator), f.plant("conversation", m4Words(fmt.Sprintf("M4ASK%02d", i), 8))); err != nil {
 			t.Fatal(err)
@@ -151,8 +125,6 @@ func m4Identity(t *testing.T) *m4Fixture {
 		}
 	}
 
-	// The charter, affirmed by the operator's latest word, and a belief
-	// about them that the relationship shaped.
 	if err := a.recordConversation(ctx, string(interaction.Operator), "M4 yes, that is our charter"); err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +142,6 @@ func m4Identity(t *testing.T) *m4Fixture {
 		"origin_refs": []map[string]string{{"kind": "experience", "id": "exp_m4_about"}}})
 	appendEvent(ledger.EventEdgeCreate, 3, map[string]any{"id": "edge_m4_about", "from_id": "rel_m4", "to_id": "b_m4_about", "edge_type": "SHAPED_BY"})
 
-	// Ring 2: beliefs promoted on three experiences each, every experience
-	// long enough that its evidence line is shown in part.
 	statements := []string{
 		"reading the whole record before acting keeps the work honest",
 		"a small change said plainly beats a large one hidden",
@@ -194,8 +164,6 @@ func m4Identity(t *testing.T) *m4Fixture {
 	f.planted["standing"] = []string{"M4BELIEF1"}
 	f.fill["standing/id"] = "b_m4_1"
 
-	// An intention, the self-portrait drawn from all four kinds of record,
-	// Ring 3's two parts and the brief.
 	appendEvent(ledger.EventIntentionCreate, 3, map[string]any{"id": "int_m4", "statement": f.plant("intentions", "M4INTENTION finish the lighthouse inspection this week")})
 	appendEvent(ledger.EventSelfModelSynthesize, 3, map[string]any{
 		"id": "syn_m4", "synthesis_text": f.plant("syntheses", m4Words("M4PORTRAIT", 3)), "continuity_thread": "I keep reading before I act.",
@@ -210,7 +178,6 @@ func m4Identity(t *testing.T) *m4Fixture {
 	}
 	a.rings.SetBrief(f.plant("brief", m4Words("M4BRIEF", 4)))
 
-	// What is in front of them, and what waits.
 	act("work", map[string]any{"action": "start", "description": f.plant("work:status", "M4SESSION the lighthouse inspection")})
 	act("work", map[string]any{"action": "update", "state": f.plant("work:status", m4Words("M4STATE", 3)), "expected_evidence": f.plant("work:status", "M4EXPECTED the log reads clean"), "falsifier": f.plant("work:status", "M4FALSIFIER a gap in the log")})
 	if err := a.store.SetStandingState(f.plant("work:status", m4Words("M4STANDING", 2))); err != nil {
@@ -222,8 +189,7 @@ func m4Identity(t *testing.T) *m4Fixture {
 	if err := a.store.RecordToolDoneMeasured("turn_m4_work", 1, "shell", `{"command":"cat lantern.log"}`, f.plant("work", "M4WORKCALL the lantern log reads clean to the gallery"), interaction.Succeeded, false, store.ToolMeasurement{}); err != nil {
 		t.Fatal(err)
 	}
-	// A sub-agent at work, which this turn's facts show and work status
-	// lists (its queue row already taken, so no worker starts it here).
+
 	if _, err := a.store.DB().Exec(`INSERT INTO work_queue (id, kind, payload, dedup_key, source, state) VALUES (?, ?, '{}', ?, 'identity', 'DONE')`, "wq_m4_child", identity.SubagentWorkKind, "ws_m4_child"); err != nil {
 		t.Fatal(err)
 	}
@@ -237,16 +203,13 @@ func m4Identity(t *testing.T) *m4Fixture {
 	act("work", map[string]any{"action": "project.create", "name": f.plant("projects", "M4PROJECT lighthouse"), "description": "the inspection of the lighthouse"})
 	act("work", map[string]any{"action": "curiosity", "subject": f.plant("curiosity", "M4CURIOSITY why the lantern drifted"), "why": "it drifted twice", "pointer": "lantern.log"})
 	act("commit", map[string]any{"variant": "skill.propose", "title": f.plant("skills", "M4SKILL read the log first"), "delta": "read the whole log before patching", "evidence": "ws_m4"})
-	// An arrival long enough to read in two parts, its first paragraphs in
-	// the first and its last in the second.
+
 	arrival := strings.Split(m4Words("M4ARRIVAL", 4), "\n\n")
 	tide := strings.Repeat("the tide came in over the lower rocks and went out again. ", 220)
 	if _, err := a.store.RecordInbound("in_m4", "mail", "friend", f.plant("inbound", f.plant("inbound/in_m4", strings.Join([]string{arrival[0], arrival[1], tide, arrival[2], arrival[3]}, "\n\n")))); err != nil {
 		t.Fatal(err)
 	}
 
-	// A plugin: a primary operation that reads a detail, and a context
-	// provider whose context names it.
 	f.op = "lighthouse.read"
 	f.plant("tools:show", "M4PLUGINOP")
 	detail := &m4Probe{name: "pl_org_example_lighthouse_read", op: f.op, result: f.plant("tools:call", "M4PLUGINDETAIL the lantern log in full")}
@@ -262,15 +225,11 @@ func m4Identity(t *testing.T) *m4Fixture {
 	}
 	f.fill["tools/name"] = f.op
 
-	// A snapshot of them, which recall source=continuity reports: the
-	// count it gives is what the snapshot plants (it carries no words of
-	// the identity's).
+	fixtureRecovery(t, a)
 	act("work", map[string]any{"action": "backup.take"})
 	f.planted["continuity"] = []string{"M4SNAPSHOT"}
 	f.markers["M4SNAPSHOT"] = []string{"snapshots: 1 kept"}
 
-	// Two files a turn reads, large enough that the second folds the first
-	// under a pressed request.
 	for _, name := range []string{"m4-log-a", "m4-log-b"} {
 		fam := strings.ToUpper(strings.ReplaceAll(name, "-", ""))
 		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(f.plant("read", m4Words(fam, 24))), 0o600); err != nil {
@@ -280,23 +239,18 @@ func m4Identity(t *testing.T) *m4Fixture {
 	return f
 }
 
-// m4Request is one request a turn sent, the turn it belongs to, and how
-// that turn was pressed.
 type m4Request struct {
 	turn  int
 	label string
 	body  string
 }
 
-// m4Model is the route test's fake provider: it answers each resident
-// request from its script, or in words, and every answer in words carries
-// reasoning, as a thinking model's does, so the record keeps it.
 type m4Model struct {
 	mu        sync.Mutex
 	script    []string
 	bodies    []string
-	reasoning []string // the reasoning its answers carried, in order
-	replies   []string // and their words
+	reasoning []string
+	replies   []string
 	n         int
 }
 
@@ -333,13 +287,11 @@ func (m *m4Model) sent() []string {
 	return append([]string(nil), m.bodies...)
 }
 
-// m4Reply is an answer in words, with its reasoning.
 func m4Reply(text, reasoning string) string {
 	msg, _ := json.Marshal(map[string]any{"role": "assistant", "content": text, "reasoning_content": reasoning})
 	return `{"id":"r","model":"fake","choices":[{"index":0,"message":` + string(msg) + `,"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`
 }
 
-// m4Render sends the fixture's turns and returns every request they made.
 func m4Render(t *testing.T, f *m4Fixture) []m4Request {
 	t.Helper()
 	model := &m4Model{}
@@ -377,9 +329,6 @@ func m4Render(t *testing.T, f *m4Fixture) []m4Request {
 		}
 	}()
 
-	// The prompt budget, from the identity's own down to nothing: every
-	// section folds, then is omitted, until only what never yields is
-	// left. pressed is the last.
 	pressed := full
 	for budget := full; budget > 0; budget -= 2000 {
 		f.a.composer.SetMaxTokens(budget)
@@ -389,9 +338,6 @@ func m4Render(t *testing.T, f *m4Fixture) []m4Request {
 		pressed = budget
 	}
 
-	// The request budget, from the identity's own down to the last the
-	// provider admits, with the prompt pressed so the history has room to
-	// yield: it is abridged, then dropped.
 	floor := full
 	for budget := full; budget > 0; budget -= 1000 {
 		f.a.conv.SetModelLimits(budget, 0)
@@ -427,9 +373,6 @@ func m4Render(t *testing.T, f *m4Fixture) []m4Request {
 	return out
 }
 
-// m4Sections is, by section name, the families of planted content the
-// identity's own unpressed prompt carries in each section: what a receipt
-// that names the section, or folds it, stands in for.
 func m4Sections(t *testing.T, f *m4Fixture) map[string][]string {
 	t.Helper()
 	ws, err := f.a.buildWorkState(t.Context())
@@ -460,8 +403,6 @@ func TestEveryRouteThePromptPrintsReturnsWhatItIsPrintedFor(t *testing.T) {
 	sections := m4Sections(t, f)
 	requests := m4Render(t, f)
 
-	// The receipts that name a section, by the route they print: a fold's
-	// declaration carries the same route its section's omission line does.
 	named := map[string]string{}
 	for _, req := range requests {
 		texts, _ := m4Texts(t, req.body)
@@ -475,7 +416,6 @@ func TestEveryRouteThePromptPrintsReturnsWhatItIsPrintedFor(t *testing.T) {
 		}
 	}
 
-	// Each distinct call once, with the places it was printed.
 	type call struct {
 		tool   string
 		args   map[string]string
@@ -505,10 +445,7 @@ func TestEveryRouteThePromptPrintsReturnsWhatItIsPrintedFor(t *testing.T) {
 			}
 			section := ""
 			args, expect := m4Fill(f, r, m4Expect(t, f, r, req.body, prev, sections, named, visible, shapes, &section), scope)
-			// One call for each route and what it is for — a section, or the
-			// pieces of content its answer must hold: the same route printed
-			// for the same thing at another budget is the same call, held to
-			// what either printing is for.
+
 			var fams []string
 			for _, m := range expect {
 				if fam := m4Family(m); !slices.Contains(fams, fam) {
@@ -641,7 +578,6 @@ var m4Undelivered = map[string]string{}
 
 const m4UndeliveredWhy = "known not to deliver on main"
 
-// m4Visible is every planted marker a request shows the model.
 func m4Visible(t *testing.T, body string) map[string]bool {
 	t.Helper()
 	texts, _ := m4Texts(t, body)
@@ -654,11 +590,6 @@ func m4Visible(t *testing.T, body string) map[string]bool {
 	return seen
 }
 
-// m4Expect is what a route is printed for, as the markers its answer must
-// hold one of: the missing markers of what it stands in for — a section
-// omitted or folded, a line cut short, an abridged turn, a folded result,
-// the turns out of view — or, where nothing is missing, what its store
-// holds. shapes records which of those it stood in.
 func m4Expect(t *testing.T, f *m4Fixture, r m4Route, body, prev string, sections map[string][]string, named map[string]string, visible map[string]bool, shapes map[string]bool, section *string) []string {
 	t.Helper()
 	hidden := func(fams []string) []string {
@@ -687,7 +618,6 @@ func m4Expect(t *testing.T, f *m4Fixture, r m4Route, body, prev string, sections
 	line := strings.TrimSpace(r.line)
 	decl := m4Declaration(r.line, r.printed)
 
-	// A section omitted ("- Name — route") or folded ("[summary — … route]").
 	if name, rest, ok := strings.Cut(strings.TrimPrefix(line, "- "), " — "); ok && strings.HasPrefix(line, "- ") && sections[name] != nil && strings.Contains(rest, r.printed) {
 		shapes["omitted section"] = true
 		*section = m4Part(name, sections[name], hidden(sections[name]))
@@ -702,8 +632,7 @@ func m4Expect(t *testing.T, f *m4Fixture, r m4Route, body, prev string, sections
 		*section = m4Part(name, sections[name], hidden(sections[name]))
 		return hidden(sections[name])
 	}
-	// A line cut short, a turn abridged, a result folded: what that line or
-	// message no longer shows.
+
 	if strings.Contains(r.line, " characters; whole: ") {
 		shapes["excerpt"] = true
 	}
@@ -731,13 +660,12 @@ func m4Expect(t *testing.T, f *m4Fixture, r m4Route, body, prev string, sections
 	if got := hidden(families(paragraph)); len(got) > 0 {
 		return got
 	}
-	// The turns out of view: what the conversation holds that the request
-	// does not show.
+
 	if current && strings.Contains(paragraph, "older conversation turns are not shown") && r.args["source"] == "conversation" {
 		shapes["turns out of view"] = true
 		return hidden(f.planted["conversation"])
 	}
-	// Nothing is missing where it stands: what its store holds.
+
 	store := r.args["source"]
 	if r.tool != "recall" {
 		store = r.tool + ":" + r.args["action"]
@@ -749,8 +677,6 @@ func m4Expect(t *testing.T, f *m4Fixture, r m4Route, body, prev string, sections
 	return out
 }
 
-// m4Part names the section a receipt stands in for, and says when what is
-// missing is only part of it (a fold that kept some of its pieces whole).
 func m4Part(name string, fams, missing []string) string {
 	for _, fam := range fams {
 		if !slices.ContainsFunc(missing, func(m string) bool { return m4Family(m) == fam }) {
@@ -760,8 +686,6 @@ func m4Part(name string, fams, missing []string) string {
 	return name
 }
 
-// m4Declaration is the bracketed fold declaration a route stands in on its
-// line ("[summary — …]"), or "".
 func m4Declaration(line, printed string) string {
 	at := strings.Index(line, printed)
 	if at < 0 {
@@ -778,8 +702,6 @@ func m4Declaration(line, printed string) string {
 	return line[open : at+end+1]
 }
 
-// m4NamedBy is the section an omission line names by the route a
-// declaration carries.
 func m4NamedBy(decl string, named map[string]string) string {
 	best := ""
 	for route := range named {
@@ -790,7 +712,6 @@ func m4NamedBy(decl string, named map[string]string) string {
 	return named[best]
 }
 
-// m4Heading is the first-level heading the line stands under.
 func m4Heading(text, line string) string {
 	at := strings.Index(text, line)
 	if at < 0 {
@@ -805,7 +726,6 @@ func m4Heading(text, line string) string {
 	return ""
 }
 
-// m4Paragraph is the paragraph of text a line stands in.
 func m4Paragraph(text, line string) string {
 	for _, p := range strings.Split(text, "\n\n") {
 		if strings.Contains(p, line) {
@@ -815,7 +735,6 @@ func m4Paragraph(text, line string) string {
 	return line
 }
 
-// m4TextAt is the text of one part of a request, by m4Texts' name for it.
 func m4TextAt(t *testing.T, body, where string) string {
 	t.Helper()
 	texts, _ := m4Texts(t, body)
@@ -827,8 +746,6 @@ func m4TextAt(t *testing.T, body, where string) string {
 	return ""
 }
 
-// m4CurrentWhere names the message a request answers: the one its turn
-// block rides.
 func m4CurrentWhere(t *testing.T, body string) string {
 	t.Helper()
 	texts, _ := m4Texts(t, body)
@@ -854,11 +771,6 @@ func m4Reads(r m4Route) bool {
 	return strings.Contains(r.line, "it was the read-only call")
 }
 
-// m4Fill puts in what a route leaves open: the query, from the content it
-// is for — a word of it that the route's scope shows (its line, or the turn
-// it abridges), as the identity searches by what it can see, else a word of
-// what is missing, and then the answer must hold the rest of that piece,
-// not the word searched for; a store's own id; the plugin operation.
 func m4Fill(f *m4Fixture, r m4Route, expect []string, scope string) (map[string]string, []string) {
 	args := map[string]string{}
 	for k, v := range r.args {
@@ -887,8 +799,7 @@ func m4Fill(f *m4Fixture, r m4Route, expect []string, scope string) (map[string]
 			expect = rest
 		}
 	}
-	// An id the route leaves open is the one its line names last ("… [id]"),
-	// else the one the fixture planted for that store.
+
 	if v, ok := args["id"]; ok && open(v) {
 		if ids := m4LineID.FindAllStringSubmatch(r.line, -1); len(ids) > 0 {
 			args["id"] = ids[len(ids)-1][1]
@@ -907,7 +818,6 @@ func m4Fill(f *m4Fixture, r m4Route, expect []string, scope string) (map[string]
 	return args, expect
 }
 
-// m4Canon is a call's arguments on one line, in one order.
 func m4Canon(args map[string]string) string {
 	if raw, ok := args["{json}"]; ok {
 		return raw
@@ -972,7 +882,7 @@ func m4Follow(t *testing.T, f *m4Fixture, tool string, args map[string]string, e
 	queue := []step{{tool: tool, args: start, whole: m4RequestsWhole(tool, declared)}}
 	seen := map[string]bool{}
 	found := map[string]bool{}
-	returned := map[string]bool{} // every planted marker any answer held
+	returned := map[string]bool{}
 	whole := queue[0].whole
 	finished := map[string]bool{}
 	for len(queue) > 0 && reads < m4Hops {
@@ -1017,9 +927,7 @@ func m4Follow(t *testing.T, f *m4Fixture, tool string, args map[string]string, e
 		if got != "" && !whole {
 			return got, reads, "", nil
 		}
-		// The next part of a whole read, before anything else: by its
-		// part (Ring 3, the brief, an arrival) or its query (a turn, a
-		// kept result).
+
 		var nextPart *step
 		if next := m4ContinuesPart.FindStringSubmatch(obs.Text); next != nil {
 			part := map[string]any{}
@@ -1052,7 +960,7 @@ func m4Follow(t *testing.T, f *m4Fixture, tool string, args map[string]string, e
 		if nextPart != nil {
 			queue = append([]step{*nextPart}, queue...)
 		}
-		// The next page, as a listing names it.
+
 		if next := m4NextPage.FindStringSubmatch(obs.Text); next != nil {
 			page := map[string]any{}
 			for k, v := range s.args {
@@ -1062,7 +970,7 @@ func m4Follow(t *testing.T, f *m4Fixture, tool string, args map[string]string, e
 			page["after_seq"] = n
 			queue = append(queue, step{tool: s.tool, args: page})
 		}
-		// A read the answer names.
+
 		for _, r := range m4Find([]m4Text{{where: "answer", text: obs.Text}}, m4AnswerTools) {
 			next := map[string]any{}
 			for k, v := range r.args {
@@ -1088,8 +996,7 @@ func m4Follow(t *testing.T, f *m4Fixture, tool string, args map[string]string, e
 			missing = append(missing, m)
 		}
 	}
-	// A read of a whole store returns all it holds: every family planted
-	// there, each whole.
+
 	for _, fam := range f.planted[m4WholeOf(tool, args)] {
 		for _, m := range f.markers[fam] {
 			if !returned[m] && !slices.Contains(missing, m) {
@@ -1103,19 +1010,12 @@ func m4Follow(t *testing.T, f *m4Fixture, tool string, args map[string]string, e
 	return fmt.Sprintf("all %d of what it is held to, whole", len(found)), reads, "", nil
 }
 
-// m4WholePart is how a whole read labels each part of what it reads, and
-// m4ContinuesPart and m4Continues how a part names the next: Ring 3's, the
-// brief's and an arrival's by part="P@version" on the same call, a turn's
-// and a kept result's by its query.
 var (
 	m4WholePart     = regexp.MustCompile(`(?:^|\n)\[end of ([^\]\n]+), part (\d+) of (\d+)[^\]\n]*\]$`)
 	m4ContinuesPart = regexp.MustCompile(`continues: recall [^\]\n]*part="([^"]+)"\]`)
 	m4Continues     = regexp.MustCompile(`continues: query="([^"]+)"`)
 )
 
-// Completeness comes from the requested source/reference, even when a
-// regression removes the answer's whole-read label. The outer metadata
-// remains authoritative in the raw-JSON falsifier seam.
 func m4RequestsWhole(tool string, args map[string]any) bool {
 	if tool != "recall" {
 		return false
@@ -1142,10 +1042,6 @@ var (
 	m4ResultReference = regexp.MustCompile(`^((?i:tex_[0-9a-f]{64})|check_[a-zA-Z0-9_-]+)(?:\s+(?i:part)\s*[:#]?\s*\d+)?$`)
 )
 
-// m4WholeOf is the store a route reads whole when it names one: Ring 3,
-// the brief, or one arrival by its id. Its read must return every marker
-// of every family planted there, not only of the families it happened to
-// return.
 func m4WholeOf(tool string, args map[string]string) string {
 	if tool != "recall" {
 		return ""
@@ -1159,37 +1055,27 @@ func m4WholeOf(tool string, args map[string]string) string {
 	return ""
 }
 
-// m4LineID is an id a line names in brackets.
 var m4LineID = regexp.MustCompile(`\[([a-z][a-z0-9_]*_[a-z0-9_]+)\]`)
 
-// m4NextPage is how a paged listing names its next page.
 var m4NextPage = regexp.MustCompile(`its next page: after_seq=(\d+)`)
 
-// m4AnswerTools are the reads an answer may name for the next read.
 var m4AnswerTools = map[string]map[string]string{"recall": {}, "work": {"status": "action"}}
 
-// m4Route is one call the prompt prints for the identity to make: the
-// tool, its arguments as printed (a value that is a placeholder — <…>, …,
-// {…}, %… — is filled by the caller), where it was printed and the line.
 type m4Route struct {
 	tool    string
 	args    map[string]string
-	printed string // the route's text
-	where   string // the part of the request: system, messages[i] (role), or tools[name]
-	line    string // the line it stands on
-	after   string // the words that follow it on the line
-	callID  string // for a folded result's notice, the call it folded
+	printed string
+	where   string
+	line    string
+	after   string
+	callID  string
 }
 
-// m4Text is one piece of model-facing text in a request and where it is,
-// and for a tool's result the call it answers, as the request carries it.
 type m4Text struct {
 	where, text string
 	call        *llm.ToolCall
 }
 
-// m4Texts is every piece of model-facing text in a chat request: each
-// message, and each tool's description and the descriptions in its schema.
 func m4Texts(t *testing.T, body string) ([]m4Text, map[string]map[string]string) {
 	t.Helper()
 	var req struct {
@@ -1226,8 +1112,7 @@ func m4Texts(t *testing.T, body string) ([]m4Text, map[string]map[string]string)
 		}
 		texts = append(texts, tx)
 	}
-	// enums: by tool, each value a top-level argument may take, and that
-	// argument's name — so "work status" reads as action=status.
+
 	enums := map[string]map[string]string{}
 	for _, tool := range req.Tools {
 		f := tool.Function
@@ -1258,13 +1143,6 @@ func m4Texts(t *testing.T, body string) ([]m4Text, map[string]map[string]string)
 	return texts, enums
 }
 
-// m4Find reads every route out of a request's text: a tool of the
-// request's own list named with arguments after it, in any of the forms the
-// prompt prints them — recall (source=ledger), recall(query="…",
-// source=conversation), recall source=inbound, work action=status id=…,
-// work status (an argument's value alone), read({"file_path":…}) — and the
-// prose that says what goes in an argument the form leaves open: "by its
-// words" (the query), "with the belief's id" and "by its id" (the id).
 func m4Find(texts []m4Text, enums map[string]map[string]string) []m4Route {
 	tools := make([]string, 0, len(enums))
 	for name := range enums {
@@ -1274,9 +1152,7 @@ func m4Find(texts []m4Text, enums map[string]map[string]string) []m4Route {
 	var out []m4Route
 	for _, tx := range texts {
 		for _, line := range strings.Split(tx.text, "\n") {
-			// A folded result's notice names the call it folded, cut short
-			// (argExcerpt); the call itself is in the request, in the
-			// identity's own message, and is what "repeated exactly" means.
+
 			if tx.call != nil && strings.Contains(line, "it was the read-only call "+tx.call.Function.Name+"(") {
 				out = append(out, m4Route{tool: tx.call.Function.Name, args: map[string]string{"{json}": tx.call.Function.Arguments},
 					printed: "the read-only call " + tx.call.Function.Name + "(…)", where: tx.where, line: line, callID: tx.call.ID})
@@ -1326,9 +1202,6 @@ func m4NameByte(c byte) bool {
 	return c == '_' || c == '.' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// m4Args reads the arguments printed after a tool's name and how many
-// bytes they take: a parenthesised list or JSON object, or words of
-// key=value (an enum's value alone names its argument).
 func m4Args(s string, enum map[string]string) (map[string]string, int) {
 	args := map[string]string{}
 	rest := strings.TrimPrefix(s, " ")
@@ -1385,8 +1258,6 @@ func m4Args(s string, enum map[string]string) (map[string]string, int) {
 	return args, n
 }
 
-// m4Word is the next word of s (a quoted value is one word) and what
-// follows it, its leading space included.
 func m4Word(s string) (string, string) {
 	t := strings.TrimLeft(s, " `")
 	if t == "" {
@@ -1404,8 +1275,6 @@ func m4Word(s string) (string, string) {
 	return t, ""
 }
 
-// m4Close is the index of the parenthesis that closes s's first, outside
-// quotes and braces.
 func m4Close(s string) int {
 	depth, quoted := 0, false
 	for i := 0; i < len(s); i++ {
@@ -1425,7 +1294,6 @@ func m4Close(s string) int {
 	return -1
 }
 
-// m4Split splits a parenthesised list at its commas, outside quotes.
 func m4Split(s string) []string {
 	var out []string
 	quoted, start := false, 0
@@ -1453,8 +1321,6 @@ func m4Key(k string) bool {
 	return true
 }
 
-// m4Value is a printed value: unquoted, and without the punctuation that
-// closes the sentence it stands in.
 func m4Value(v string) string {
 	v = strings.TrimRight(v, ".,;:`)]")
 	if unq, err := strconv.Unquote(v); err == nil {
@@ -1471,8 +1337,7 @@ func TestM4RejectsUnlabelledPreviewForWholeSource(t *testing.T) {
 	if err := a.rings.SetSection(ring.Ring3, "surfacing", full); err != nil {
 		t.Fatal(err)
 	}
-	// Control: the fake answer really is the production word-search preview,
-	// not the complete authored section and not a labelled whole-read part.
+
 	preview, err := a.engine.ExecuteAction(t.Context(), "verb", "recall", map[string]any{"query": "M4CHECK"})
 	if err != nil {
 		t.Fatal(err)

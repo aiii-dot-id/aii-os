@@ -14,4 +14,4 @@
 .c-trail__acts { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-2); }
 .c-trail__record { font-family:var(--font-page); font-size:var(--t-sm); color:var(--accent); }
 .c-trail__record:focus-visible { outline:2px solid var(--focus); outline-offset:2px; border-radius:var(--r-control); }
-@media (max-width: 767px) { .c-trail { padding:var(--s-4); } }
+@media not all and (min-width: 768px) { .c-trail { padding:var(--s-4); } }

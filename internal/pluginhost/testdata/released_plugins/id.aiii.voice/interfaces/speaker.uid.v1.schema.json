@@ -1,0 +1,251 @@
+[{
+    "id": "speaker.associate",
+    "summary": "Associate a chosen name or external ID with an existing speaker UUID at an exact registry revision after operator confirmation; no microphone required or authority granted.",
+    "input": "schemas/speaker-associate.input.json",
+    "output": "schemas/speaker-buckets.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 1048576,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{\"speaker_uuid\":\"12345678-1234-4234-8234-123456789abc\",\"registry_revision\":\"1\",\"display_label\":\"Chosen name\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.buckets",
+    "summary": "List persistent speaker UUIDs, labels, linked legacy enrollment IDs, acoustic matching readiness and the exact revision for later naming. Stored anonymous singleton profiles retain history but are not ready for recognition. No open microphone required. Listing also removes the voiceprints of people not enrolled that have passed their expiry and names them.",
+    "input": "schemas/speaker-buckets.input.json",
+    "output": "schemas/speaker-buckets.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 1048576,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{}"
+    ]
+  },{
+    "id": "speaker.discard_capture",
+    "summary": "Discard one pending capture after operator confirmation without changing enrolled speakers.",
+    "input": "schemas/speaker-discard_capture.input.json",
+    "output": "schemas/speaker.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 262144,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{\"capture_id\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.enroll",
+    "summary": "Enroll a selected durable capture after operator confirmation; live-final selection is also supported.",
+    "input": "schemas/speaker-enroll.input.json",
+    "output": "schemas/speaker.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 262144,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{\"capture_id\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"speaker_id\":\"speaker-1\",\"label\":\"Speaker One\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.forget",
+    "summary": "Forget one speaker UUID's profile and labels at an exact revision after operator confirmation. Remove a linked enrollment first with speaker.remove. Historic transcripts are not deleted or reassigned; future observations after explicit removal may create a new UUID.",
+    "input": "schemas/speaker-forget.input.json",
+    "output": "schemas/speaker-buckets.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 1048576,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{\"speaker_uuid\":\"12345678-1234-4234-8234-123456789abc\",\"registry_revision\":\"1\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.link",
+    "summary": "After operator confirmation, correct two acoustic UUIDs known to be the same person to one future output UUID without averaging profiles, relaxing matching or rewriting history. Self-target undoes the correction; no microphone required.",
+    "input": "schemas/speaker-link.input.json",
+    "output": "schemas/speaker-buckets.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 1048576,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{\"speaker_uuid\":\"12345678-1234-4234-8234-123456789abc\",\"target_uuid\":\"12345678-1234-4234-8234-123456789abd\",\"registry_revision\":\"2\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.list",
+    "summary": "List enrolled speakers, durable captures and readiness without an open microphone.",
+    "input": "schemas/speaker-list.input.json",
+    "output": "schemas/speaker.output.json",
+    "effects": "read.internal",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 262144,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{}"
+    ]
+  },{
+    "id": "speaker.recovery_delete",
+    "summary": "After operator confirmation, delete one speaker recovery archive by its exact archive_sha256 from speaker.recovery_list. The voiceprints and names it holds are gone for good; current speakers are not changed.",
+    "input": "schemas/speaker-recovery_delete.input.json",
+    "output": "schemas/speaker-recovery_delete.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 65536,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "recovery"
+    ],
+    "examples": [
+      "{\"archive_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.recovery_list",
+    "summary": "List the speaker recovery archives: copies of speaker files set aside by a confirmed recovery, holding voiceprints and names. Each has an archive_sha256, its size and what it holds; truncated=true means the list is incomplete. Never returns their contents; no microphone required.",
+    "input": "schemas/speaker-recovery_list.input.json",
+    "output": "schemas/speaker-recovery_list.output.json",
+    "effects": "read.internal",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 262144,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "recovery"
+    ],
+    "examples": [
+      "{}"
+    ]
+  },{
+    "id": "speaker.remove",
+    "summary": "Remove one enrolled speaker after operator confirmation without an open microphone.",
+    "input": "schemas/speaker-remove.input.json",
+    "output": "schemas/speaker.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 262144,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{\"speaker_id\":\"COPY_FROM_SPEAKER_LIST\"}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.reset",
+    "summary": "Reset enrolled speakers after operator confirmation; no microphone required.",
+    "input": "schemas/speaker-reset.input.json",
+    "output": "schemas/speaker.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 262144,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{}",
+      "{\"recovery\":{\"enrollment_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"captures_sha256\":\"absent\"}}"
+    ],
+    "operator_confirms": true
+  },{
+    "id": "speaker.upgrade_policy",
+    "summary": "With speech closed and operator confirmation, upgrade to the runtime-bound policy, preserving usable speakers and refusing incomplete profiles.",
+    "input": "schemas/speaker-upgrade_policy.input.json",
+    "output": "schemas/speaker.output.json",
+    "effects": "write.local",
+    "capabilities": [
+      "fs.private"
+    ],
+    "max_result_bytes": 262144,
+    "family": "speaker",
+    "keywords": [
+      "voice",
+      "UID",
+      "speaker identity",
+      "enrollment"
+    ],
+    "examples": [
+      "{}"
+    ],
+    "operator_confirms": true
+  }]

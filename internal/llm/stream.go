@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -96,11 +97,19 @@ func (c *Client) clientFor(ctx context.Context) *http.Client {
 	return c.httpClient
 }
 
+func sameTransport(a, b http.RoundTripper) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	return va.Type() == vb.Type() && va.Comparable() && vb.Comparable() && a == b
+}
+
 func (c *Client) streamHTTPClient() *http.Client {
 	c.streamMu.Lock()
 	defer c.streamMu.Unlock()
 	base := c.httpClient.Transport
-	if c.streamClient != nil && c.streamBase == base {
+	if c.streamClient != nil && sameTransport(c.streamBase, base) {
 		return c.streamClient
 	}
 	rt := base
@@ -120,7 +129,7 @@ func (c *Client) streamHTTPClient() *http.Client {
 	return c.streamClient
 }
 
-func (c *Client) chatOpenAI(ctx context.Context, body openAIBody) (*Response, error) {
+func (c *Client) chatOpenAI(ctx context.Context, body openAIBody) (*Response, int32, error) {
 	from := streamOff
 	if !c.noStream {
 		from = c.streamMode.Load()
@@ -132,25 +141,28 @@ func (c *Client) chatOpenAI(ctx context.Context, body openAIBody) (*Response, er
 			if err == nil && refusal != nil {
 				c.stepDown(from, mode, refusal)
 			}
-			return resp, err
+			return resp, mode, err
 		}
 		refusal = err
 	}
 	whole, err := body.bytes()
 	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
+		return nil, streamOff, fmt.Errorf("marshal request: %w", err)
 	}
 	resp, err := c.chatOpenAIWhole(ctx, whole)
 	if err == nil && refusal != nil {
 		c.stepDown(from, streamOff, refusal)
 	}
-	return resp, err
+	return resp, streamOff, err
 }
 
 func streamRefusal(refusal *HTTPError) bool {
 	switch refusal.StatusCode {
 	case http.StatusBadRequest, http.StatusNotAcceptable, http.StatusUnprocessableEntity:
 		if _, names := refusal.refusedToolIndex(DialectOpenAI); names {
+			return false
+		}
+		if refusal.refusesMaxTokens() {
 			return false
 		}
 		return !bodyIsAuthFailure([]byte(refusal.Body))
@@ -221,7 +233,12 @@ func (c *Client) chatOpenAIStream(ctx context.Context, body openAIBody, mode int
 
 func (c *Client) idleVerdict(err error) error {
 	if errors.Is(err, errIdle) {
-		return fmt.Errorf("no data from %s for %s (llm.timeout_seconds): the model stopped producing — a local substrate loading a long prompt needs a higher ceiling, a remote one has stalled", c.endpoint, c.idle)
+		verdict := fmt.Errorf("no data from %s for %s (llm.timeout_seconds): the model stopped producing — a local substrate loading a long prompt needs a higher ceiling, a remote one has stalled", c.endpoint, c.idle)
+		var cut *StreamFailure
+		if errors.As(err, &cut) && cut.Transport {
+			return &StreamFailure{Text: cut.Text, Generated: cut.Generated, Transport: true, Err: verdict}
+		}
+		return verdict
 	}
 	return err
 }
@@ -359,7 +376,11 @@ func readChatStream(r io.Reader, say func(string)) (*Response, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read response stream: %w", err)
+		read := fmt.Errorf("read response stream: %w", err)
+		if cutByTransport(err) {
+			return nil, &StreamFailure{Generated: content.Len() > 0 || reasoning.Len() > 0 || account.Len() > 0 || len(calls) > 0, Transport: true, Err: read}
+		}
+		return nil, read
 	}
 	if limited.N == 0 {
 		return nil, fmt.Errorf("API response exceeds %d bytes", maxResponseBytes)

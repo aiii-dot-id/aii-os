@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -114,8 +112,6 @@ run(async () => {
 	runPageInEnginesAtSize(t, page, recoveryModules(t, "export {};\n"), 390, 844)
 }
 
-// blankStart is the start path of the rig's own blank page (a #card in an
-// empty body), for a driver that needs no page of the dashboard's.
 const blankStart = "/__blank.html"
 
 func runDashboardInEngines(t *testing.T, s *Server, startPath, driver string) {
@@ -123,23 +119,19 @@ func runDashboardInEngines(t *testing.T, s *Server, startPath, driver string) {
 	runDashboardInEachEngine(t, func(*testing.T) *Server { return s }, startPath, driver)
 }
 
-// runDashboardInEachEngine is runDashboardInEngines with a server made for
-// each engine's run, for a journey that changes what the server holds.
 func runDashboardInEachEngine(t *testing.T, serverFor func(*testing.T) *Server, startPath, driver string) {
 	t.Helper()
 	runDashboardSized(t, serverFor, startPath, driver, 0, 0)
 }
 
-// runDashboardInEnginesAtSize is runDashboardInEngines in a window of w by
-// h, for what the page draws only at that width (the phone's bottom bar).
 func runDashboardInEnginesAtSize(t *testing.T, s *Server, startPath, driver string, w, h int) {
 	t.Helper()
 	runDashboardSized(t, func(*testing.T) *Server { return s }, startPath, driver, w, h)
 }
 
-func runDashboardSized(t *testing.T, serverFor func(*testing.T) *Server, startPath, driver string, w, h int) {
+func runDashboardSized(t *testing.T, serverFor func(*testing.T) *Server, startPath, driver string, w, h int, routes ...map[string]http.HandlerFunc) {
 	t.Helper()
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -149,6 +141,12 @@ func runDashboardSized(t *testing.T, serverFor func(*testing.T) *Server, startPa
 			s := serverFor(t)
 			results := make(chan string, 4)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, m := range routes {
+					if f := m[r.URL.Path]; f != nil {
+						f(w, r)
+						return
+					}
+				}
 				if r.URL.Path == "/__result" {
 					body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 					select {
@@ -276,16 +274,6 @@ const until = (cond, ms) => new Promise(r => { const end = Date.now() + (ms || 5
 })().catch(e => fail((e && e.message) || String(e)));
 `
 
-// A STALE COPY STOPS WHAT IT REPLACES, THE PAGE SAYS WHICH, AND ONE CLICK
-// PUTS IT ASIDE (T72), as it happened live: an identity kept a copy of a
-// shipped view from an older build, the shipped modules around it moved
-// on, and the page never started. Settings is fetched when first opened
-// (step 21), so its copy now stops Settings rather than the page. On the
-// dashboard's own server, in a real browser: the page starts; opening
-// Settings, the alert says it did not open and names the file and nothing
-// that cannot stop it; "Set aside and reload" renames it and Settings
-// opens, with the identity's custom.css, its replaced theme.css and its own
-// new view where they were.
 func TestAStaleCopyIsNamedAndSetAsideAndThePageStarts(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ui")
 	theme, err := staticFS.ReadFile("static/theme.css")

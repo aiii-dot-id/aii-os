@@ -258,6 +258,7 @@ func (s *Server) handleChat(ctx context.Context, conn carrier, message string, h
 
 	var output json.RawMessage
 	ctx = context.WithValue(ctx, structuredOutputKey{}, func(raw json.RawMessage) { output = append(json.RawMessage(nil), raw...) })
+	ctx = withTurnProvider(ctx)
 	var response string
 	var err error
 	var draft *replyDraft
@@ -278,8 +279,8 @@ func (s *Server) handleChat(ctx context.Context, conn carrier, message string, h
 	draft.finish()
 
 	if err == nil {
-		if options, constrained := conversation.RequestOptionsFromContext(ctx); constrained && options.ResponseFormat != nil {
-			err = llm.ValidateStructuredOutput(options.ResponseFormat, string(output))
+		if conversation.HasResponseFormat(ctx) {
+			err = conversation.ValidateStructuredOutput(ctx, string(output))
 		}
 	}
 	if err != nil {
@@ -299,7 +300,7 @@ func (s *Server) handleChat(ctx context.Context, conn carrier, message string, h
 		if failure == "" {
 			failure = "turn"
 		}
-		s.broadcast(ServerMessage{Type: "error", RequestID: requestID(ctx), RequestErrorCode: requestFailureCode(ctx, err), TurnFailure: failure, TurnReason: reason, TurnRef: turnRefOf(ctx), Message: fmt.Sprintf("identity error: %v", err)})
+		s.broadcast(ServerMessage{Type: "error", RequestID: requestID(ctx), RequestErrorCode: requestFailureCode(ctx, err), TurnFailure: failure, TurnReason: reason, TurnProvider: turnProviderOf(ctx), TurnRef: turnRefOf(ctx), Message: fmt.Sprintf("identity error: %v", err)})
 		return
 	}
 
@@ -328,10 +329,38 @@ func turnRefOf(ctx context.Context) *interaction.Location {
 	return t.ref
 }
 
+type turnProvider struct {
+	mu   sync.Mutex
+	name string
+}
+type turnProviderKey struct{}
+
+func withTurnProvider(ctx context.Context) context.Context {
+	return context.WithValue(ctx, turnProviderKey{}, &turnProvider{})
+}
+
+func TurnProvider(ctx context.Context, name string) {
+	if t, ok := ctx.Value(turnProviderKey{}).(*turnProvider); ok {
+		t.mu.Lock()
+		t.name = name
+		t.mu.Unlock()
+	}
+}
+
+func turnProviderOf(ctx context.Context) string {
+	t, ok := ctx.Value(turnProviderKey{}).(*turnProvider)
+	if !ok {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.name
+}
+
 func turnFailure(err error) (failure, reason string) {
 
 	var streamErr *llm.StreamFailure
-	if errors.As(err, &streamErr) {
+	if errors.As(err, &streamErr) && !streamErr.Transport {
 		return "provider_failed", fmt.Sprintf("%.400s", strings.TrimSpace(streamErr.Text))
 	}
 	var httpErr *llm.HTTPError
@@ -339,6 +368,15 @@ func turnFailure(err error) (failure, reason string) {
 		reason = http.StatusText(httpErr.StatusCode)
 		if reason == "" {
 			reason = fmt.Sprintf("status %d", httpErr.StatusCode)
+		}
+		if httpErr.StatusCode == http.StatusTooManyRequests {
+			if httpErr.QuotaOrBilling() {
+				return "provider_quota_limited", reason
+			}
+			return "provider_rate_limited", reason
+		}
+		if httpErr.StatusCode == http.StatusPaymentRequired || (httpErr.QuotaOrBilling() && !httpErr.AuthFailure()) {
+			return "provider_quota_limited", reason
 		}
 		return "provider_failed", reason
 	}

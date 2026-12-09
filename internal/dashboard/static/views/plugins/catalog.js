@@ -1,9 +1,10 @@
 import { S } from '../../state.js';
 import { $, esc, bytes, fill } from '../../util.js';
+import { morphHTML, afterMorph } from '../../dom.js';
 import { send } from '../../ws.js';
-import { pendingSlot } from '../../pending.js';
+import { pendingSlot, pendingKeyed } from '../../pending.js';
 import { renderPlugins } from '../plugins.js';
-import { storedCounts } from './stored.js';
+import { storedKeptSummary } from './stored.js';
 import { refusalDetailHTML, lifecycleHTML, componentSetsHTML } from './card.js';
 import W from '../../strings/settings-permissions.js';
 
@@ -23,10 +24,21 @@ function buildLabel(b) {
 const START = 'Start';
 const startPending = pendingSlot();
 let startSaid = null;
-function startButton(id) {
+function startButton(id, ver, sha) {
   const asked = startPending.waiting();
-  return '<button class="btn sm" data-plugin-start="' + esc(id) + '"' + (asked ? ' disabled' : '') + '>' +
+  return '<button class="btn sm" data-plugin-start="' + esc(id) + '"' +
+    (ver ? ' data-start-version="' + esc(ver) + '"' : '') +
+    (sha ? ' data-start-sha256="' + esc(sha) + '"' : '') +
+    (asked ? ' disabled' : '') + '>' +
     (asked && asked.id === id ? 'Starting…' : START) + '</button>';
+}
+function boundInstallButton(id, label, ver, targetSHA, fromSHA) {
+  return pluginButton('btn sm', 'install', id, label, {
+    'target-version': ver || '', 'target-sha256': targetSHA || '', 'from-sha256': fromSHA || '',
+  });
+}
+function manualRecoveryNote(id, dir) {
+  return 'Placed in ' + dir + ' rather than plugins/' + id + '. Replace or remove it in ' + dir + ' by hand so the host does not create a second slot.';
 }
 function startSaidHTML(id) {
   return startSaid && startSaid.id === id ? '<div class="prep-err" data-start-said>' + esc(startSaid.text) + '</div>' : '';
@@ -39,7 +51,16 @@ S.pluginStartRefused = (requestID, text) => {
   if ($('plugins-stack')) renderPlugins();
   return true;
 };
-S.pluginsConnectionLost = () => { startPending.drop(); };
+S.pluginsConnectionLost = () => { startPending.drop(); actionPending.lost(); };
+
+const actionPending = pendingKeyed();
+const busyWords = act => act === 'install' ? 'Installing…' : act === 'retry' ? 'Retrying…' : 'Removing…';
+export function pluginButton(cls, act, id, label, attrs) {
+  const key = act + ':' + id, out = actionPending.waiting(key);
+  const bound = attrs ? Object.keys(attrs).filter(k => attrs[k]).map(k => ' data-' + k + '="' + esc(attrs[k]) + '"').join('') : '';
+  return '<button class="' + cls + '" data-plugin="' + esc(key) + '"' + bound + (out ? ' disabled' : '') + '>' + esc(out ? busyWords(act) : label) + '</button>';
+}
+S.pluginActionAnswered = requestID => { actionPending.refused(requestID); };
 function titleOf(e) { return e.title || e.id; }
 function catOf(e) { return String(e.category || 'other').toLowerCase(); }
 function matches(e, q) {
@@ -97,20 +118,31 @@ function aboutTime(seconds) {
 }
 
 let storedById = {};
+let refusalById = {};
 
 function entryHTML(e) {
   const id = esc(e.id);
   let badge = '', btns = '';
-  const install = label => '<button class="btn sm" data-plugin="install:' + id + '">' + label + '</button>';
-  const uninstall = () => '<button class="btn sm ghost" data-plugin="uninstall:' + id + '">Uninstall</button>';
+  const install = label => boundInstallButton(e.id, label, e.target_sha256 ? e.version : '', e.target_sha256 || '', e.from_sha256 || '');
+  const uninstall = () => pluginButton('btn sm ghost', 'uninstall', e.id, 'Uninstall');
   if (e.pending === 'unstarted') {
     badge = chip('provisional', 'not started');
-    btns = startButton(e.id) + ' ' + uninstall();
+    btns = startButton(e.id, e.start_version || '', e.start_sha256 || '') + ' ' + uninstall();
   }
   else if (e.pending) {
     const refused = e.pending === 'refused';
+    const canRetry = offersRetry(refusalById[e.id]);
     badge = chip(refused ? 'unverified' : 'provisional', (refused ? 'refused — ' : e.pending === 'starting' ? 'starting — ' : e.pending === 'retiring' ? 'stopping — ' : e.pending === 'held' ? 'held — ' : 'preparing — ') + esc(e.pending_text || ''));
-    btns = (refused ? '<button class="btn sm" data-plugin="retry:' + id + '">Try again</button> ' : '') + uninstall();
+    if (refused && e.manual_recovery) {
+      btns = canRetry ? retryButton(id) : '';
+    } else if (refused && e.update_available) {
+      const build = buildLabel(e.build);
+      badge += ' ' + chip('provisional', 'update to ' + esc(e.version) + (build ? ' — the catalog says ' + build : ''));
+      btns = install('Update') + (canRetry ? ' ' + retryButton(id) : '') + ' ' + uninstall();
+    } else {
+      if (refused && e.requires) badge += ' ' + chip('unverified', esc(e.requires));
+      btns = (refused && canRetry ? retryButton(id) + ' ' : '') + uninstall();
+    }
   }
   else if (e.installed && e.update_available) {
     const build = buildLabel(e.build);
@@ -132,9 +164,10 @@ function entryHTML(e) {
       (e.needs ? '<div class="store-hint store-needs">' + esc(e.needs) + '</div>' : '') +
       (e.remakes > 0 ? '<div class="store-hint" data-remakes="' + id + '">' + esc(REMAKE_WORDS.line(Number(e.remakes), aboutTime(e.remake_seconds))) + '</div>' : '') +
       (e.pending === 'unstarted' ? '<div class="store-hint" data-unstarted>' + esc(e.pending_text || '') + '</div>' + startSaidHTML(e.id) : '') +
+      (e.manual_recovery && e.package_dir ? '<div class="store-hint" data-manual-recovery>' + esc(manualRecoveryNote(e.id, e.package_dir)) + '</div>' : '') +
       (e.available && !e.installed && !e.pending ? '<div class="store-hint" data-install-grants="' + id + '">Install also grants what it asks of the identity\'s own storage, memory, records and embeddings; you can turn each off on its card.</div>' : '') +
-      ((e.installed || e.pending) && storedById[e.id] ? '<div class="store-hint" data-stored-kept="' + id + '">Uninstall removes its package. What it stored here (' +
-        esc(storedCounts(storedById[e.id])) + ') stays until you remove it under STORED BY PLUGINS.</div>' : '') +
+      (!e.manual_recovery && (e.installed || e.pending) && storedById[e.id] ? '<div class="store-hint" data-stored-kept="' + id + '">Uninstall removes its package. What it stored here (' +
+        esc(storedKeptSummary(storedById[e.id])) + ') stays until you remove it under STORED BY PLUGINS.</div>' : '') +
       '<div class="store-detail" data-detail-of="' + id + '"' + (open ? '' : ' hidden') + '>' + detailHTMLFor(e) + '</div>' +
     '</div>' +
     '<div class="store-actions">' + btns + '</div></div>';
@@ -163,6 +196,8 @@ export function catalogNote(pl) {
 function listHTML(pl) {
   storedById = {};
   ((pl && pl.stored) || []).forEach(s => { storedById[s.id] = s; });
+  refusalById = {};
+  ((pl && pl.pending) || []).forEach(p => { if (p.refusal) refusalById[p.id] = p.refusal; });
   const entries = (pl && pl.catalog) || [];
   const url = (pl && pl.catalog_url) || '';
   const dir = (pl && pl.catalog_dir) || '';
@@ -176,6 +211,19 @@ function listHTML(pl) {
     : '';
   return body + (count ? '<div class="store-count"><span>' + count + '</span></div>' : '');
 }
+
+function refusedNote(p) {
+  const r = p.refusal || {}, wakes = r.wakes_on || [];
+  if (r.class === 'transient' && p.retry_at) return 'It is tried again on its own at ' + esc(p.retry_at) + '.';
+  if (p.resumes) return 'Nothing is downloading now; it is tried again by itself when the plugin catalog is next fetched. Try again to ask now, or remove it.';
+  if (r.host_limit) return 'This host refuses these same files the same way every time, and nothing retries on its own. A release that fits, or a host with a larger limit, gets past it.';
+  if (r.package_fault) return 'These same files are refused the same way every time, and nothing retries on its own. Only a corrected release gets past it.';
+  if (wakes.includes('config')) return 'It is looked at again on its own when the plugin limits change.';
+  if (wakes.includes('package')) return 'It is looked at again on its own when a different release of it is installed.';
+  return 'Nothing is downloading and nothing retries on its own. Fix what the reason names and try again, or remove it.';
+}
+function offersRetry(refusal) { return !(refusal && (refusal.host_limit || refusal.package_fault)); }
+function retryButton(id) { return pluginButton('btn sm', 'retry', id, 'Try again'); }
 
 function chipsHTML(pl) {
   const entries = (pl && pl.catalog) || [];
@@ -217,13 +265,30 @@ export function pendingHTML(pending) {
       const pct = Math.min(100, Math.round(100 * p.bytes_present / p.bytes_total));
       bar = '<div class="prep-bar" role="progressbar" aria-label="download" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100"><div class="prep-fill" style="width:' + pct + '%"></div></div>';
     }
+    const refusedLead = p.refusal
+      ? (p.refusal.cause || (p.refusal.stage ? p.refusal.stage + ' refused' : p.summary))
+      : p.summary;
+    const refusedUpdateChip = refused && !p.manual_recovery && p.update_version
+      ? '<div class="dim-note" data-refused-update>' + chip('provisional', 'update to ' + esc(p.update_version) + (buildLabel(p.update_build) ? ' — the catalog says ' + buildLabel(p.update_build) : '')) + '</div>'
+      : '';
+    const refusedManual = refused && p.manual_recovery && p.package_dir
+      ? '<div class="dim-note" data-manual-recovery>' + esc(manualRecoveryNote(p.id, p.package_dir)) + '</div>'
+      : '';
+    const canRetry = offersRetry(p.refusal);
+    const refusedBtns = p.manual_recovery
+      ? (canRetry ? retryButton(id) : '')
+      : (p.update_version ? boundInstallButton(p.id, 'Update', p.update_version, p.target_sha256 || '', p.from_sha256 || '') + ' ' : '') +
+        (canRetry ? retryButton(id) + ' ' : '') +
+        pluginButton('btn sm ghost', 'uninstall', p.id, 'Uninstall');
     const body = refused
-      ? '<div class="prep-err">refused: ' + esc(p.summary) + '</div>' + refusalDetailHTML(p) +
-        '<div class="dim-note">' + (p.refusal && p.refusal.class === 'transient' && p.retry_at ? 'It is tried again on its own at ' + esc(p.retry_at) + '.' : p.resumes ? 'Nothing is downloading now; it is tried again by itself when the plugin catalog is next fetched. Try again to ask now, or remove it.' : 'Nothing is downloading and nothing retries on its own. Fix what the reason names and try again, or remove it.') + '</div>' +
-        '<div class="savebar"><button class="btn sm" data-plugin="retry:' + id + '">Try again</button> <button class="btn sm ghost" data-plugin="uninstall:' + id + '">Uninstall</button></div>'
+      ? '<div class="prep-err">refused: ' + esc(refusedLead) + '</div>' + refusalDetailHTML(p) + refusedUpdateChip + refusedManual +
+        '<div class="dim-note">' + refusedNote(p) + '</div>' +
+        (refusedBtns ? '<div class="savebar">' + refusedBtns + '</div>' : '')
       : unstarted
       ? '<div class="dim-note" data-unstarted>' + esc(p.summary) + '</div>' + startSaidHTML(p.id) +
-        '<div class="savebar">' + startButton(p.id) + ' <button class="btn sm ghost" data-plugin="uninstall:' + id + '">Uninstall</button></div>'
+        '<div class="savebar">' + startButton(p.id, p.version || '', p.start_sha256 || '') + ' ' + pluginButton('btn sm ghost', 'uninstall', p.id, 'Uninstall') + '</div>'
+      : held && p.safe_stop
+      ? '<div class="dim-note" data-safe-stop="' + esc(p.safe_stop) + '">' + esc(p.summary) + '</div>'
       : held
       ? '<div class="dim-note">' + esc(p.summary) + '</div>' +
         '<div class="dim-note">Nothing to click: it is activated on its own when the hold ends.</div>'
@@ -236,7 +301,7 @@ export function pendingHTML(pending) {
       ? '<div class="dim-note">' + esc(p.summary) + ' · ' + state + '</div>' +
         '<div class="prep-err">' + esc(p.last_error || '') + '</div>' +
         '<div class="dim-note refusal">' + esc(p.remedy) + '</div>' +
-        '<div class="savebar"><button class="btn sm" data-plugin="retry:' + id + '">Try again</button> <button class="btn sm ghost" data-plugin="uninstall:' + id + '">Uninstall</button></div>'
+        '<div class="savebar">' + retryButton(p.id) + ' ' + pluginButton('btn sm ghost', 'uninstall', p.id, 'Uninstall') + '</div>'
       : '<div class="dim-note">' + esc(p.summary) + ' · ' + state + (p.attempt > 1 ? ' · attempt ' + p.attempt : '') + '</div>' +
         (p.last_error ? '<div class="prep-err">last attempt: ' + esc(p.last_error) + '</div>' : '') +
         (p.refusal ? '<div class="prep-err">last attempt refused: ' + esc(p.refusal.cause || '') + '</div>' + refusalDetailHTML({ refusal: p.refusal }) : '') +
@@ -250,9 +315,9 @@ export function wireStore(st) {
   const list = st.querySelector('#store-list');
   const cats = st.querySelector('#store-cats');
   const refresh = () => {
-    if (list) list.innerHTML = listHTML(pl);
-    if (cats) cats.innerHTML = chipsHTML(pl);
-    wireList(st);
+    if (list) morphHTML(list, listHTML(pl));
+    if (cats) morphHTML(cats, chipsHTML(pl));
+    afterMorph([list, cats], () => wireList(st));
   };
   const q = st.querySelector('#store-q');
   if (q) q.oninput = () => { store.q = q.value; refresh(); };
@@ -267,9 +332,9 @@ function wireList(st) {
     store.cat = b.dataset.cat;
     const pl = S.config && S.config.plugins;
     const list = st.querySelector('#store-list'), cats = st.querySelector('#store-cats');
-    if (list) list.innerHTML = listHTML(pl);
-    if (cats) cats.innerHTML = chipsHTML(pl);
-    wireList(st);
+    if (list) morphHTML(list, listHTML(pl));
+    if (cats) morphHTML(cats, chipsHTML(pl));
+    afterMorph([list, cats], () => wireList(st));
   }; });
   st.querySelectorAll('[data-detail]').forEach(b => { b.onclick = () => {
     const id = b.dataset.detail, d = st.querySelector('[data-detail-of="' + CSS.escape(id) + '"]');
@@ -280,17 +345,21 @@ function wireList(st) {
   }; });
   st.querySelectorAll('[data-plugin]').forEach(btn => { btn.onclick = () => {
     const spec = btn.dataset.plugin, i = spec.indexOf(':'), action = spec.slice(0, i), id = spec.slice(i + 1);
+    if (actionPending.waiting(spec)) return;
     if (action === 'uninstall' && window.confirm && !window.confirm(uninstallAsk(id))) return;
-    btn.dataset.pluginLabel = btn.textContent;
-    btn.disabled = true; btn.textContent = action === 'install' ? 'Installing…' : action === 'retry' ? 'Retrying…' : 'Removing…';
-    const requestID = send({ type: 'plugin', plugin: { action: action, id: id } });
-    if (requestID) btn.dataset.pluginRequest = requestID;
-    else restorePluginAction(btn);
+    const payload = { action: action, id: id };
+    if (btn.dataset.targetVersion) payload.target_version = btn.dataset.targetVersion;
+    if (btn.dataset.targetSha256) payload.target_sha256 = btn.dataset.targetSha256;
+    if (btn.dataset.fromSha256) payload.from_sha256 = btn.dataset.fromSha256;
+    if (actionPending.sent(spec, send({ type: 'plugin', plugin: payload }))) renderPlugins();
   }; });
   st.querySelectorAll('[data-plugin-start]').forEach(btn => { btn.onclick = () => {
     if (startPending.waiting()) return;
     const id = btn.dataset.pluginStart;
-    const request = send({ type: 'plugin', plugin: { action: 'start', id: id } });
+    const payload = { action: 'start', id: id };
+    if (btn.dataset.startVersion) payload.target_version = btn.dataset.startVersion;
+    if (btn.dataset.startSha256) payload.target_sha256 = btn.dataset.startSha256;
+    const request = send({ type: 'plugin', plugin: payload });
     startSaid = startPending.arm({ id: id }, request) ? null : { id: id, text: 'not connected — try again' };
     renderPlugins();
   }; });
@@ -304,17 +373,8 @@ function uninstallAsk(id) {
   return fill(W.uninstallConfirm, { plugin: (p && p.title) || id });
 }
 
-function restorePluginAction(btn) {
-  btn.disabled = false;
-  btn.textContent = btn.dataset.pluginLabel;
-  delete btn.dataset.pluginRequest;
-  delete btn.dataset.pluginLabel;
-}
-
 export function rejectPluginAction(requestID) {
-  if (!requestID) return false;
-  const btn = [...document.querySelectorAll('[data-plugin-request]')].find(b => b.dataset.pluginRequest === requestID);
-  if (!btn) return false;
-  restorePluginAction(btn);
+  if (!actionPending.refused(requestID)) return false;
+  if ($('plugins-stack')) renderPlugins();
   return true;
 }

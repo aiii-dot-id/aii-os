@@ -318,6 +318,7 @@ func (a *App) wireProjectHooks(h *dashboard.WSHandler) {
 	h.GetWorkspace = a.getProjectWorkspace
 	h.GetProjectRoot = a.getProjectRoot
 	h.AdmitFile = a.admitShownFile
+	h.OpenFile = a.openShown
 	h.ToldPath = a.toldPath
 	h.Files = a.filePolicy
 	h.UploadDir = a.uploadDir

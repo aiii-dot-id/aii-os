@@ -12,7 +12,7 @@ func TestPushWorkspaceDeliversToViewingConnOnly(t *testing.T) {
 		return &WorkspaceState{Project: ProjectState{ID: id, Name: "Board"}}, nil
 	}
 	s := New("127.0.0.1", 0, &WSHandler{
-		GetStats:     func() (*StatsResponse, error) { return &StatsResponse{Name: "X"}, nil },
+		GetStats:     func() (*StatsResponse, error) { return &StatsResponse{Born: true, Name: "X"}, nil },
 		GetWorkspace: fetch,
 	})
 	addr, _ := s.Start(t.TempDir())
@@ -69,7 +69,7 @@ func TestPushWorkspaceNilIsSilent(t *testing.T) {
 		return &WorkspaceState{Project: ProjectState{ID: id, Name: "Board"}}, nil
 	}
 	s := New("127.0.0.1", 0, &WSHandler{
-		GetStats:     func() (*StatsResponse, error) { return &StatsResponse{Name: "X"}, nil },
+		GetStats:     func() (*StatsResponse, error) { return &StatsResponse{Born: true, Name: "X"}, nil },
 		GetWorkspace: fetch,
 	})
 	addr, _ := s.Start(t.TempDir())

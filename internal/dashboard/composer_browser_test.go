@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -152,7 +150,7 @@ run(async (assert) => {
   renderComposer();
   assert(line() === 'Quill is idle. Nothing is scheduled.', 'idle with nothing scheduled is not said: ' + line());
   // WHAT THE WORK WAITS FOR IS SAID, the host's reading (work.resumes), where
-  // nothing was said before (D6).
+  // nothing was said before.
   S.work = { alarms: [], nothing_scheduled: false, resumes: { session: 'ws_a', on: 'word' } };
   renderComposer();
   assert(line() === 'Quill is waiting for your reply.', 'a wait for their word is not said: ' + line());
@@ -170,15 +168,15 @@ run(async (assert) => {
   S.thinking = true;
   renderComposer();
   assert(line() === 'Quill is answering · Esc to stop', 'answering is not said while they answer: ' + line());
-  S.thinking = false; S.stats = { name: 'Unnamed' };
+  S.thinking = false; S.stats = { name: '' };
   renderComposer();
   assert(line() === 'They are idle. Nothing is scheduled.', 'an unnamed identity is not said to be idle: ' + line());
   S.stats = { name: 'Quill' };
-  S.stats = { name: 'Unnamed' };
+  S.stats = { name: '' };
   renderComposer();
   assert(input.placeholder === 'Reply to them', 'an unnamed identity is not called Unnamed: ' + input.placeholder);
   S.identityExists = false;
-  S.stats = { name: '(not born)' };
+  S.stats = { born: false, name: '' };
   S.config = own(['low'], 'low');
   renderComposer();
   assert(input.placeholder === 'Reply to them' && wrap.hidden, 'before birth: no name and no control');
@@ -360,9 +358,6 @@ run((assert) => {
 	runPageInEnginesAtSize(t, page, modules, 375, 812)
 }
 
-// FIRSTBOOT OFFERS ONLY ENTRIES THAT CHAT, and keeps each option pointing
-// at the entry it names: options are indexed by position, so a speech-only
-// entry is skipped in place rather than filtered out of the list.
 func TestFirstbootOffersOnlyEntriesThatChat(t *testing.T) {
 	page := `<!doctype html><html><body>
 <select id="fb-provider"></select><div id="fb-cred-why"></div>
@@ -386,9 +381,10 @@ run(async (assert) => {
 	runPageInEngines(t, page, map[string][]byte{
 		"/firstboot.js": fb,
 		"/state.js":     []byte(`export const S = { providers: [], identityExists: false };`),
-		"/util.js":      utilStub(`export const $ = id => document.getElementById(id) || document.createElement('div'); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;');`),
-		"/ws.js":        []byte(`export function send() { return ''; } export function query() { return ''; }`),
-		"/signin.js":    []byte(`export function startSignIn() {} export function signInProgress() { return null; } export function signInWanted() { return true; } export function signInUnmetRow() { return ''; } export function wireSignInCompletion() {}`),
+
+		"/util.js":   utilStub(`export const $ = id => document.getElementById(id) || document.createElement('div'); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;');`),
+		"/ws.js":     []byte(`export function send() { return ''; } export function query() { return ''; }`),
+		"/signin.js": []byte(`export function startSignIn() {} export function signInProgress() { return null; } export function signInWanted() { return true; } export function credentialInHand() { return false; } export function signInUnmetRow() { return ''; } export function wireSignInCompletion() {}`),
 	})
 }
 

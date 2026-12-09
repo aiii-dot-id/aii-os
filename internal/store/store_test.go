@@ -114,8 +114,8 @@ func TestBeliefMaterialize(t *testing.T) {
 	if beliefs[0].Statement != "Testing is essential" {
 		t.Errorf("statement = %q", beliefs[0].Statement)
 	}
-	if beliefs[0].Confidence != 0.9 {
-		t.Errorf("confidence = %f", beliefs[0].Confidence)
+	if c := beliefs[0].Confidence; c == nil || *c != 0.9 {
+		t.Errorf("confidence = %v", c)
 	}
 	if beliefs[0].Ring != 3 {
 		t.Errorf("ring = %d", beliefs[0].Ring)

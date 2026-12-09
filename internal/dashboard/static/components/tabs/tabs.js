@@ -7,6 +7,17 @@ function edges(list) {
   if ((list.dataset.more || '') !== said) { if (said) list.dataset.more = said; else delete list.dataset.more; }
 }
 
+function revealSelected(list) {
+  const chosen = list.querySelector('[role="tab"][aria-selected="true"]');
+  if (!chosen || list._scrolledFor === chosen.dataset.tab || list.scrollWidth <= list.clientWidth + 1) return;
+  const left = chosen.offsetLeft - list.offsetLeft, right = left + chosen.offsetWidth;
+  list._scrolling = true;
+  if (left < list.scrollLeft) list.scrollLeft = left;
+  else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
+  list._scrolling = false;
+  list._scrolledFor = chosen.dataset.tab;
+}
+
 export function render({ tabs, selected, onSelect = null, label = null, idPrefix = 'tab' } = {}) {
   const list = h('div', { role: 'tablist', class: 'c-tabs', 'aria-label': label });
   const buttons = tabs.map(t => h('button', {
@@ -27,25 +38,29 @@ export function render({ tabs, selected, onSelect = null, label = null, idPrefix
     e.preventDefault();
     choose(buttons[(to + buttons.length) % buttons.length].dataset.tab, true);
   });
-  list.addEventListener('scroll', () => edges(list), { passive: true });
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => requestAnimationFrame(() => edges(list))).observe(list);
+  list.addEventListener('scroll', () => {
+    if (!list._scrolling) {
+      const on = list.querySelector('[role="tab"][aria-selected="true"]');
+      if (on) list._scrolledFor = on.dataset.tab;
+    }
+    edges(list);
+  }, { passive: true });
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => requestAnimationFrame(() => { revealSelected(list); edges(list); })).observe(list);
   update(list, { selected });
   return list;
 }
 
-export function update(list, { selected }) {
-  let chosen = null;
+export function update(list, { selected, label } = {}) {
+  if (label !== undefined) {
+    if (label == null) list.removeAttribute('aria-label');
+    else if (list.getAttribute('aria-label') !== label) list.setAttribute('aria-label', label);
+  }
   for (const b of list.querySelectorAll('[role="tab"]')) {
     const on = b.dataset.tab === selected;
     b.setAttribute('aria-selected', on ? 'true' : 'false');
     b.tabIndex = on ? 0 : -1;
-    if (on) chosen = b;
   }
-  if (chosen && list.scrollWidth > list.clientWidth + 1) {
-    const left = chosen.offsetLeft - list.offsetLeft, right = left + chosen.offsetWidth;
-    if (left < list.scrollLeft) list.scrollLeft = left;
-    else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
-  }
+  revealSelected(list);
   edges(list);
 }
 

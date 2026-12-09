@@ -12,13 +12,15 @@ if [ "$VERSION" != "$authored" ]; then
   echo "build-all: VERSION=$VERSION is set, but the VERSION file says $authored — the binaries report the file's version (it is compiled in); unset VERSION or bump the file" >&2
   exit 1
 fi
+. packaging/vcs-mode.sh
+aii_prepare_vcs "$root"
 mkdir -p "$OUT"
 
 echo "=== aii-os $VERSION -> $OUT"
 
 TOOL="$root/$OUT/aii-release"
 case "$OUT" in /*) TOOL="$OUT/aii-release" ;; esac
-"$GO" build -o "$TOOL" ./cmd/aii-release
+"$GO" build -o "$TOOL" "$AII_BUILDVCS" ./cmd/aii-release
 archives() { OUT="$OUT" GO="$GO" VERSION="$VERSION" TOOL="$TOOL" UNSIGNED="${2:-}" sh packaging/archives.sh "$1"; }
 
 "$TOOL" assets -version "$VERSION" | while read -r asset p a goos; do
@@ -54,10 +56,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
 else
   bin="$OUT/macos-arm64"
   mkdir -p "$bin"
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath \
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath "$AII_BUILDVCS" \
     -ldflags "-s -w" \
     -o "$bin/aii" ./cmd/aii
-  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath \
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath "$AII_BUILDVCS" \
     -ldflags "-s -w" -o "$bin/aii-app" ./cmd/aii-app
 
   MAC_BUILDER="${MAC_BUILDER-}"

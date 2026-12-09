@@ -10,8 +10,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
-// writeHome is a home with files, the registry over it, and a directory
-// outside it.
 func writeHome(t *testing.T, files map[string]string) (r *Registry, home, outside string) {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
@@ -59,7 +57,7 @@ func TestWriteMakesParentsAndRefusesAMissingContent(t *testing.T) {
 	r, home, _ := writeHome(t, map[string]string{"keep.txt": "kept"})
 	res := write(t, r, map[string]any{"file_path": "a/b/c.txt", "content": "hi"})
 	if res.Error != "" || body(t, filepath.Join(home, "a", "b", "c.txt")) != "hi" ||
-		!strings.HasSuffix(res.Output, "(created "+filepath.Join(home, "a")+")") {
+		!strings.HasSuffix(res.Output, "(created 2 parent directories)") {
 		t.Fatalf("write did not make the missing parents and say so: %+v", res)
 	}
 	if res := write(t, r, map[string]any{"file_path": "keep.txt"}); res.ReasonCode != ReasonArgumentsRequired ||
@@ -90,10 +88,10 @@ func TestWriteDeletes(t *testing.T) {
 	}
 	p := func(rel string) string { return filepath.Join(home, filepath.FromSlash(rel)) }
 
-	if res := write(t, r, map[string]any{"file_path": "f.txt", "action": "delete"}); res.Output != "deleted the file "+p("f.txt") || !gone(p("f.txt")) {
+	if res := write(t, r, map[string]any{"file_path": "f.txt", "action": "delete"}); res.Output != "deleted the file at file_path" || !gone(p("f.txt")) {
 		t.Errorf("delete a file: %+v", res)
 	}
-	if res := write(t, r, map[string]any{"file_path": "empty", "action": "delete"}); res.Output != "deleted the empty directory "+p("empty") || !gone(p("empty")) {
+	if res := write(t, r, map[string]any{"file_path": "empty", "action": "delete"}); res.Output != "deleted the empty directory at file_path" || !gone(p("empty")) {
 		t.Errorf("an empty directory is deleted without recursive: %+v", res)
 	}
 	res := write(t, r, map[string]any{"file_path": "tree", "action": "delete"})
@@ -101,11 +99,11 @@ func TestWriteDeletes(t *testing.T) {
 		t.Errorf("a directory with something in it needs recursive: %+v", res)
 	}
 	res = write(t, r, map[string]any{"file_path": "tree", "action": "delete", "recursive": true})
-	if res.Output != "deleted "+p("tree")+" and the 3 files and 1 directory under it" || !gone(p("tree")) {
+	if res.Output != "deleted file_path and the 3 files and 1 directory under it" || !gone(p("tree")) {
 		t.Errorf("a recursive delete says exactly what went: %+v", res)
 	}
 	res = write(t, r, map[string]any{"file_path": "kept", "action": "delete", "recursive": true})
-	if !strings.Contains(res.Error, "1 path(s) inside "+p("kept")+" are protected by the substrate floor; nothing was deleted") || gone(p("kept/notes.md")) {
+	if !strings.Contains(res.Error, "1 path(s) inside file_path are kept by the host (on the substrate floor, or among the places the shell's wall keeps); nothing was deleted") || gone(p("kept/notes.md")) {
 		t.Errorf("a tree holding a kept name must not be deleted, any of it: %+v", res)
 	}
 	if res := write(t, r, map[string]any{"file_path": ".", "action": "delete", "recursive": true}); !strings.Contains(res.Error, "is the home or a granted root itself") {
@@ -134,7 +132,7 @@ func TestWriteMovesAndCopies(t *testing.T) {
 	}
 
 	res := write(t, r, map[string]any{"file_path": "a.txt", "action": "copy", "to": "new/b.txt"})
-	if res.Output != "copied "+p("a.txt")+" to "+p("new/b.txt")+" (5 bytes; new file) (created "+p("new")+")" || body(t, p("new/b.txt")) != "alpha" || body(t, p("a.txt")) != "alpha" {
+	if res.Output != "copied file_path to the destination (5 bytes; new file) (created 1 parent directory)" || body(t, p("new/b.txt")) != "alpha" || body(t, p("a.txt")) != "alpha" {
 		t.Errorf("copy a file into a new directory: %+v", res)
 	}
 	if st, err := os.Stat(p("new/b.txt")); runtime.GOOS != "windows" && (err != nil || st.Mode().Perm() != 0o750) {
@@ -144,8 +142,7 @@ func TestWriteMovesAndCopies(t *testing.T) {
 	if !strings.Contains(res.Output, "(5 bytes; replaced a file)") || body(t, p("other.txt")) != "alpha" {
 		t.Errorf("copy over a file: %+v", res)
 	}
-	// Another name for the same file: a copy would empty the file it
-	// reads from.
+
 	if err := os.Link(p("a.txt"), p("hard.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -153,14 +150,14 @@ func TestWriteMovesAndCopies(t *testing.T) {
 		t.Errorf("a copy onto its own file: %+v", res)
 	}
 	res = write(t, r, map[string]any{"file_path": "a.txt", "action": "move", "to": "m/a2.txt"})
-	if res.Output != "moved "+p("a.txt")+" to "+p("m/a2.txt")+" (created "+p("m")+")" || !gone(p("a.txt")) || body(t, p("m/a2.txt")) != "alpha" {
+	if res.Output != "moved file_path to the destination (created 1 parent directory)" || !gone(p("a.txt")) || body(t, p("m/a2.txt")) != "alpha" {
 		t.Errorf("move a file: %+v", res)
 	}
-	if res := write(t, r, map[string]any{"file_path": "m/a2.txt", "action": "move", "to": "d"}); !strings.Contains(res.Error, "to names the new path itself, for example "+p("d/a2.txt")) {
+	if res := write(t, r, map[string]any{"file_path": "m/a2.txt", "action": "move", "to": "d"}); !strings.Contains(res.Error, "to names the new path itself: the directory and the name it takes there") {
 		t.Errorf("a file onto a directory: %+v", res)
 	}
 
-	held := func(files string) string { // d/x.txt, d/sub/y.txt, d/ln
+	held := func(files string) string {
 		if runtime.GOOS == "windows" {
 			return files + " and 1 directory"
 		}
@@ -170,7 +167,7 @@ func TestWriteMovesAndCopies(t *testing.T) {
 		t.Errorf("a directory is copied only with recursive: %+v", res)
 	}
 	res = write(t, r, map[string]any{"file_path": "d", "action": "copy", "to": "d2", "recursive": true})
-	if res.Output != "copied "+p("d")+" to "+p("d2")+" with the "+held("2 files")+" under it" ||
+	if res.Output != "copied file_path to the destination with the "+held("2 files")+" under it" ||
 		body(t, p("d2/sub/y.txt")) != "y" || body(t, p("d/sub/y.txt")) != "y" {
 		t.Errorf("copy a directory: %+v", res)
 	}
@@ -195,15 +192,11 @@ func TestWriteMovesAndCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	res = write(t, r, map[string]any{"file_path": "d", "action": "move", "to": "e/d3"})
-	if res.Output != "moved "+p("d")+" to "+p("e/d3")+" with the "+held("3 files")+" under it (created "+p("e")+")" || !gone(p("d")) || body(t, p("e/d3/sub/y.txt")) != "y" {
+	if res.Output != "moved file_path to the destination with the "+held("3 files")+" under it (created 1 parent directory)" || !gone(p("d")) || body(t, p("e/d3/sub/y.txt")) != "y" {
 		t.Errorf("move a directory: %+v", res)
 	}
 }
 
-// to is held to the gate file_path is: outside the sandbox, a protected
-// name or place, or a link out of the sandbox, a move or a copy is
-// refused and nothing moves. A source outside the sandbox is refused the
-// same way, and a tree is surveyed for kept names before anything moves.
 func TestMoveAndCopyDestinationsPassTheGate(t *testing.T) {
 	r, home, outside := writeHome(t, map[string]string{"a.txt": "alpha", "proj/providers.json": "{}", "proj/main.go": "package main"})
 	p := func(rel string) string { return filepath.Join(home, filepath.FromSlash(rel)) }
@@ -234,12 +227,11 @@ func TestMoveAndCopyDestinationsPassTheGate(t *testing.T) {
 			t.Errorf("%s from outside the sandbox: %+v", action, res)
 		}
 		res = write(t, r, map[string]any{"file_path": "proj", "action": action, "to": "proj2", "recursive": true})
-		if !strings.Contains(res.Error, "1 path(s) inside "+p("proj")+" are protected by the substrate floor; nothing was ") || !gone(p("proj2")) || gone(p("proj/providers.json")) {
+		if !strings.Contains(res.Error, "1 path(s) inside file_path are kept by the host (on the substrate floor, or among the places the shell's wall keeps); nothing was ") || !gone(p("proj2")) || gone(p("proj/providers.json")) {
 			t.Errorf("%s of a tree holding a kept name: %+v", action, res)
 		}
 	}
-	// A kept place under a destination that is not kept itself: the
-	// survey holds each landing path to the floor too.
+
 	place := filepath.Join(home, "data", "credentials")
 	policy := firewall.DefaultPolicy()
 	policy.SetPlaces([]*firewall.Rule{{ID: "sub.cred", Kind: firewall.KindSubstrate, Path: place, Reason: "kept", Enforced: true}})
@@ -251,13 +243,11 @@ func TestMoveAndCopyDestinationsPassTheGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := modelCall(t, r2, "write", map[string]any{"file_path": "keys", "action": "copy", "to": "data", "recursive": true})
-	if !strings.Contains(res.Error, "protected by the substrate floor; nothing was copied") || !gone(p("data")) {
+	if !strings.Contains(res.Error, "(on the substrate floor, or among the places the shell's wall keeps); nothing was copied") || !gone(p("data")) {
 		t.Errorf("a copy landing in a kept place: %+v", res)
 	}
 }
 
-// Across filesystems a rename fails; the move is then a copy and a
-// removal, said in the receipt.
 func TestMoveCrossesFilesystemsByCopying(t *testing.T) {
 	r, home, _ := writeHome(t, map[string]string{"a.txt": "alpha", "d/x.txt": "x", "d/sub/y.txt": "y"})
 	p := func(rel string) string { return filepath.Join(home, filepath.FromSlash(rel)) }
@@ -266,7 +256,7 @@ func TestMoveCrossesFilesystemsByCopying(t *testing.T) {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errCrossDevice}
 	}
 	res := write(t, r, map[string]any{"file_path": "a.txt", "action": "move", "to": "b.txt"})
-	if res.Output != "moved "+p("a.txt")+" to "+p("b.txt")+" (across filesystems: copied, then removed)" || !gone(p("a.txt")) || body(t, p("b.txt")) != "alpha" {
+	if res.Output != "moved file_path to the destination (across filesystems: copied, then removed)" || !gone(p("a.txt")) || body(t, p("b.txt")) != "alpha" {
 		t.Errorf("a file across filesystems: %+v", res)
 	}
 	res = write(t, r, map[string]any{"file_path": "d", "action": "move", "to": "d2"})

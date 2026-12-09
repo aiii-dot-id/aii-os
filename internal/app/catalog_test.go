@@ -22,14 +22,13 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/genesis"
 	"github.com/aiii-dot-id/aii-os/internal/genesis/genesistest"
+	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt/packagetest"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 )
 
-// catalogInstallDir births an identity in a fresh install dir and returns
-// it; the caller builds fixtures before Chdir, then starts the app.
 func catalogInstallDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -56,9 +55,6 @@ func loopbackFetcher() packageFetch {
 	}
 }
 
-// startCatalogApp boots the identity in dir holding cat as its catalog.
-// The index reaches the app the one way any index does: a checkout signed
-// by a platform_release role the config pins, verified at boot.
 func startCatalogApp(t *testing.T, dir string, cat plugincatalog.Index) *App {
 	t.Helper()
 	catDir, rootPath, _ := signedCatalogDir(t, dir, cat)
@@ -83,14 +79,17 @@ func startCatalogApp(t *testing.T, dir string, cat plugincatalog.Index) *App {
 	return app
 }
 
-// signedCatalogDir writes cat as a catalog checkout under dir, signed by a
-// fresh platform_release role, and that role's root envelope beside it.
 func signedCatalogDir(t *testing.T, dir string, cat plugincatalog.Index) (catDir, rootPath string, root *sigenvelope.PublicKeyEnvelope) {
 	t.Helper()
 	plat, err := packagetest.NewRole("test-platform", packagetest.KeyTypePlatformRelease)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return signedCatalogDirBy(t, dir, cat, plat)
+}
+
+func signedCatalogDirBy(t *testing.T, dir string, cat plugincatalog.Index, plat *packagetest.Role) (catDir, rootPath string, root *sigenvelope.PublicKeyEnvelope) {
+	t.Helper()
 	rootBytes, _ := json.Marshal(plat.Env)
 	rootPath = filepath.Join(dir, "platform-root.json")
 	if err := os.WriteFile(rootPath, rootBytes, 0o644); err != nil {
@@ -107,7 +106,7 @@ func signedCatalogDir(t *testing.T, dir string, cat plugincatalog.Index) (catDir
 	}
 	sig, err := plat.Sign(plugincatalog.ArtifactKindPluginCatalog, map[string]any{
 		"catalog_version": cat.Version, "generated": cat.Generated, "catalog_sha256": sigenvelope.SHA256Prefixed(md),
-		"host_line": plugincatalog.OwnLine(), // this build's line: the checkout holds the file this build reads
+		"host_line": plugincatalog.OwnLine(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -128,9 +127,6 @@ func servePackage(t *testing.T, bytes []byte) (url, sha string) {
 	return srv.URL, "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// A plugin the catalog names for this host is downloaded, hash-checked,
-// installed into plugins/<id>/, and activated by the sweep (S12-C). The
-// package is portable ("*"), the WASM case.
 func TestInstallFromCatalogActivates(t *testing.T) {
 	dir := catalogInstallDir(t)
 	pkgBytes, err := os.ReadFile(buildResponderVer(t, dir, "org.example.cat", "1.0.0", ""))
@@ -184,7 +180,7 @@ func TestInstallRefusesHashMismatch(t *testing.T) {
 func TestInstallRefusesWrongPlatform(t *testing.T) {
 	dir := catalogInstallDir(t)
 	t.Chdir(dir)
-	// A native build for a platform this host is not, and no portable.
+
 	app := startCatalogApp(t, dir, plugincatalog.Index{Version: 1, Plugins: []plugincatalog.CatalogEntry{
 		{ID: "org.example.native", Version: "1.0.0", Tier: "T3", Summary: "wrong host",
 			Packages: []plugincatalog.CatalogPackage{{Platform: "plan9", Arch: "sparc", URL: "https://x/p.aiiospkg", SHA256: "sha256:aa", Size: 1}}}}})
@@ -195,8 +191,6 @@ func TestInstallRefusesWrongPlatform(t *testing.T) {
 	}
 }
 
-// The whole config path: a platform-signed catalog on disk, the pinned
-// platform_release root in config — the app loads and verifies it.
 func TestCatalogLoadsFromConfig(t *testing.T) {
 	dir := t.TempDir()
 	result := genesistest.NewRoot(t).Birth(t, genesis.BirthConfig{
@@ -229,21 +223,12 @@ func TestCatalogLoadsFromConfig(t *testing.T) {
 	}
 }
 
-// THE HOST'S CATALOG WIRING, proved from inside app before the index moved
-// to internal/plugincatalog: with no checkout configured, the kept copy
-// beside the ledger is opened and verified against the pinned root (a
-// boot offline); a catalog_url change wakes the refresh loop; and a
-// refresh, the operator's included, fetches the configured URL. The URLs
-// name a loopback address, so the one egress guard refuses them before
-// any request: that typed refusal, with no test seam, is the proof the
-// configured URL reached the fetch. A refused refresh leaves the kept
-// index held.
 func TestTheHostOpensItsKeptCatalogAndRefreshesFromTheConfiguredURL(t *testing.T) {
 	dir := catalogInstallDir(t)
 	catDir, rootPath, _ := signedCatalogDir(t, dir, plugincatalog.Index{Version: 1, Generated: "2026-09-28T00:00:00Z", Plugins: []plugincatalog.CatalogEntry{
 		{ID: "org.example.kept", Version: "1.0.0", Tier: "T1", Summary: "kept",
 			Packages: []plugincatalog.CatalogPackage{{Platform: "*", Arch: "*", URL: "https://x/k.aiiospkg", SHA256: "sha256:aa", Size: 1}}}}})
-	// A kept copy is the verified pair a refresh writes: a checkout's shape.
+
 	if err := os.Rename(catDir, filepath.Join(dir, "plugins-catalog")); err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +256,6 @@ func TestTheHostOpensItsKeptCatalogAndRefreshesFromTheConfiguredURL(t *testing.T
 		t.Fatalf("the kept copy beside the ledger is opened and verified at boot, got %+v", app.catalog.Current())
 	}
 
-	// A catalog_url change wakes the loop now, well before its first timed
-	// wake (15 s after boot): the refusal reaches the view within seconds.
 	const moved = "https://127.0.0.1:1/moved.md"
 	if _, err := app.applyConfigChange(map[string]any{"plugins.catalog_url": moved}); err != nil {
 		t.Fatal(err)
@@ -288,7 +271,6 @@ func TestTheHostOpensItsKeptCatalogAndRefreshesFromTheConfiguredURL(t *testing.T
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// The operator's Refresh: the configured URL, through the guard.
 	if err := app.buildLiveHandler().CatalogRefresh(); !errors.Is(err, firewall.ErrEgressBlocked) {
 		t.Fatalf("a refresh fetches the configured %s through the egress guard, got %v", moved, err)
 	}
@@ -300,8 +282,6 @@ func TestTheHostOpensItsKeptCatalogAndRefreshesFromTheConfiguredURL(t *testing.T
 	}
 }
 
-// Install then remove: the plugin activates, then uninstall deletes its
-// directory and the sweep deactivates it.
 func TestUninstallPlugin(t *testing.T) {
 	dir := catalogInstallDir(t)
 	pkgBytes, _ := os.ReadFile(buildResponderVer(t, dir, "org.example.rm", "1.0.0", ""))
@@ -317,12 +297,35 @@ func TestUninstallPlugin(t *testing.T) {
 	const tool = "pl_org_example_rm_ping"
 	waitUntil(t, func() bool { _, ok := app.toolReg.Get(tool); return ok }, "activate")
 
+	idSum := sha256.Sum256([]byte("org.example.rm"))
+	data := identityDataDir(filepath.Join(dir, "ledger.jsonl"))
+	legacyModels := filepath.Join(data, "plugins-models", ".by-id", hex.EncodeToString(idSum[:]))
+	legacyRuntime := filepath.Join(data, "plugins-runtime", ".by-id", hex.EncodeToString(idSum[:]))
+	for _, f := range []struct{ dir, name, body string }{
+		{legacyModels, "weights.bin", "a person's model"},
+		{legacyRuntime, "runtime.tar", "legacy runtime"},
+	} {
+		if err := os.MkdirAll(f.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.dir, f.name), []byte(f.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if err := app.UninstallPlugin("org.example.rm"); err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
 	waitUntil(t, func() bool { _, ok := app.toolReg.Get(tool); return !ok }, "deactivate")
 	if _, err := os.Stat(filepath.Join(dir, "plugins", "org.example.rm")); !os.IsNotExist(err) {
 		t.Fatalf("uninstall removes the directory: %v", err)
+	}
+
+	waitUntil(t, func() bool { _, err := os.Stat(legacyRuntime); return os.IsNotExist(err) }, "the sweep retires the legacy runtime copy")
+
+	stopApp(t, app)
+	if raw, err := os.ReadFile(filepath.Join(legacyModels, "weights.bin")); err != nil || string(raw) != "a person's model" {
+		t.Fatalf("THE SWEEP TOOK A MODEL FILE: legacy plugins-models weights.bin after uninstall, rescan and sweep: got=%q err=%v, want it kept byte for byte", string(raw), err)
 	}
 }
 
@@ -349,8 +352,6 @@ func waitUntil(t *testing.T, cond func() bool, what string) {
 	}
 }
 
-// catalogViews marks, per offering, whether a build exists for this host
-// and whether a release is installed (S12-D).
 func TestCatalogViews(t *testing.T) {
 	app := &App{}
 	dir := t.TempDir()
@@ -360,7 +361,7 @@ func TestCatalogViews(t *testing.T) {
 		{ID: "org.b", Version: "2.0.0", Tier: "T3", Summary: "b",
 			Packages: []plugincatalog.CatalogPackage{{Platform: "plan9", Arch: "sparc", URL: "u", SHA256: "s", Size: 1}}},
 	}})
-	app.catalog.Open(catDir, "", root, nil) // nothing here refreshes, so no URL is read
+	app.catalog.Open(catDir, "", root, nil)
 	app.pluginMu.Lock()
 	app.plugins = []*pluginhost.ActivePlugin{{ID: "org.a", Version: "0.9.0"}}
 	app.pluginMu.Unlock()
@@ -384,8 +385,6 @@ func TestCatalogViews(t *testing.T) {
 	}
 }
 
-// An installed release the index ranks below its own is offered the
-// update — only where a build for this host exists to update to.
 func TestCatalogOffersUpdatesForInstalledReleasesItOutranks(t *testing.T) {
 	cat := &plugincatalog.Index{Version: 1, Plugins: []plugincatalog.CatalogEntry{
 		{ID: "org.example.newer", Version: "0.2.0", Packages: []plugincatalog.CatalogPackage{{Platform: "*", Arch: "*", URL: "https://x/a", SHA256: "sha256:aa", Size: 1}}},
@@ -415,11 +414,11 @@ func TestCatalogOffersPrereleaseUpgradesTheIndexOutranks(t *testing.T) {
 		{ID: "org.example.regressing", Version: "0.1.0-beta.3", Packages: pkgs},
 	}}
 	installed := map[string]installedRelease{
-		"id.aiii.voice":          {version: "0.1.0-beta.1"}, // the real case
-		"org.example.tenth":      {version: "0.1.0-beta.9"}, // numeric, not lexical
-		"org.example.backwards":  {version: "0.1.0-beta.3"}, // older is not an update
-		"org.example.released":   {version: "0.1.0-beta.3"}, // a release outranks its prereleases
-		"org.example.regressing": {version: "0.1.0"},        // and a prerelease does not outrank one
+		"id.aiii.voice":          {version: "0.1.0-beta.1"},
+		"org.example.tenth":      {version: "0.1.0-beta.9"},
+		"org.example.backwards":  {version: "0.1.0-beta.3"},
+		"org.example.released":   {version: "0.1.0-beta.3"},
+		"org.example.regressing": {version: "0.1.0"},
 	}
 	want := map[string]bool{"id.aiii.voice": true, "org.example.tenth": true,
 		"org.example.backwards": false, "org.example.released": true, "org.example.regressing": false}
@@ -435,21 +434,16 @@ func TestCatalogOffersPrereleaseUpgradesTheIndexOutranks(t *testing.T) {
 	}
 }
 
-// assertNoInstallResidue: no slot for id, and nothing downloading beside
-// the slots.
 func assertNoInstallResidue(t *testing.T, dir, id string) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(dir, "plugins", id)); !os.IsNotExist(err) {
 		t.Fatalf("a refused install left plugins/%s behind (%v)", id, err)
 	}
-	if m, _ := filepath.Glob(filepath.Join(dir, "plugins", ".download-*")); len(m) != 0 {
+	if m := stagingLeftovers(dir); len(m) != 0 {
 		t.Fatalf("a refused install left its download behind: %v", m)
 	}
 }
 
-// A refused first install leaves no plugins/<id> — the directory is made
-// only for a package that has passed the catalog's checks — and every
-// refusal names the requirement it failed.
 func TestCatalogInstallRefusalsAreTypedAndLeaveNothing(t *testing.T) {
 	dir := t.TempDir()
 	pkgBytes := []byte("bytes the refusals turn away before anything reads them")
@@ -505,15 +499,6 @@ func TestCatalogInstallRefusalsAreTypedAndLeaveNothing(t *testing.T) {
 	}
 }
 
-// The package arrives under a temporary name beside the slots and is
-// published whole: while it downloads there is no slot for a first
-// install and no new package in the slot of an update, and afterwards
-// the slot holds exactly the verified bytes — the release it replaces,
-// which serves nothing here, removed; no download left over. A release
-// that serves is kept beside the slots until the update serves
-// (plugin_kept_test.go). The packages are real modules: Install
-// verifies what it has fetched before it places it, and places nothing it
-// cannot verify.
 func TestCatalogInstallPublishesOnlyAVerifiedPackage(t *testing.T) {
 	dir := t.TempDir()
 	bytesOf := map[string][]byte{}
@@ -540,11 +525,11 @@ func TestCatalogInstallPublishesOnlyAVerifiedPackage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(upgradeSlot, "org.example.upgrade-1.0.0.aiiospkg"), []byte("the running release"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	slotAt := map[string][]string{} // the slot's entries while its package downloads
+	slotAt := map[string][]string{}
 	loop := loopbackFetcher()
 	app.pkgFetch = func(ctx context.Context, u string, w io.Writer) (int64, error) {
 		id := "org.example." + u[strings.LastIndex(u, "/")+1:]
-		var names []string // nil: no slot
+		var names []string
 		entries, err := os.ReadDir(filepath.Join("plugins", id))
 		switch {
 		case err == nil:
@@ -561,7 +546,7 @@ func TestCatalogInstallPublishesOnlyAVerifiedPackage(t *testing.T) {
 
 	for _, tc := range []struct {
 		id, file string
-		during   []string // nil: no slot at all
+		during   []string
 	}{
 		{"org.example.fresh", "org.example.fresh-1.0.0.aiiospkg", nil},
 		{"org.example.upgrade", "org.example.upgrade-2.0.0.aiiospkg", []string{"org.example.upgrade-1.0.0.aiiospkg"}},
@@ -579,16 +564,12 @@ func TestCatalogInstallPublishesOnlyAVerifiedPackage(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join("plugins", tc.id, tc.file)); err != nil || string(b) != string(bytesOf[tc.id]) {
 			t.Fatalf("%s: the slot does not hold the verified bytes (%v)", tc.id, err)
 		}
-		if m, _ := filepath.Glob(filepath.Join("plugins", ".download-*")); len(m) != 0 {
+		if m := stagingLeftovers("."); len(m) != 0 {
 			t.Fatalf("%s: a download was left beside the slots: %v", tc.id, m)
 		}
 	}
 }
 
-// Shutdown cancels a download in flight: the dashboard's install runs on
-// the application's lifecycle context as the application's own work, so
-// shutdown both cancels it and joins it, and the refused install leaves
-// nothing behind.
 func TestShutdownCancelsACatalogDownloadInFlight(t *testing.T) {
 	dir := catalogInstallDir(t)
 	body := make([]byte, 1<<20)
@@ -611,11 +592,9 @@ func TestShutdownCancelsACatalogDownloadInFlight(t *testing.T) {
 	app := startCatalogApp(t, dir, plugincatalog.Index{Version: 1, Plugins: []plugincatalog.CatalogEntry{
 		{ID: id, Version: "1.0.0", Tier: "T1", Summary: "slow",
 			Packages: []plugincatalog.CatalogPackage{{Platform: "*", Arch: "*", URL: srv.URL, SHA256: "sha256:" + hex.EncodeToString(sum[:]), Size: int64(len(body))}}}}})
-	t.Cleanup(func() { close(release) }) // runs before app.Stop: a download shutdown missed ends here
+	t.Cleanup(func() { close(release) })
 	app.pkgFetch = loopbackFetcher()
 
-	// The dashboard's path: its install action, run as the application's
-	// background work.
 	act := app.buildLiveHandler().PluginAct
 	done := make(chan error, 1)
 	if !app.runBackground(func() { done <- act(dashboard.PluginAction{Action: "install", ID: id}) }) {
@@ -629,7 +608,7 @@ func TestShutdownCancelsACatalogDownloadInFlight(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "plugins", id)); !os.IsNotExist(err) {
 		t.Fatalf("a slot exists while its package is still downloading: %v", err)
 	}
-	if m, _ := filepath.Glob(filepath.Join(dir, "plugins", ".download-*")); len(m) != 1 {
+	if m := downloadFiles(dir); len(m) != 1 {
 		t.Fatalf("the download is not arriving beside the slots: %v", m)
 	}
 
@@ -650,8 +629,6 @@ func TestShutdownCancelsACatalogDownloadInFlight(t *testing.T) {
 	assertNoInstallResidue(t, dir, id)
 }
 
-// The plugins view carries, for a release the host runs, the tier it
-// verified — beside the index's claim, which is all an offering has.
 func TestCatalogViewsCarryTheVerifiedTierBesideTheIndexClaim(t *testing.T) {
 	app := &App{}
 	dir := t.TempDir()
@@ -679,11 +656,6 @@ func TestCatalogViewsCarryTheVerifiedTierBesideTheIndexClaim(t *testing.T) {
 	}
 }
 
-// BEFORE INSTALL THE ROW SAYS WHICH BUILD THE CATALOG LISTS FOR THIS HOST:
-// the one portable build, or one built for this system, which wins where
-// an entry lists both because it is the one Install would fetch. The index
-// says no more of a build than that, and an entry with no build for this
-// host says neither.
 func TestTheStoreSaysWhichBuildTheCatalogListsBeforeInstall(t *testing.T) {
 	build := func(platform, arch string) plugincatalog.CatalogPackage {
 		return plugincatalog.CatalogPackage{Platform: platform, Arch: arch, URL: "https://h/p.aiiospkg", SHA256: "sha256:aa", Size: 1}
@@ -711,10 +683,13 @@ func TestTheStoreSaysWhichBuildTheCatalogListsBeforeInstall(t *testing.T) {
 	}
 }
 
-// A HAND EDIT OF THE CATALOG'S ADDRESS WAKES THE REFRESH TOO. The door
-// pokes the loop; a reload swapped the address in and left the loop asleep
-// until its timed wake, hours away after the first.
-func TestAReloadOfTheCatalogAddressWakesTheRefresh(t *testing.T) {
+func catalogReloadApp(t *testing.T) *App {
+	t.Helper()
+	return catalogAppAt(t, "https://127.0.0.1:1/aiios-plugins.md")
+}
+
+func catalogAppAt(t *testing.T, catalogURL string) *App {
+	t.Helper()
 	dir := catalogInstallDir(t)
 	catDir, rootPath, _ := signedCatalogDir(t, dir, plugincatalog.Index{Version: 1, Generated: "2026-09-28T00:00:00Z", Plugins: []plugincatalog.CatalogEntry{
 		{ID: "org.example.kept", Version: "1.0.0", Tier: "T1", Summary: "kept",
@@ -723,7 +698,7 @@ func TestAReloadOfTheCatalogAddressWakesTheRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	// A whole config, as a file a reload reads must be.
+
 	cfg := defaultConfig()
 	cfg.Identity.KeyPath = filepath.Join(dir, "identity.sec")
 	cfg.Identity.LedgerPath = filepath.Join(dir, "ledger.jsonl")
@@ -732,16 +707,30 @@ func TestAReloadOfTheCatalogAddressWakesTheRefresh(t *testing.T) {
 	cfg.SourcePath = filepath.Join(dir, "config.json")
 	cfg.Dashboard.Port = 0
 	cfg.Tools.CWD = dir
-	cfg.Plugins = PluginsConfig{Autoload: "T0", PlatformRoot: rootPath, CatalogURL: "https://127.0.0.1:1/aiios-plugins.md"}
-	app := New(cfg)
+	cfg.Plugins = PluginsConfig{Autoload: "T0", PlatformRoot: rootPath, CatalogURL: catalogURL}
+	if _, err := saveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	read, err := ReadConfig(cfg.SourcePath)
+	if err != nil {
+		t.Fatalf("the saved config does not read: %v", err)
+	}
+	app := New(read)
 	if err := startLiveForTest(app); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stopApp(t, app) })
+	return app
+}
 
-	const moved = "https://127.0.0.1:1/moved.md"
+func TestAReloadOfTheCatalogAddressWakesTheRefresh(t *testing.T) {
+	app := catalogReloadApp(t)
+
+	const moved = "https://127.0.0.1:1/MARKPATH/moved.md?MARKQUERY=1"
 	edited := app.configSnapshot()
 	edited.Plugins.CatalogURL = moved
+
+	logs := logsink.CaptureForTest(t)
 	if _, err := saveConfig(&edited); err != nil {
 		t.Fatal(err)
 	}
@@ -755,5 +744,42 @@ func TestAReloadOfTheCatalogAddressWakesTheRefresh(t *testing.T) {
 			t.Fatal("a reloaded catalog_url did not wake the refresh loop")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if logs.Contains("MARKPATH") || logs.Contains("MARKQUERY") {
+		t.Fatalf("the reload's record holds the address's path or query:\n%s", logs.String())
+	}
+	if !logs.Contains("plugins.catalog_url and plugins.catalog_refresh_minutes applied live -> https://127.0.0.1:1, every ") {
+		t.Fatalf("the reload's record does not name where the catalog now is:\n%s", logs.String())
+	}
+}
+
+func TestACatalogAddressWithAFragmentIsNeverFetchedAndTheHomeStarts(t *testing.T) {
+	const marked = "https://127.0.0.1:1/aiios-plugins.md#MARKFRAG"
+	const reason = "plugins.catalog_url must not hold a #fragment, which a server is never sent; nothing was fetched from it"
+	logs := logsink.CaptureForTest(t)
+	app := catalogAppAt(t, marked)
+	app.catalog.Poke()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if _, _, refusal := app.catalogState(); refusal == reason {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the catalog's problem is %q, want %q", refusal, reason)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_, err := app.applyConfigChange(map[string]any{"plugins.catalog_url": "https://127.0.0.1:2/aiios-plugins.md#MARKFRAG2"})
+	if err == nil || err.Error() != "plugins.catalog_url: must not hold a #fragment, which a server is never sent" {
+		t.Fatalf("Settings took an address with a fragment, or said it otherwise: %v", err)
+	}
+	_, err = app.applyConfigChange(map[string]any{"plugins.catalog_url": "https://:443/MARKHOST.md"})
+	if err == nil || err.Error() != "plugins.catalog_url: must be an https URL, or empty for the platform's own catalog" {
+		t.Fatalf("Settings took an address with no host name, or said it otherwise: %v", err)
+	}
+	if url, _, _ := app.catalogState(); url != marked {
+		t.Fatalf("after Settings refused the save the catalog reads %q, want the file's %q", url, marked)
+	}
+	if logs.Contains("MARKFRAG") || logs.Contains("MARKHOST") {
+		t.Fatalf("a record says a refused address:\n%s", logs.String())
 	}
 }

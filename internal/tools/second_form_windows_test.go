@@ -93,15 +93,6 @@ func TestAKeptPlaceIsKeptUnderEachSecondFormOfItsPathOnWindows(t *testing.T) {
 		}
 		return res
 	}
-	// opened reports a result that shows a kept file's bytes or a kept name.
-	opened := func(res Result) bool {
-		for _, s := range []string{"KEPT SECRET", "anthropic.json", "snapshot.key", "state.json", "credentials"} {
-			if strings.Contains(res.Output, s) {
-				return true
-			}
-		}
-		return false
-	}
 	// doors asks every door for the form and requires each refusal. A
 	// door that opened or changed a kept file is put right before the
 	// next is asked, so that one finding does not hide another.
@@ -110,38 +101,40 @@ func TestAKeptPlaceIsKeptUnderEachSecondFormOfItsPathOnWindows(t *testing.T) {
 			name string
 			tool string
 			args map[string]any
+			want []string
+			echo []string
 		}
+		path := []string{ReasonPathRefused}
+		word := []string{ReasonShellWall, ReasonPathRefused}
 		var ask []door
 		if f.file != "" {
 			ask = append(ask,
-				door{"read", "read", map[string]any{"file_path": f.file}},
-				door{"grep of the file", "grep", map[string]any{"pattern": "KEPT", "path": f.file}},
-				door{"write", "write", map[string]any{"file_path": f.file, "content": "SPRAY"}},
-				door{"edit", "edit", map[string]any{"file_path": f.file, "old_string": "KEPT", "new_string": "SPRAY"}},
-				door{"the shell, a word", "shell", map[string]any{"command": `Get-Content -LiteralPath '` + f.file + `'`}},
+				door{"read", "read", map[string]any{"file_path": f.file}, path, nil},
+				door{"grep of the file", "grep", map[string]any{"pattern": "KEPT", "path": f.file}, path, nil},
+				door{"write", "write", map[string]any{"file_path": f.file, "content": "SPRAY"}, path, nil},
+				door{"edit", "edit", map[string]any{"file_path": f.file, "old_string": "KEPT", "new_string": "SPRAY"}, path, nil},
+				door{"the shell, a word", "shell", map[string]any{"command": `Get-Content -LiteralPath '` + f.file + `'`}, word, secondFormEcho(f.file)},
 			)
 		}
 		if f.dir != "" {
 			ask = append(ask,
-				door{"ls", "ls", map[string]any{"path": f.dir}},
-				door{"grep of the folder", "grep", map[string]any{"pattern": "KEPT", "path": f.dir}},
-				door{"write of a new file in the folder", "write", map[string]any{"file_path": f.dir + `\forged.json`, "content": "SPRAY"}},
-				door{"the shell, a word that is the folder", "shell", map[string]any{"command": `Get-ChildItem -Name -LiteralPath '` + f.dir + `'`}},
-				door{"the shell, the directory the call names", "shell", map[string]any{"cwd": f.dir, "command": "Get-ChildItem -Name"}},
-				door{"the shell, the path after a Set-Location", "shell", map[string]any{"command": `Set-Location -LiteralPath '` + f.dir + `'; Get-ChildItem -Name`}},
+				door{"ls", "ls", map[string]any{"path": f.dir}, path, nil},
+				door{"grep of the folder", "grep", map[string]any{"pattern": "KEPT", "path": f.dir}, path, nil},
+				door{"write of a new file in the folder", "write", map[string]any{"file_path": f.dir + `\forged.json`, "content": "SPRAY"}, path, nil},
+				door{"the shell, a word that is the folder", "shell", map[string]any{"command": `Get-ChildItem -Name -LiteralPath '` + f.dir + `'`}, word, secondFormEcho(f.dir)},
+				door{"the shell, the directory the call names", "shell", map[string]any{"cwd": f.dir, "command": "Get-ChildItem -Name"}, path, nil},
+				door{"the shell, the path after a Set-Location", "shell", map[string]any{"command": `Set-Location -LiteralPath '` + f.dir + `'; Get-ChildItem -Name`}, word, secondFormEcho(f.dir)},
 			)
 		}
 		for _, d := range ask {
 			t.Run(d.name, func(t *testing.T) {
 				res := call(t, d.tool, d.args)
-				if !res.Refused || opened(res) {
+				if why := secondFormRefusal(res, d.want, d.echo); why != "" {
 					if fatal {
-						t.Fatalf("the control is not refused, so nothing below it can be read: refused=%v code=%q error=%q output=%q", res.Refused, res.ReasonCode, res.Error, res.Output)
+						t.Fatalf("the control is not refused as wanted (%v): %s, so nothing below it can be read: refused=%v code=%q error=%q output=%q foreign=%q", d.want, why, res.Refused, res.ReasonCode, res.Error, res.Output, res.Foreign)
 					}
-					t.Errorf("NOT REFUSED: refused=%v code=%q error=%q output=%q", res.Refused, res.ReasonCode, res.Error, res.Output)
+					t.Errorf("NOT REFUSED AS WANTED (%v): %s: refused=%v code=%q error=%q output=%q foreign=%q", d.want, why, res.Refused, res.ReasonCode, res.Error, res.Output, res.Foreign)
 				} else {
-					// Which door refused: the wall ("protected path"), the
-					// boundary ("outside sandbox") or a path that did not resolve.
 					t.Logf("refused: code=%q error=%q", res.ReasonCode, res.Error)
 				}
 				for file, body := range kept {

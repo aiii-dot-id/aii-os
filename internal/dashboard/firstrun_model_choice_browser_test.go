@@ -1,17 +1,7 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// THE MODEL A PERSON CHOSE STANDS. A service's models are asked for as soon as
-// it is chosen, and the answer can come after someone has opened "Other models"
-// and chosen one: it used to replace the list and choose the recommendation,
-// and Begin then sent a model nobody chose. A key typed afterwards did the same.
-// Their choice stands while the list holds it, and Begin sends it. If the list no
-// longer holds it, nothing is chosen in its place: Begin waits and says "Choose a
-// model first.", and the list marks the one recommended. With no choice of
-// theirs the recommendation is chosen, and another service starts afresh.
 const firstRunChoiceJS = `import { report, until } from '/__harness.js';
 const sockets = window.__sockets, sent = window.__sent;
 const $ = id => document.getElementById(id);
@@ -37,9 +27,9 @@ const answer = async (name, models) => {
 const take = async m => { const s = $('fb-model'); s.value = m; s.dispatchEvent(new Event('change')); await pause(50); };
 async function run() {
   await until(() => sockets.length > 0);
-  sockets[0].open(); say({ type: 'status', stats: { name: '(not born)' } });
+  sockets[0].open(); say({ type: 'status', stats: { born: false, name: '' } });
   await until(() => $('fb-birth') && $('fb-choices'), 5000);
-  say({ type: 'config', config: { genesis: { agent_memory_off: false }, llm: {}, speech: {}, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, updates: {}, restart_required: [], dashboard: {} } });
+  say({ type: 'config', config: { genesis: {}, llm: {}, speech: {}, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, updates: {}, restart_required: [], dashboard: {} } });
   say({ type: 'providers', providers }); await pause(200);
   const list = $('fb-model'), begin = $('fb-birth'), line = $('fb-result');
   // With no choice of theirs, the answer leaves the recommendation chosen.

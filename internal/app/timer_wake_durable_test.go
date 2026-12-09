@@ -71,6 +71,7 @@ func TestTimerWakeSurvivesProcessDeathAndKeepsDeliveryOutcomes(t *testing.T) {
 			if strings.Contains(string(out), "WARNING: DATA RACE") {
 				t.Fatalf("crash child reported a data race before its deliberate exit:\n%s", out)
 			}
+			requireNoRefusalIn(t, "the crash child", out)
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 91 {
 				t.Fatalf("child did not die in wake: %v\n%s", err, out)

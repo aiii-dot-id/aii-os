@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiii-dot-id/aii-os/internal/testnet"
 )
 
 func TestStartHealsOrRefusesAnUnusableKey(t *testing.T) {
@@ -88,7 +90,7 @@ func TestOriginIsNotTheWildcardBindAddress(t *testing.T) {
 	for _, host := range []string{"0.0.0.0", "::"} {
 		s := New(host, 0, nil)
 		dir := t.TempDir()
-		addr, err := s.Start(dir)
+		addr, err := s.StartWithListen(dir, new(testnet.Dashboard).Listen)
 		if err != nil {
 			t.Fatalf("%s: %v", host, err)
 		}

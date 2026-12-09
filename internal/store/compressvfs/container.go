@@ -78,7 +78,10 @@ func newContainer(file physical) (*container, error) {
 		return nil, err
 	}
 	c := &container{file: file, encoder: enc, decoder: dec, blocks: make(map[uint64]blockRef)}
-	if err := c.refresh(); err != nil {
+	c.file = &initialScanFile{physical: file, durableEnd: &c.durableEnd}
+	err = c.refresh()
+	c.file = file
+	if err != nil {
 		c.close()
 		return nil, err
 	}

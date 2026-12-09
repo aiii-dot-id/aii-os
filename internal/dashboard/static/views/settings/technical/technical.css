@@ -24,7 +24,7 @@
 .technical-form__group-title { margin:0; font-size:var(--t-md); line-height:var(--t-md-lh); font-weight:600; color:var(--text); }
 .technical-form__group a { color:var(--accent); }
 .technical-form__setting, .technical-form__part { display:flex; flex-direction:column; gap:var(--s-2); min-width:0; align-items:stretch; }
-.technical-form__part > .c-button, .technical-form__export { align-self:flex-start; margin:0; }
+.technical-form__part > .c-button { align-self:flex-start; margin:0; }
 .technical-form__field { display:flex; flex-direction:column; gap:var(--s-1); min-width:0; }
 .technical-form__label { margin:0; font-size:var(--t-sm); line-height:var(--t-sm-lh); font-weight:600; letter-spacing:normal; color:var(--text); }
 .technical-form__when { font-size:var(--t-xs); line-height:var(--t-xs-lh); color:var(--text-3); font-variant-numeric:tabular-nums; }
@@ -58,7 +58,7 @@ input.technical-form__input--short { flex:0 0 auto; width:11rem; }
 .technical-savebar[hidden], .technical-savebar [hidden] { display:none; }
 .technical-savebar__said { flex:1 1 0; min-width:96px; outline:0; overflow-wrap:anywhere; }
 .technical-form__input:focus-visible, .technical-form__check input:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   input.technical-form__input, select.technical-form__input { min-height:var(--target-phone); font-size:16px; }
   .technical-form__check, .technical-form__entry .technical-form__check { min-height:var(--target-phone); }
   .technical-form__more > summary, .technical-logs__older > summary { padding-block:calc((var(--target-phone) - var(--t-sm-lh)) / 2); }
@@ -66,7 +66,7 @@ input.technical-form__input--short { flex:0 0 auto; width:11rem; }
   .technical { padding-bottom:128px; }
 }
 
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .stage[data-place="settings"][data-view="technical"] > #place-tabs { display:block; }
   .stage[data-view="technical"] > #place-tabs > .c-side-nav > :not(.technical__nav) { display:none; }
   .c-side-nav > .technical__nav { margin-left:0; padding-left:0; border-left:0; }
@@ -97,7 +97,7 @@ input.technical-form__input--short { flex:0 0 auto; width:11rem; }
 .technical-force__more summary:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .technical-force__menu { position:absolute; right:var(--s-3); z-index:2; display:flex; flex-direction:column; align-items:stretch; min-width:220px; margin-top:var(--s-1); padding:var(--s-1); background:var(--surface); border:1px solid var(--line); border-radius:var(--r-object); box-shadow:0 8px 24px rgba(0,0,0,.14); }
 .technical-force__menu .c-button { justify-content:flex-start; text-align:left; text-decoration:none; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .technical-force__table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   .technical-force__table, .technical-force__table tbody, .technical-force__table tr, .technical-force__table td { display:block; }
   .technical-force__row { position:relative; box-sizing:border-box; min-height:calc(var(--target-phone) + 2 * var(--s-2)); padding:var(--s-3); border-bottom:1px solid var(--line); }

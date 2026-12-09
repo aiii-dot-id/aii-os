@@ -12,7 +12,7 @@
 .c-model-switch__use { flex: none; min-height: calc(var(--s-6) + var(--s-1)); padding: 0 var(--s-3); font-size: var(--t-xs); }
 .c-model-switch__said { margin-top: var(--s-1); font-size: var(--t-xs); line-height: var(--t-xs-lh); color: var(--text-2); }
 .c-model-switch__said:empty { display: none; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .c-model-switch { margin-top: var(--s-2); }
   .c-model-switch select { min-height: var(--target-phone); font-size: 16px; }
   .c-model-switch__use { min-height: var(--target-phone); }

@@ -180,7 +180,7 @@ func TestAStalePayloadsSettlementIsRefusedAndTheSuccessorsRearms(t *testing.T) {
 
 	// The successor's own settlement rearms a period on and releases.
 	before := WallNow()
-	current := store.Alarm{AlarmID: "x", OwnerName: "o", Clock: "wall", Deadline: moved, RepeatEvery: &period}
+	current := store.Alarm{AlarmID: "x", OwnerName: "o", Clock: "wall", Deadline: moved, RepeatEvery: &period, ScheduleID: row.ScheduleID}
 	if err := tm2.ApplyAlarmTransitions(current, AlarmResult{Accepted: true}, live); err != nil {
 		t.Fatal(err)
 	}

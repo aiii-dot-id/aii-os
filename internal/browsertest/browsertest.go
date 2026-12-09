@@ -76,7 +76,12 @@ func installed(engine string) []string {
 	return nil
 }
 
+const Elsewhere = "elsewhere"
+
 func Find(engine string) (path string, looked []string) {
+	if os.Getenv("AII_TEST_BROWSERS") == Elsewhere {
+		panic("browsertest: " + engine + " was looked for in a scope where no browser runs (AII_TEST_BROWSERS=" + Elsewhere + "): test/browserscope did not count this test as one that drives a browser, so the runner did not move it to the browser scope")
+	}
 	if engine == WebKit {
 		return findWebKit()
 	}
@@ -130,18 +135,52 @@ func findWebKit() (string, []string) {
 	return script, looked
 }
 
-func Allowed(engine string) bool {
-	named := false
-	for _, name := range strings.Split(os.Getenv("AII_BROWSER_ENGINES"), ",") {
-		switch strings.TrimSpace(name) {
-		case "":
-		case engine:
+var knownEngines = []string{Chrome, Edge, Firefox, WebKit}
+
+func KnownEngines() []string {
+	out := make([]string, len(knownEngines))
+	copy(out, knownEngines)
+	return out
+}
+
+func Known(name string) bool {
+	for _, k := range knownEngines {
+		if k == name {
 			return true
-		default:
-			named = true
 		}
 	}
-	return !named
+	return false
+}
+
+func ParseEngines(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+func Named() []string {
+	return ParseEngines(os.Getenv("AII_BROWSER_ENGINES"))
+}
+
+func Allowed(engine string) bool {
+	named := Named()
+	if len(named) == 0 {
+		return true
+	}
+	for _, name := range named {
+		if name == engine {
+			return true
+		}
+	}
+	return false
 }
 
 func Looked(engine string, looked []string) string {
@@ -150,3 +189,5 @@ func Looked(engine string, looked []string) string {
 	}
 	return strings.Join(looked, ", ")
 }
+
+const ChromeTempRootEnv = "AII_TEST_CHROME_TEMP_ROOT"

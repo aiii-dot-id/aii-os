@@ -204,14 +204,23 @@ func (d *DreamFacility) SetTeller(t *Teller) { d.teller = t }
 
 func (d *DreamFacility) Name() string { return "dream" }
 
-func (d *DreamFacility) Predicate(ctx context.Context) bool { return d.due(d.cfg()) }
+func (d *DreamFacility) Due(ctx context.Context) (bool, error) { return d.due(d.cfg()) }
 
-func (d *DreamFacility) due(cfg *DreamConfig) bool {
-	count, err := d.store.UnprocessedExperienceCount()
+func (d *DreamFacility) Predicate(ctx context.Context) bool {
+	due, err := d.due(d.cfg())
 	if err != nil {
+		logsink.Warn("dream.error", "predicate read failed: %v", err)
 		return false
 	}
-	return count >= cfg.Threshold
+	return due
+}
+
+func (d *DreamFacility) due(cfg *DreamConfig) (bool, error) {
+	count, err := d.store.UnprocessedExperienceCount()
+	if err != nil {
+		return false, fmt.Errorf("count unprocessed experiences: %w", err)
+	}
+	return count >= cfg.Threshold, nil
 }
 
 func (d *DreamFacility) Execute(ctx context.Context) error {
@@ -234,9 +243,12 @@ func (d *DreamFacility) pass(ctx context.Context, cfg *DreamConfig) (passOutcome
 	d.stallKind = ""
 	d.stallMu.Unlock()
 	var experiences []rows.Experience
-	if d.due(cfg) {
+	due, err := d.due(cfg)
+	if err != nil {
+		return passStalled, fmt.Errorf("dream: check unprocessed experiences: %w", err)
+	}
+	if due {
 
-		var err error
 		experiences, err = d.waiting()
 		if err != nil {
 			return passStalled, fmt.Errorf("dream: list raw experiences: %w", err)
@@ -447,7 +459,12 @@ func (d *DreamFacility) OnAlarm(ctx context.Context, alarmID string, clock strin
 	if d.stalledWithin(now, cfg.Spacing) {
 		return AlarmResult{Accepted: false}
 	}
-	if !d.due(cfg) && len(d.unreadConversation(cfg).Parts) == 0 {
+	due, err := d.due(cfg)
+	if err != nil {
+		logsink.Warn("dream.error", "check unprocessed experiences: %v", err)
+		return AlarmResult{Accepted: false, Err: err}
+	}
+	if !due && len(d.unreadConversation(cfg).Parts) == 0 {
 		return AlarmResult{Accepted: false}
 	}
 
@@ -460,7 +477,7 @@ func (d *DreamFacility) OnAlarm(ctx context.Context, alarmID string, clock strin
 	}
 	if err != nil {
 		logsink.Warn("dream.error", "execute error: %v", err)
-		return AlarmResult{Accepted: false}
+		return AlarmResult{Accepted: false, Err: err}
 	}
 	if outcome == passIdle {
 

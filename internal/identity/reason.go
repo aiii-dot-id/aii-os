@@ -40,3 +40,18 @@ func ReasonCode(verb string, args map[string]any, err error) string {
 	}
 	return strings.TrimSuffix(strings.ReplaceAll(operation(verb, args), " ", "."), ".")
 }
+
+type Apart struct {
+	Err    error
+	Source string
+	Values []string
+}
+
+func (a *Apart) Error() string { return a.Err.Error() }
+func (a *Apart) Unwrap() error { return a.Err }
+
+func apart(err error, source string, values ...string) error {
+	return &Apart{Err: err, Source: source, Values: values}
+}
+
+const evidenceSource = "evidence source your call gave, quoted"

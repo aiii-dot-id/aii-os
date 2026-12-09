@@ -10,15 +10,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 )
 
-// A SETTING MOVED TO SETTINGS → SPEECH IS THE SAME SETTING. The Speech
-// card drew an engine's scoped settings from its own copy of the view the
-// plugin's card builds, and the copy had fallen behind: a string whose
-// choices the plugin looks up came without choices_from, so the card drew
-// a bare text box; a secret came without key_kept, key_host and key_not,
-// so the card drew a title and nothing to paste into; an account came
-// without its offers. The plugin's own card drew each one right. One
-// function now builds the view for both; this holds them equal field for
-// field, for every kind a package can declare.
 func TestTheSpeechCardShowsASettingAsItsPluginCardDoes(t *testing.T) {
 	const id = "id.test.voice"
 	dir := t.TempDir()
@@ -40,7 +31,7 @@ func TestTheSpeechCardShowsASettingAsItsPluginCardDoes(t *testing.T) {
 		Plugins: PluginsConfig{
 			Grants: map[string]broker.Grant{id: {CredentialHandles: []string{keyProfileName(id, "api_key")}}},
 			Settings: map[string]map[string]any{id: {
-				"voice":   "oak", // no longer offered: Invalid, with the default in effect
+				"voice":   "oak",
 				"rate":    1.5,
 				"model":   "big-v2",
 				"api_key": keyProfileName(id, "api_key"),
@@ -49,7 +40,7 @@ func TestTheSpeechCardShowsASettingAsItsPluginCardDoes(t *testing.T) {
 		},
 	}
 	a := New(cfg)
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	credentials, err := a.credentialsDir()
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +65,7 @@ func TestTheSpeechCardShowsASettingAsItsPluginCardDoes(t *testing.T) {
 	for _, s := range a.speechScopedSettings(ap) {
 		speech[s.Key] = s
 	}
-	// The control half: the fixture reaches every field the card can say,
-	// so an equality below is a comparison of something, not of zeroes.
+
 	if !card["model"].ChoicesFrom || !card["api_key"].KeyKept || card["api_key"].KeyHost != "api.engine.test:443" ||
 		card["account"].Account == nil || len(card["account"].Account.Offers) != 1 || card["voice"].Invalid == "" || len(card["api_key"].Handles) != 1 {
 		t.Fatalf("the fixture does not reach every field of the plugin card's view: %+v", card)

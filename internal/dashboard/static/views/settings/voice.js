@@ -7,12 +7,13 @@ import { echoCard, myVoiceCard, nameMyVoice, speakersCard, voiceModeCard } from 
 import { signedFetch } from '../../pagekey.js';
 import { S } from '../../state.js';
 import { $, esc, fill, loadingCard } from '../../util.js';
+import { morphHTML } from '../../dom.js';
 import { query } from '../../ws.js';
-import { settingHTML } from '../plugin-setting.js';
+import { pluginSubject, settingHTML } from '../plugin-setting.js';
 import W from '../../strings/settings-voice.js';
 
 const capital = text => text[0].toUpperCase() + text.slice(1);
-export const named = text => { const n = (S.stats && S.stats.name) || ''; return fill(text, { name: n && n !== 'Unnamed' ? n : W.unnamed }); };
+export const named = text => { const n = (S.stats && S.stats.name) || ''; return fill(text, { name: n || W.unnamed }); };
 const SPEECH_DIRS = {
   stt: {
     kind: 'transcription model',
@@ -110,6 +111,7 @@ function pickerHTML(id, label, value, items, hint) {
 }
 
 function spentLine(dir, sp, ceiling) {
+  if (sp.spent_unreadable) return 'This month: the spending cannot be read, so what is left of any ceiling is not known' + (sp.resets ? ' · resets ' + sp.resets : '');
   const spent = (sp.spent || []).filter(u => u.direction === dir);
   const total = spent.reduce((n, u) => n + (dir === 'stt' ? (u.seconds || 0) : (u.characters || 0)), 0);
   const each = spent.map(u => u.provider + ' ' + amount(dir, dir === 'stt' ? u.seconds : u.characters) +
@@ -224,10 +226,12 @@ function speechCard(dir, sp) {
 
   const wantScope = dir === 'stt' ? 'hearing' : 'speaking';
   const tunables = isPlugin ? (svc.settings || []).filter(x => x.scope === wantScope) : [];
+  const installedPlugin = isPlugin ? ((S.config && S.config.plugins && S.config.plugins.installed) || []).find(x => x.id === svc.name) : null;
+  const engineSubject = pluginSubject(installedPlugin);
   const engineSettings = tunables.length
     ? '<div id="sp-engine-settings-' + dir + '" class="engine-settings">' +
       '<span class="settings-voice__label">' + esc((svc.title || svc.name) + ' — ' + (dir === 'stt' ? 'hearing' : 'speaking')) + '</span>' +
-      tunables.map(x => settingHTML(svc.name, x)).join('') + '</div>'
+      tunables.map(x => settingHTML(svc.name, x, engineSubject)).join('') + '</div>'
     : (isPlugin ? '<div id="sp-engine-settings-' + dir + '" class="engine-settings"></div>' : '');
 
   const chosenName = provider ? (svc && svc.title) || provider : d.none;
@@ -320,8 +324,7 @@ function drawHeard(root) {
   const box = root.querySelector('#sp-heard');
   if (!box) return;
   box.hidden = !heardShown;
-  box.innerHTML = heardListHTML();
-  wireHeard(root);
+  morphHTML(box, heardListHTML(), () => wireHeard(root));
 }
 
 function wireHeard(root) {
@@ -336,7 +339,7 @@ export function speakersReadback(p) {
     : mode === 'only' ? 'Only ' + n + ' listed speaker' + s + ' heard; unidentified voices are withheld'
     : 'Everyone but ' + n + ' listed speaker' + s + '; unidentified voices are ' + (p.unidentified === 'withhold' ? 'withheld' : 'delivered');
   const f = p.withheld_finals || 0, q = p.withheld_partials || 0;
-  return heard + (f || q ? ' · withheld since start: ' + f + ' final' + (f === 1 ? '' : 's') + ', ' + q + ' partial' + (q === 1 ? '' : 's') : '');
+  return 'Local speech engine: ' + heard + (f || q ? ' · withheld since start: ' + f + ' final' + (f === 1 ? '' : 's') + ', ' + q + ' partial' + (q === 1 ? '' : 's') : '');
 }
 
 const tick = id => { const radio = $(id); if (radio && !radio.checked) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); } };
@@ -344,7 +347,7 @@ const tick = id => { const radio = $(id); if (radio && !radio.checked) { radio.c
 export function wireSpeech(root) {
   const more = root.querySelector('#sp-more');
   if (more) more.ontoggle = () => { moreOpen = more.open; };
-  root.querySelectorAll('input[name="sp-mode-listen"]').forEach(radio => radio.addEventListener('change', () => {
+  root.querySelectorAll('input[name="sp-mode-listen"]').forEach(radio => { radio.onchange = () => {
     if (!radio.checked) return;
     if (radio.value === 'off') { if (draft.sttLeft) { draft.sttLeft = false; renderSettings(); } return; }
     draft.sttLeft = true;
@@ -352,7 +355,7 @@ export function wireSpeech(root) {
     if (!sel || sel.value) return;
     draft.stt = null;
     renderSettings();
-  }));
+  }; });
   if (root.querySelector('#sp-provider-stt')?.value === '' && (draft.stt === '' || runsEngine('stt', S.config?.speech || {}))) tick('sp-mode-listen-off');
   ['stt', 'tts'].forEach(dir => {
     const change = root.querySelector('#sp-key-change-' + dir), fields = root.querySelector('#sp-key-fields-' + dir), sel = root.querySelector('#sp-provider-' + dir);
@@ -444,13 +447,14 @@ function renderSpeechChoices(dir, value, language) {
   if (row && pick) {
     const langs = languagesOf(got);
     row.hidden = !langs.length;
-    pick.innerHTML = languageOptionsHTML(langs, langs.some(l => l.id === (language || '')) ? language : '');
+    morphHTML(pick, languageOptionsHTML(langs, langs.some(l => l.id === (language || '')) ? language : ''));
   }
   const fill = (el, items, kind) => {
     if (!el) return;
     const chosen = el.value;
-    el.innerHTML = optionsHTML(items, chosen === BY_ID ? '' : chosen);
-    el.value = chosen;
+    morphHTML(el, optionsHTML(items, chosen === BY_ID ? '' : chosen), () => {
+      if (el.value !== chosen && [...el.options].some(o => o.value === chosen)) el.value = chosen;
+    });
     const state = $('sp-' + (kind === 'voices' ? 'voice' : 'model') + '-state-' + dir);
     if (state) state.textContent = stateLine(dir, value, kind);
   };

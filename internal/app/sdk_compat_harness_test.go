@@ -2,33 +2,15 @@
 
 package app
 
-// The SDK compatibility suite's harness: the one file of the suite that
-// touches the App's internals. sdk_compat_test.go asserts on what the
-// plugin returned, the reason code its call carried, and what the store
-// holds; everything that boots, restarts, grants, calls, cancels, kills
-// or updates lives here. A change to the runtime may need this file to
-// follow it. It never needs the assertions to.
-//
-// The plugin is the SDK's examples/compat, built from the pinned commit
-// by test/run_sdk_compat.sh, which names its build directory in
-// AII_SDK_COMPAT. The lane is the supervised one, the shipped desktop
-// lane, with the worker built from this tree.
-
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,74 +23,11 @@ import (
 
 const compatPluginID = "com.aiii.examples.compat"
 
-// compatBuild is what test/run_sdk_compat.sh leaves in its directory.
 type compatBuild struct {
 	worker, t0, v1, v2, root, status string
-	pluginID                         string // empty keeps the pinned SDK example
+	pluginID                         string
 }
 
-// sdkActualPluginBuild admits only explicitly supplied package fixtures. Their
-// bytes are logged before use and must still be identical after the test. The
-// release preparation receipt binds these files to the authoring source; this
-// test binds the actual worker/package/trust bytes it exercised.
-func sdkActualPluginBuild(t *testing.T, env, stem, version string) compatBuild {
-	t.Helper()
-	dir := os.Getenv(env)
-	if dir == "" {
-		t.Skip("set " + env + " to the prepared actual-plugin fixture directory")
-	}
-	b := compatBuild{
-		pluginID: packagedPluginID(t, filepath.Join(dir, stem+"-t0.aiiospkg")),
-		worker:   filepath.Join(dir, "aii-plugin-worker"),
-		t0:       filepath.Join(dir, stem+"-t0.aiiospkg"),
-		v1:       filepath.Join(dir, stem+"-"+version+".aiiospkg"),
-		root:     filepath.Join(dir, "certifier-root.pub.json"),
-		status:   filepath.Join(dir, "aiii_plugin_publisher_certifier_status.json"),
-	}
-	for _, path := range []string{b.worker, b.t0, b.v1, b.root, b.status} {
-		compatFixtureFile(t, path)
-	}
-	return b
-}
-
-// packagedPluginID is the plugin id the package at path declares in its
-// manifest.json: the tests name a published plugin by what its own package
-// says, not by a copy of the id in this tree (the source carries no live
-// identity's name, and a published plugin's id may hold one).
-func packagedPluginID(t *testing.T, path string) string {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	z, err := gzip.NewReader(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer z.Close()
-	tr := tar.NewReader(z)
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			t.Fatalf("%s holds no manifest.json", path)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, name, ok := strings.Cut(h.Name, "/"); !ok || name != "manifest.json" {
-			continue
-		}
-		var m struct {
-			ID string `json:"id"`
-		}
-		if err := json.NewDecoder(tr).Decode(&m); err != nil || m.ID == "" {
-			t.Fatalf("%s: manifest.json names no id: %v", path, err)
-		}
-		return m.ID
-	}
-}
-
-// compatFixtureFile binds one exact immutable fixture across execution.
 func compatFixtureFile(t *testing.T, path string) {
 	t.Helper()
 	info, err := os.Lstat(path)
@@ -134,8 +53,6 @@ func compatFixtureFile(t *testing.T, path string) {
 	})
 }
 
-// sdkCompatBuild skips unless the stage named its build: outside the gate
-// there is no SDK commit to run. The stage itself fails on a skip.
 func sdkCompatBuild(t *testing.T) compatBuild {
 	t.Helper()
 	dir := os.Getenv("AII_SDK_COMPAT")
@@ -158,9 +75,6 @@ func sdkCompatBuild(t *testing.T) compatBuild {
 	return b
 }
 
-// compatProvider is the identity's provider: the scripted provider of the
-// moment, swapped per turn. Requests that carry no turn's marker are
-// answered "noted", as the scripted provider answers them.
 type compatProvider struct {
 	script atomic.Pointer[httptest.Server]
 	llm    atomic.Pointer[scriptedToolLLM]
@@ -176,7 +90,6 @@ func (p *compatProvider) use(t *testing.T, marker string, steps []toolStep, fina
 	p.script.Store(srv)
 }
 
-// compatHost is one identity, its config file, and the App running it.
 type compatHost struct {
 	b        compatBuild
 	home     string
@@ -194,14 +107,18 @@ func (h *compatHost) pluginID() string {
 
 func (h *compatHost) tool(op string) string { return pluginhost.ToolNameFor(h.pluginID(), op) }
 
-// startCompatHost births an identity, installs the package the tier
-// names (T1: the dev-signed package under the pinned dev root and its
-// revocation snapshot; T3: a fixture platform root; T0: the unsigned one), writes the config file a
-// restart reads back, and boots.
 func startCompatHost(t *testing.T, b compatBuild, tier string) *compatHost {
 	t.Helper()
-	// The SDK stage already built this host's worker. A release suite may
-	// name that same final-tree worker without rebuilding immutable packages.
+	h := startCompatHostMayRefuse(t, b, tier)
+	if h.active(t) == nil {
+		t.Fatalf("the compat plugin did not activate: %v", whyNotActive(h.app))
+	}
+	return h
+}
+
+func startCompatHostMayRefuse(t *testing.T, b compatBuild, tier string) *compatHost {
+	t.Helper()
+
 	if worker := os.Getenv("AII_ACTUAL_PLUGIN_WORKER"); worker != "" {
 		compatFixtureFile(t, worker)
 		b.worker = worker
@@ -254,7 +171,7 @@ func startCompatHost(t *testing.T, b compatBuild, tier string) *compatHost {
 	}
 	installPluginDir(t, home, h.pluginID(), pkg)
 	t.Chdir(home)
-	h.boot(t)
+	h.bootMayRefuse(t)
 	t.Cleanup(func() {
 		if h.app != nil {
 			stopApp(t, h.app)
@@ -263,9 +180,15 @@ func startCompatHost(t *testing.T, b compatBuild, tier string) *compatHost {
 	return h
 }
 
-// boot starts the identity from its config FILE, so what a restart
-// finds is what was published, not what this process remembers.
 func (h *compatHost) boot(t *testing.T) {
+	t.Helper()
+	h.bootMayRefuse(t)
+	if h.active(t) == nil {
+		t.Fatalf("the compat plugin did not activate: %v", whyNotActive(h.app))
+	}
+}
+
+func (h *compatHost) bootMayRefuse(t *testing.T) {
 	t.Helper()
 	cfg, err := ReadConfig(h.source)
 	if err != nil {
@@ -276,12 +199,8 @@ func (h *compatHost) boot(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.app = a
-	if h.active(t) == nil {
-		t.Fatalf("the compat plugin did not activate: %v", whyNotActive(a))
-	}
 }
 
-// restart stops the identity and starts it again from disk.
 func (h *compatHost) restart(t *testing.T) {
 	t.Helper()
 	stopApp(t, h.app)
@@ -289,8 +208,6 @@ func (h *compatHost) restart(t *testing.T) {
 	h.boot(t)
 }
 
-// update replaces the installed package with the dev-signed 0.2.0 and
-// waits for it to serve.
 func (h *compatHost) update(t *testing.T) {
 	t.Helper()
 	swapPackage(t, h.home, h.pluginID(), h.b.v2)
@@ -298,7 +215,6 @@ func (h *compatHost) update(t *testing.T) {
 	awaitPluginVersion(t, h.app, h.pluginID(), "0.2.0")
 }
 
-// release is the version serving now.
 func (h *compatHost) release() string {
 	v, _ := activeRelease(h.app, h.pluginID())
 	return v
@@ -318,13 +234,10 @@ func (h *compatHost) active(t *testing.T) *pluginhost.ActivePlugin {
 
 func compatTool(op string) string { return pluginhost.ToolNameFor(compatPluginID, op) }
 
-// call runs one operation through the registry's own dispatch, the seam
-// the host and its tests drive, and answers what came back: the plugin's
-// result, or the refusal's words, and the reason code.
 func (h *compatHost) call(t *testing.T, op string, args map[string]any) (string, string) {
 	t.Helper()
 	if args == nil {
-		args = map[string]any{} // what an identity's call with no arguments is
+		args = map[string]any{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -338,9 +251,6 @@ func (h *compatHost) call(t *testing.T, op string, args map[string]any) (string,
 	return res.Output, res.ReasonCode
 }
 
-// callCancelled starts op, cancels it once the memory text has landed,
-// and answers the error the call ended with. The child the cancel
-// retired is serving again before this returns.
 func (h *compatHost) callCancelled(t *testing.T, op string, args map[string]any, text string) error {
 	t.Helper()
 	pid := h.active(t).SupervisedPid()
@@ -363,7 +273,6 @@ func (h *compatHost) callCancelled(t *testing.T, op string, args map[string]any,
 	return err
 }
 
-// grant ticks the plugin's boxes through the config door the page uses.
 func (h *compatHost) grant(t *testing.T, fields ...string) {
 	t.Helper()
 	changes := map[string]any{}
@@ -375,26 +284,18 @@ func (h *compatHost) grant(t *testing.T, fields ...string) {
 	}
 }
 
-// enterSAFE is the runtime transition an integrity failure takes;
-// leaveSAFE is the test's own way back, production having none.
 func (h *compatHost) enterSAFE() { h.app.enterSafe("sdk compat: the record cannot be trusted") }
 func (h *compatHost) leaveSAFE() { h.app.resetModeForTest() }
 
-// callable says whether op can be called by the identity: neither
-// disabled by the operator nor suspended in SAFE.
 func (h *compatHost) callable(op string) bool {
 	code, _, ok := h.app.toolReg.Unavailable(h.tool(op))
 	return ok && code == ""
 }
 
-// routed is the identity's call of op through tools action=call, which
-// reaches an operation whether or not its author marked it primary.
 func (h *compatHost) routed(op string, args map[string]any) toolStep {
 	return toolStep{"tools", map[string]any{"action": "call", "name": h.tool(op), "args": args}}
 }
 
-// turn is one operator message whose scripted model calls op once and
-// then answers final; it returns the reply.
 func (h *compatHost) turn(t *testing.T, marker, op string, args map[string]any, final string) string {
 	t.Helper()
 	h.provider.use(t, marker, []toolStep{h.routed(op, args)}, final)
@@ -407,9 +308,6 @@ func (h *compatHost) turn(t *testing.T, marker, op string, args map[string]any, 
 	return reply
 }
 
-// turnCancelled is a turn whose model calls op, stopped from the
-// operator's side (CancelTurn) once the memory text has landed. It
-// answers whether CancelTurn found the turn and the error it ended with.
 func (h *compatHost) turnCancelled(t *testing.T, marker, op string, args map[string]any, text string) (bool, error) {
 	t.Helper()
 	pid := h.active(t).SupervisedPid()
@@ -431,8 +329,6 @@ func (h *compatHost) turnCancelled(t *testing.T, marker, op string, args map[str
 	return found, err
 }
 
-// killChild kills the supervised worker from outside, as a crash would,
-// and waits for its replacement to serve.
 func (h *compatHost) killChild(t *testing.T) {
 	t.Helper()
 	pid := h.active(t).SupervisedPid()
@@ -442,15 +338,11 @@ func (h *compatHost) killChild(t *testing.T) {
 	h.awaitChild(t, pid)
 }
 
-// restarts is the supervised child's restart count.
 func (h *compatHost) restarts(t *testing.T) int {
 	t.Helper()
 	return h.active(t).Restarts()
 }
 
-// awaitChild waits for a child other than gone to answer. A call the
-// supervisor refuses as unavailable while it restarts was provably not
-// dispatched, so asking again is not a retry of anything.
 func (h *compatHost) awaitChild(t *testing.T, gone int) {
 	t.Helper()
 	h.await(t, "a new child serves", func() bool {
@@ -479,8 +371,6 @@ func (h *compatHost) await(t *testing.T, what string, ready func() bool) {
 	}
 }
 
-// seedHistory records n operator messages saying said, and one outbox
-// message to a peer that is not the operator's to see.
 func (h *compatHost) seedHistory(t *testing.T, said string, n int, private string) {
 	t.Helper()
 	for i := 0; i < n; i++ {
@@ -493,14 +383,11 @@ func (h *compatHost) seedHistory(t *testing.T, said string, n int, private strin
 	}
 }
 
-// compatMemory is one plugin_memories row as the store holds it.
 type compatMemory struct {
 	text, supersededBy string
 	temp               bool
 }
 
-// memory reads one of the plugin's memories by id; ok is false when the
-// store holds no such row.
 func (h *compatHost) memory(t *testing.T, id string) (compatMemory, bool) {
 	t.Helper()
 	var m compatMemory
@@ -516,7 +403,6 @@ func (h *compatHost) memory(t *testing.T, id string) (compatMemory, bool) {
 	return m, true
 }
 
-// memories is every row the plugin's record holds.
 func (h *compatHost) memories(t *testing.T) map[string]compatMemory {
 	t.Helper()
 	rows, err := h.app.store.DB().Query(`SELECT id, text, superseded_by, temp FROM plugin_memories WHERE plugin_id=?`, h.pluginID())
@@ -541,7 +427,6 @@ func (h *compatHost) memories(t *testing.T) map[string]compatMemory {
 	return out
 }
 
-// memoryByText is the id of the memory holding text, or "".
 func (h *compatHost) memoryByText(t *testing.T, text string) string {
 	t.Helper()
 	for id, m := range h.memories(t) {
@@ -552,22 +437,18 @@ func (h *compatHost) memoryByText(t *testing.T, text string) string {
 	return ""
 }
 
-// lastTurn is the newest turn_metrics row.
 func (h *compatHost) lastTurn(t *testing.T) turnRow {
 	t.Helper()
 	return lastTurnRow(t, h.app.store)
 }
 
-// compatToolRow is one conversation row an operation's call left.
 type compatToolRow struct {
 	kind, outcome, reasonCode string
 }
 
-// toolRows are the rows calls of op left, oldest first.
 func (h *compatHost) toolRows(t *testing.T, op string) []compatToolRow {
 	t.Helper()
-	// A routed call (tools action=call) is recorded as the model emitted
-	// it, under the facade, with the operation's name in its excerpt.
+
 	rows, err := h.app.store.DB().Query(`SELECT kind, outcome, COALESCE(json_extract(details, '$.reason_code'), '') FROM conversations
 		WHERE json_extract(details, '$.tool')=? OR (json_extract(details, '$.tool')='tools' AND instr(content, ?) > 0) ORDER BY turn_seq`, h.tool(op), h.tool(op))
 	if err != nil {

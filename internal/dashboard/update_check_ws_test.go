@@ -21,7 +21,7 @@ func TestUpdateCheckOverWS(t *testing.T) {
 			return &UpdateState{CurrentVersion: "1.0.0", Checking: true, Enabled: true}, nil
 		},
 		GetStats: func() (*StatsResponse, error) {
-			return &StatsResponse{Update: &UpdateState{CurrentVersion: "1.0.0", AvailableVersion: "1.1.0", Enabled: true}}, nil
+			return &StatsResponse{Born: true, Update: &UpdateState{CurrentVersion: "1.0.0", AvailableVersion: "1.1.0", Enabled: true}}, nil
 		},
 	}
 	s := New("127.0.0.1", 0, h)

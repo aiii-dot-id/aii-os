@@ -1,5 +1,3 @@
-//go:build !windows
-
 // Runs only through the unix browser-engine rig (browserengine_test.go,
 // same tag) — this file calls its helpers, so it shares its build row.
 
@@ -38,7 +36,7 @@ try {
   // The frame has not said hello and never will. Every message a host
   // pushes must pass it by.
   for (const msg of [
-    { type: 'status', stats: { name: 'Fixture' } },
+    { type: 'status', stats: { born: true, name: 'Fixture' } },
     { type: 'projects', projects: [] },
     { type: 'work', work: null },
     { type: 'continuity', continuity: { mode: 'normal' } },
@@ -121,7 +119,7 @@ if (window.top !== window) {
     assert(document.querySelector('#slot-rail iframe') !== null, 'rig: the section was not mounted');
     await until(() => window.__bridges === 1);
     assert(window.__bridges === 1, 'rig: the section said hello and got ' + window.__bridges + ' bridges');
-    sockets[0].recv({ type: 'status', stats: { name: 'Fixture' } });
+    sockets[0].recv({ type: 'status', stats: { born: true, name: 'Fixture' } });
     assert(window.__published >= 1, 'rig: the status never reached the section, so its fault was never tried');
     assert(S.stats && S.stats.name === 'Fixture',
       'A SECTION STOPPED THE FRAME: a section whose bridge throws ended the handling of a status message (' + (window.__thrown || 'no throw seen') + ')');

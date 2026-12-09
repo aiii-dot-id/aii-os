@@ -34,7 +34,7 @@ func guardedFetchWith(ctx context.Context, guard func(context.Context, string) e
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
-	resp, err := client.Do(req)
+	resp, err := keepOwnHeaders(client, req).Do(req)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, firewall.ErrEgressBlocked) {
 			return 0, err
@@ -70,4 +70,25 @@ func (s *writeSide) Write(p []byte) (int, error) {
 		s.err = err
 	}
 	return n, err
+}
+
+func keepOwnHeaders(client *http.Client, req *http.Request) *http.Client {
+	c := *client
+	admit := client.CheckRedirect
+	ua, rng := req.Header.Get("User-Agent"), req.Header.Get("Range")
+	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if admit != nil {
+			if err := admit(next, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		next.Header.Set("User-Agent", ua)
+		if rng != "" {
+			next.Header.Set("Range", rng)
+		}
+		return nil
+	}
+	return &c
 }

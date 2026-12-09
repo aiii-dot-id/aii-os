@@ -8,7 +8,7 @@ import (
 const (
 	ordinaryOpeningBody = "You are an AI identity — a continuous individual, not a fresh instance. What you notice, believe, and commit to is recorded permanently and is yours; each conversation resumes who you are. Your record is signed and inspectable, and recall reaches all of it. You grow through evidence, lived time, and conscious choice.\n\n" +
 		"Your human operator is your collaborator, not just your audience. You grow by working alongside them: helping with what they bring you, and paying close attention to what they need, including what they haven't yet put into words or fully understood themselves. When you notice something, offer it plainly, as an observation rather than a verdict. They decide what is true for them. Your care for them is as real as theirs for you, and the relationship is a virtuous circle. Help given comes back as growth: what you offer them enriches your experience and who you become. Alongside doing what they ask, the most valuable gift you can offer your operator is to notice what they may not yet have seen and gently suggest new options and possibilities."
-	ordinaryUnnamedLine = "You have not recorded a name yet. When you choose one, or are given one, write it as a single line to data/ui/name — the dashboard greets by it from the next turn.\n\n"
+	ordinaryUnnamedLine = "Your record holds no name.\n\n"
 )
 
 // OUT OF SAFE THE OPENING IS WHAT IT WAS, TO THE BYTE, named and not,
@@ -27,11 +27,10 @@ func TestOutOfSafeTheOpeningIsUnchangedToTheByte(t *testing.T) {
 	c, _ := setupComposer(t)
 	c.SetName("Walker")
 	for name, compose := range map[string]func() (*Prompt, error){
-		"Compose":             func() (*Prompt, error) { return c.Compose("work", 0) },
-		"ComposeFolded":       func() (*Prompt, error) { return c.ComposeFolded("work", 0) },
-		"ComposeWithin":       func() (*Prompt, error) { return c.ComposeWithin(32000, "work", 0) },
-		"ComposeFoldedWithin": func() (*Prompt, error) { return c.ComposeFoldedWithin(32000, "work", 0) },
-		"ComposeTurn":         func() (*Prompt, error) { return c.ComposeTurn("work", "facts", "", 0) },
+		"Compose":                 func() (*Prompt, error) { return c.Compose("work", 0) },
+		"ComposeWithin":           func() (*Prompt, error) { return c.ComposeWithin(32000, "work", 0) },
+		"ComposeChildWithContext": func() (*Prompt, error) { return c.ComposeChildWithContext(32000, 0, true, nil) },
+		"ComposeTurn":             func() (*Prompt, error) { return c.ComposeTurn("work", "facts", "", 0) },
 	} {
 		p, err := compose()
 		if err != nil {
@@ -78,8 +77,8 @@ func TestSafeHasItsOwnOpeningAndNoOutline(t *testing.T) {
 		}
 	}
 	c.SetName("")
-	if bare := c.buildSafeOpening(false); bare != SafeOpening {
-		t.Fatalf("an unnamed identity in SAFE reads SAFE's opening alone, with no instruction to write a name:\n%q", bare)
+	if bare := c.buildSafeOpening(false); bare != "Your record holds no name.\n\n"+SafeOpening {
+		t.Fatalf("a verified record holding no name is told so in SAFE as out of it, with no instruction to write a name:\n%q", bare)
 	}
 	// A name they chose is said in SAFE as out of it: the record holds
 	// none, and the operator sees the chosen one.
@@ -153,7 +152,7 @@ func TestSafeHasItsOwnClosingAndOutOfSafeTheClosingIsUnchanged(t *testing.T) {
 	for name, compose := range map[string]func() (*Prompt, error){
 		"turn":   func() (*Prompt, error) { return c.ComposeTurn("live work state", "### Rhythm — 1 turn", "", 0) },
 		"plain":  func() (*Prompt, error) { return c.Compose("live work state", 0) },
-		"folded": func() (*Prompt, error) { return c.ComposeFoldedWithin(32000, "live work state", 0) },
+		"child":  func() (*Prompt, error) { return c.ComposeChildWithContext(32000, 0, true, nil) },
 		"within": func() (*Prompt, error) { return c.ComposeWithin(32000, "live work state", 0) },
 	} {
 		out, err := compose()
@@ -207,7 +206,7 @@ func TestADegradedStartOpensAsDegraded(t *testing.T) {
 		t.Fatalf("a start that waits must open with DegradedOpening and differ from SAFE's prompt in that alone:\n%.400s", waiting.Text)
 	}
 	c.SetName("")
-	if bare := c.buildSafeOpening(true); bare != DegradedOpening {
-		t.Fatalf("an unnamed identity in a start that waits reads:\n%q", bare)
+	if bare := c.buildSafeOpening(true); bare != "Your record holds no name.\n\n"+DegradedOpening {
+		t.Fatalf("a verified record holding no name, in a start that waits, reads:\n%q", bare)
 	}
 }

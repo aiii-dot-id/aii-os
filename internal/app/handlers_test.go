@@ -240,7 +240,7 @@ func TestAnAddFromAnOlderListDoesNotPutBackARemovedRoot(t *testing.T) {
 
 func TestSubstratePathsStillRefuse(t *testing.T) {
 	a, _ := newSandboxApp(t)
-	if err := a.changeSandboxRoot(filepath.Dir(a.cfg.Identity.LedgerPath), true); err == nil {
+	if err := a.changeSandboxRoot(filepath.Dir(a.configSnapshot().Identity.LedgerPath), true); err == nil {
 		t.Fatal("the structural wall must refuse exposing the identity substrate — a wall, not a ceremony")
 	}
 }

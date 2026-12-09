@@ -41,6 +41,8 @@ func (a *App) acquireTurnOr(ctx context.Context, wake <-chan struct{}) (bool, er
 }
 
 func (a *App) turnTaken() {
+
+	a.voiceReplyShown.Store(false)
 	rel := a.fg.Acquire("turn")
 	a.turnMu.Lock()
 	if a.turnFgRelease != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,8 +20,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 )
 
-// heldSlot makes plugins/<id> under dir with a package file in it, marked
-// or not, and returns the package's path as the scan would name it.
 func heldSlot(t *testing.T, dir, id string, marked bool) string {
 	t.Helper()
 	slot := filepath.Join(dir, "plugins", id)
@@ -39,8 +38,6 @@ func heldSlot(t *testing.T, dir, id string, marked bool) string {
 	return pkg
 }
 
-// serves makes id answered by an activation of the given runtime, as the
-// commit of a start leaves it.
 func serves(a *App, id, runsAs string) {
 	a.pluginMu.Lock()
 	defer a.pluginMu.Unlock()
@@ -50,12 +47,6 @@ func serves(a *App, id, runsAs string) {
 	a.activeMeta[id] = activePkgMeta{owner: &pluginhost.Activation{ID: id, Plugin: &pluginhost.ActivePlugin{ID: id, Runtime: runsAs}}}
 }
 
-// THE HOLD IS ASKED WHERE EVERY START IS ASKED, AND IT HOLDS A START AS A
-// NATIVE PROGRAM ONLY. The policy's one question keeps a marked native
-// package off and says what its signed package says; a module in a marked
-// slot and a native package with no mark (installed before the hold
-// existed, or copied in by hand) are answered as they always were. A
-// module that serves exempts nothing; a native release that serves does.
 func TestThePolicyHoldsAMarkedNativePackageAndNothingElse(t *testing.T) {
 	dir := t.TempDir()
 	const id = "org.example.engine"
@@ -85,29 +76,22 @@ func TestThePolicyHoldsAMarkedNativePackageAndNothingElse(t *testing.T) {
 	if ok, why := pol.Allows(ev(unmarked, true)); !ok {
 		t.Fatalf("a native package with no mark, installed before the hold or copied in by hand, starts as it did: %q", why)
 	}
-	// The level is asked first and keeps its own words and requirement.
+
 	none := a.startRefusal("none", 0, ev(marked, true))
 	if none == nil || none.Requirement != startNeedsLevel {
 		t.Fatalf("under autoload none the level is what is unmet: %+v", none)
 	}
 
-	// A MODULE THAT SERVES EXEMPTS NOTHING: the native release that would
-	// replace it is this plugin's first start as a native program.
 	serves(a, id, "wasm_component")
 	if ok, why := pol.Allows(ev(marked, true)); ok || why != words {
 		t.Fatalf("a native candidate started beside the module it replaces, with no Start: allowed=%v %q", ok, why)
 	}
-	// A native release that serves is never stopped by the mark: an update
-	// from one native release to another, and a mark made by hand beside a
-	// running native plugin, are both answered yes.
+
 	serves(a, id, "native_t3_component")
 	if ok, why := pol.Allows(ev(marked, true)); !ok {
 		t.Fatalf("the mark stopped a native plugin that serves: %q", why)
 	}
 
-	// And what serves is not a start at all: the very package that
-	// answers now is never stopped by a mark made beside it, whatever it
-	// runs as.
 	sameBytes := ev(marked, true)
 	sameBytes.PackageHash, sameBytes.ManifestHash = "sha256:these", "sha256:manifest"
 	a.pluginMu.Lock()
@@ -122,15 +106,13 @@ func TestThePolicyHoldsAMarkedNativePackageAndNothingElse(t *testing.T) {
 		t.Fatal("other bytes, native, were started beside a module that serves")
 	}
 
-	// The mark itself: there, not there, and not readable.
 	if !heldMark(filepath.Dir(marked)) || heldMark(filepath.Dir(unmarked)) {
 		t.Fatal("the mark is read from the slot")
 	}
 	if !heldMark("no\x00such") {
 		t.Fatal("a mark that cannot be read does not hold: the hold fails open")
 	}
-	// And whose it is: a second writer finds the first one's mark and
-	// claims nothing, so a failed attempt can take back only its own.
+
 	if wrote, err := writeHeldMark(filepath.Dir(unmarked)); !wrote || err != nil {
 		t.Fatalf("a first mark is the writer's own: wrote=%v %v", wrote, err)
 	}
@@ -139,13 +121,6 @@ func TestThePolicyHoldsAMarkedNativePackageAndNothingElse(t *testing.T) {
 	}
 }
 
-// INSTALL HOLDS A PLUGIN'S FIRST START AS A NATIVE PROGRAM, whatever its
-// slot held before. What Install has fetched is read from the signed
-// package: a native package lands with the mark already beside it unless a
-// native release of that plugin serves; a WASM module lands alone, as
-// before. A package that does not verify, or verifies as another plugin
-// than the catalog entry it was fetched for, is refused before any slot
-// exists for it.
 func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 	dir := t.TempDir()
 	roots, nativePkg := componentSetsPackage(t, "1.0.0", fullSet, smallSet)
@@ -153,8 +128,7 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The fixture is what the test says it is: a package that verifies
-	// under these roots and whose signed manifest runs natively here.
+
 	res, err := pluginhost.Verify(nativePkg, &pluginhost.Options{Roots: roots})
 	if err != nil {
 		t.Fatalf("the native fixture does not verify: %v", err)
@@ -177,7 +151,7 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 	catDir, _, root := signedCatalogDir(t, dir, plugincatalog.Index{Version: 1, Plugins: []plugincatalog.CatalogEntry{
 		entry(componentSetsID, "T3", here, arch, nativeRaw),
 		entry(moduleID, "T0", "*", "*", moduleRaw),
-		// An entry under one name whose package is signed as another plugin.
+
 		entry(otherID, "T3", here, arch, nativeRaw),
 		entry(junkID, "T1", "*", "*", junkRaw),
 	}})
@@ -193,7 +167,7 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 		}
 		return strings.Join(names, ",")
 	}
-	// fresh is an App in a new, empty install directory.
+
 	fresh := func(t *testing.T) *App {
 		t.Helper()
 		t.Chdir(t.TempDir())
@@ -203,7 +177,7 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 		a.pkgFetch = loopbackFetcher()
 		return a
 	}
-	// installedBefore puts an earlier release's package in the slot.
+
 	installedBefore := func(t *testing.T) {
 		t.Helper()
 		slot := filepath.Join("plugins", componentSetsID)
@@ -221,7 +195,7 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 		}
 	}
 	nativeFile := componentSetsID + "-1.0.0.aiiospkg"
-	heldNative := nativeFile + "," + heldFile // the slot's entries, in name order
+	heldNative := nativeFile + "," + heldFile
 
 	t.Run("a first install", func(t *testing.T) {
 		a := fresh(t)
@@ -234,6 +208,95 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 			t.Fatalf("a module is placed alone, as it always was, got %s", got)
 		}
 	})
+	t.Run("a press held to one release and retried leaves the held release as it is", func(t *testing.T) {
+		a := fresh(t)
+		entry, pkg, err := a.catalog.Current().Select(componentSetsID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := &recordedRelease{version: entry.Version, sha256: strings.TrimPrefix(pkg.SHA256, "sha256:")}
+		if err := a.installFromCatalog(context.Background(), componentSetsID, want); err != nil {
+			t.Fatalf("the first press: %v", err)
+		}
+		placed := filepath.Join("plugins", componentSetsID, nativeFile)
+		before, err := os.Stat(placed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.pkgFetch = func(context.Context, string, io.Writer) (int64, error) {
+			t.Error("THE RETRY FETCHED THE RELEASE AGAIN")
+			return 0, errors.New("no second fetch")
+		}
+		emptyDir, _, emptyRoot := signedCatalogDir(t, t.TempDir(), plugincatalog.Index{Version: 1})
+		a.catalog.Open(emptyDir, "", emptyRoot, nil)
+		if cur := a.catalog.Current(); cur != nil {
+			if _, _, err := cur.Select(componentSetsID); err == nil {
+				t.Fatal("rig: the refreshed catalog still offers the release")
+			}
+		}
+		if err := a.installFromCatalog(context.Background(), componentSetsID, want); err != nil {
+			t.Fatalf("the retried press, after the catalog changed, did not answer as installed: %v", err)
+		}
+		if got := slotOf(componentSetsID); got != heldNative {
+			t.Fatalf("the retry changed the held slot: %s; want %s", got, heldNative)
+		}
+		other := &recordedRelease{version: "2.0.0", sha256: want.sha256}
+		if err := a.installFromCatalog(context.Background(), componentSetsID, other); err == nil {
+			t.Fatal("a release that is not installed was answered as installed with no offer")
+		}
+		if after, err := os.Stat(placed); err != nil || !after.ModTime().Equal(before.ModTime()) {
+			t.Fatalf("the retry placed the package again: %v", err)
+		}
+		if got, err := fileSHA256(placed); err != nil || got != want.sha256 {
+			t.Fatalf("the slot does not hold the release pressed: %s, %v", got, err)
+		}
+	})
+
+	t.Run("a versionless record fetches nothing and is not answered as installed", func(t *testing.T) {
+		a := fresh(t)
+		_, pkg, err := a.catalog.Current().Select(componentSetsID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.pkgFetch = func(context.Context, string, io.Writer) (int64, error) {
+			t.Error("A VERSIONLESS RECORD FETCHED THE RELEASE")
+			return 0, errors.New("no fetch")
+		}
+		bare := strings.TrimPrefix(pkg.SHA256, "sha256:")
+		err = a.installFromCatalog(context.Background(), componentSetsID, &recordedRelease{sha256: bare, restore: true})
+		if err == nil {
+			t.Fatal("a versionless record was answered as installed")
+		}
+		var other *catalogOffersOther
+		if !errors.As(err, &other) {
+			t.Fatalf("a versionless record is not answered as offering something other: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join("plugins", componentSetsID, nativeFile)); err == nil {
+			t.Fatal("a versionless record placed the package")
+		}
+	})
+
+	t.Run("a recorded digest in another case still places the release", func(t *testing.T) {
+		a := fresh(t)
+		entry, pkg, err := a.catalog.Current().Select(componentSetsID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bare := strings.TrimPrefix(pkg.SHA256, "sha256:")
+		upper := strings.ToUpper(bare)
+		if upper == bare {
+			t.Fatal("rig: the fixture's digest has no letters whose case can differ")
+		}
+		want := &recordedRelease{version: entry.Version, sha256: upper, restore: true}
+		if err := a.installFromCatalog(context.Background(), componentSetsID, want); err != nil {
+			t.Fatalf("a record whose digest differs only in case was refused: %v", err)
+		}
+		placed := filepath.Join("plugins", componentSetsID, nativeFile)
+		if got, err := fileSHA256(placed); err != nil || got != bare {
+			t.Fatalf("the slot does not hold the recorded release: %s, %v", got, err)
+		}
+	})
+
 	t.Run("a module that serves is updated to a native release", func(t *testing.T) {
 		a := fresh(t)
 		installedBefore(t)
@@ -245,7 +308,7 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 	})
 	t.Run("a slot whose package never ran takes a native release", func(t *testing.T) {
 		a := fresh(t)
-		installedBefore(t) // kept off by the level, unverified or a duplicate: nothing serves
+		installedBefore(t)
 		install(t, a, componentSetsID)
 		if got := slotOf(componentSetsID); got != heldNative {
 			t.Fatalf("a native release over a package that never ran is held, got %s", got)
@@ -307,7 +370,7 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 		if got := slotOf(componentSetsID); got != "" {
 			t.Fatalf("a native program was placed where it could not be held: %s", got)
 		}
-		if m, _ := filepath.Glob(filepath.Join("plugins", ".download-*")); len(m) != 0 {
+		if m := stagingLeftovers("."); len(m) != 0 {
 			t.Fatalf("the refused install left its download behind: %v", m)
 		}
 	})
@@ -332,11 +395,6 @@ func TestInstallHoldsANativeProgramAndLeavesAModuleAsItWas(t *testing.T) {
 	})
 }
 
-// nativeByDir is the facility's runtime for a slot of made-up bytes: every
-// package verifies as the plugin its directory names and, unless its file
-// is the one named module, as a native program signed for one capability;
-// starting it is counted and adopted into the application's view, as the
-// real commit does.
 type nativeByDir struct {
 	*auditDiscoveryRuntime
 	module string
@@ -347,8 +405,6 @@ func (r nativeByDir) Verify(_ context.Context, pkg string) (pluginfacility.Evide
 		Tier: "T3", Native: filepath.Base(pkg) != r.module, Capabilities: []string{"fs.private"}}, nil
 }
 
-// heldRig is an App over a real scan of plugins/ in dir and a facility
-// driven by rt, with nothing else running: the test asks for each scan.
 func heldRig(t *testing.T, dir, module string) (a *App, f *pluginfacility.Facility, rt *auditDiscoveryRuntime, scan func()) {
 	t.Helper()
 	t.Chdir(dir)
@@ -362,11 +418,6 @@ func heldRig(t *testing.T, dir, module string) (a *App, f *pluginfacility.Facili
 	return a, f, rt, func() { f.Rescan(a.pluginPolicy(*a.cfg, packagefmt.TierT1, false)) }
 }
 
-// AN UPDATE THAT TURNS A MODULE INTO A NATIVE PROGRAM WAITS FOR START. The
-// module serves; Install places the native release with its mark (as the
-// install test shows it does) in place of the module's package. The scan
-// does not start the native release beside the module: the module, whose
-// package is gone, stops, and the plugin says not started until Start.
 func TestAnUpdateOfAModuleToANativeReleaseWaitsForStart(t *testing.T) {
 	dir := t.TempDir()
 	const id = "org.example.engine"
@@ -375,8 +426,6 @@ func TestAnUpdateOfAModuleToANativeReleaseWaitsForStart(t *testing.T) {
 	scan()
 	auditDiscoveryWait(t, "the module to serve", func() bool { return rt.starts.Load() == 1 && a.activePlugin(id) != nil })
 
-	// What Install leaves of the update: the mark, then the native
-	// release, and the module's package gone.
 	slot := filepath.Join("plugins", id)
 	if _, err := writeHeldMark(slot); err != nil {
 		t.Fatal(err)
@@ -447,12 +496,11 @@ func TestAHeldPluginsRowFromInstallToStarted(t *testing.T) {
 	if err := a.RetryPlugin(id); !errors.As(err, &refusal) || refusal.Requirement != startNeedsOperator {
 		t.Fatalf("Try again on a held plugin is answered with what it waits on: %v", err)
 	}
-	scan() // another pass: a reload, the directory watch, a retry
+	scan()
 	if rt.starts.Load() != 0 {
 		t.Fatal("another pass started a held plugin")
 	}
 
-	// Start is taken; no scan has run yet. The row says starting.
 	if err := a.StartPlugin(id); err != nil {
 		t.Fatal(err)
 	}
@@ -475,10 +523,6 @@ func TestAHeldPluginsRowFromInstallToStarted(t *testing.T) {
 	}
 }
 
-// IN SAFE A MARKED SLOT NOTHING HAS SCANNED IS NOT OFFERED AS AN INSTALL.
-// A boot that stopped in SAFE scans nothing and cannot verify a package,
-// so it cannot show what a held plugin is signed for and offers no Start:
-// the row says SAFE holds it. Outside SAFE the same row is the scan's.
 func TestInSafeAHeldPluginsRowSaysSafeHoldsIt(t *testing.T) {
 	dir := t.TempDir()
 	const held, module = "org.example.engine", "org.example.module"
@@ -488,7 +532,7 @@ func TestInSafeAHeldPluginsRowSaysSafeHoldsIt(t *testing.T) {
 		{ID: module, Version: "1.0.0", Tier: "T1", Summary: "runs", Packages: portable},
 	}})
 	heldSlot(t, dir, held, true)
-	heldSlot(t, dir, module, true) // a mark beside a module that runs changes nothing of its row
+	heldSlot(t, dir, module, true)
 	t.Chdir(dir)
 	a := &App{}
 	a.catalog.Open(catDir, "", root, nil)
@@ -515,10 +559,6 @@ func TestInSafeAHeldPluginsRowSaysSafeHoldsIt(t *testing.T) {
 	}
 }
 
-// nativeByWord is the application's own runtime with one word changed:
-// that a package runs as a native program on this host. Everything else is
-// real, so a package it calls native is verified, started, registered and
-// stopped exactly as the application does those.
 type nativeByWord struct{ pluginRuntime }
 
 func (r nativeByWord) Verify(ctx context.Context, pkg string) (pluginfacility.Evidence, error) {
@@ -527,11 +567,6 @@ func (r nativeByWord) Verify(ctx context.Context, pkg string) (pluginfacility.Ev
 	return ev, err
 }
 
-// A HELD NATIVE PLUGIN STARTS ONLY AT THE OPERATOR'S START, in the running
-// application: a restart finds it still held at boot, the identity's tool
-// list has nothing of it, another pass leaves it not started, and the Start
-// action on the dashboard's door starts it. A native plugin installed
-// before the hold existed has no mark and starts at boot as it always did.
 func TestAHeldNativePluginStartsOnlyAtTheOperatorsStart(t *testing.T) {
 	dir := catalogInstallDir(t)
 	const held, before = "org.example.engine", "org.example.before"
@@ -565,7 +600,6 @@ func TestAHeldNativePluginStartsOnlyAtTheOperatorsStart(t *testing.T) {
 		return ok
 	}
 
-	// At boot: what was installed before the hold starts; what is held does not.
 	waitUntil(t, func() bool { return offered(before) }, "the plugin with no mark to start at boot")
 	waitUntil(t, func() bool { return len(app.pluginFacility().Skips()) == 1 }, "the held plugin to be kept off")
 	notStarted := func(when string) {
@@ -581,8 +615,6 @@ func TestAHeldNativePluginStartsOnlyAtTheOperatorsStart(t *testing.T) {
 	}
 	notStarted("at boot")
 
-	// Its card says what the signed package says: the responder is signed
-	// for no capability.
 	words := fmt.Sprintf(nativeHoldWords, "nothing")
 	var card *dashboard.PluginPendingView
 	for _, v := range app.pluginPendingViews() {
@@ -594,11 +626,9 @@ func TestAHeldNativePluginStartsOnlyAtTheOperatorsStart(t *testing.T) {
 		t.Fatalf("the held plugin's card is typed not started and carries the host's sentence: %+v", card)
 	}
 
-	// Another pass asks the same question.
 	app.pluginFacility().Rescan(app.pluginPolicy(app.configSnapshot(), packagefmt.TierT0, false))
 	notStarted("after another pass")
 
-	// The operator's Start, through the dashboard's own door.
 	act := app.buildLiveHandler().PluginAct
 	if err := act(dashboard.PluginAction{Action: "start", ID: held}); err != nil {
 		t.Fatalf("start: %v", err)
@@ -615,11 +645,10 @@ func TestAHeldNativePluginStartsOnlyAtTheOperatorsStart(t *testing.T) {
 	}
 }
 
-// A MARK THAT CANNOT BE REMOVED IS SAID, AND THE PLUGIN STAYS HELD.
 func TestAStartThatCannotRemoveTheMarkSaysSoAndStaysHeld(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const id = "org.example.engine"
-	// A mark that is a directory with something in it cannot be removed.
+
 	stuck := filepath.Join("plugins", id, heldFile, "in the way")
 	if err := os.MkdirAll(stuck, 0o750); err != nil {
 		t.Fatal(err)

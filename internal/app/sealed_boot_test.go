@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiii-dot-id/aii-os/internal/continuity"
+	"github.com/aiii-dot-id/aii-os/internal/continuity/continuitytest"
+	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 	"github.com/aiii-dot-id/aii-os/internal/genesis"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
 	"github.com/aiii-dot-id/aii-os/internal/store"
@@ -19,8 +22,7 @@ import (
 
 func TestRuntimeWitnessRefusalPreservesHealthyRestart(t *testing.T) {
 	f := newSealedFixture(t)
-	// The same fake platform that the fixture explicitly trusts by file
-	// cannot make itself trusted merely by becoming the download response.
+
 	f.cfg.Witness.PlatformPubkeyPath = ""
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(f.platform.Env)
@@ -45,7 +47,7 @@ func TestRuntimeWitnessRefusalPreservesHealthyRestart(t *testing.T) {
 	appendFixtureEvent(t, app, f.keyPath, "life_after_refused_manifest")
 	last := app.ledger.LastSeq()
 	stopApp(t, app)
-	// Reopen through the real boot verifier, not an alternate test reader.
+
 	restarted := New(f.cfg)
 	if err := startLiveForTest(restarted); err != nil {
 		t.Fatalf("restart after manifest refusal: %v", err)
@@ -60,13 +62,6 @@ func TestRuntimeWitnessRefusalPreservesHealthyRestart(t *testing.T) {
 	appendFixtureEvent(t, restarted, f.keyPath, "life_after_restart")
 }
 
-// sealed_boot_test.go — the whole thing, end to end: an identity anchors
-// with a witness the platform vouches for, the key is persisted beside
-// the ledger, the head seals the record into a segment, the next boot
-// verifies the segment under the persisted key and runs; without the
-// key the same boot is SAFE; and a maintenance snapshot of a sealed
-// ledger is whole, restores, and verifies on its own.
-
 type sealedFixture struct {
 	dir, keyPath, ledgerPath, dbPath string
 	platform                         *witnesstest.Platform
@@ -77,21 +72,30 @@ type sealedFixture struct {
 func newSealedFixture(t *testing.T) *sealedFixture {
 	t.Helper()
 	dir := t.TempDir()
+	return newSealedFixtureIn(t, dir, dir)
+}
+
+func newPrivateSealedFixture(t *testing.T) *sealedFixture {
+	t.Helper()
+	home, data := privateFixtureHome(t)
+	return newSealedFixtureIn(t, home, data)
+}
+
+func newSealedFixtureIn(t *testing.T, home, dir string) *sealedFixture {
+	t.Helper()
 	keyPath, ledgerPath, dbPath := birthFixture(t, dir, "Sealed")
 	buildPriorProjection(t, ledgerPath, dbPath)
 	platform := witnesstest.NewPlatform(t)
 	fw := witnesstest.NewWitness(t, platform)
-	cfg := safebootConfig(t, dir, "Sealed", keyPath, ledgerPath, dbPath)
+	cfg := safebootConfig(t, home, "Sealed", keyPath, ledgerPath, dbPath)
 	cfg.Witness = WitnessConfig{URL: fw.URL(), IntervalEvents: 1, PlatformPubkeyPath: platform.WriteEnv(t, dir)}
 	return &sealedFixture{dir: dir, keyPath: keyPath, ledgerPath: ledgerPath, dbPath: dbPath, platform: platform, witness: fw, cfg: cfg}
 }
 
-// bootAndAnchor boots the identity, runs one anchor pass and stops it,
-// leaving a sealed record on disk.
 func (f *sealedFixture) bootAndAnchor(t *testing.T) uint64 {
 	t.Helper()
 	app := New(f.cfg)
-	if err := startLiveForTest(app); err != nil {
+	if err := startLiveSingleAnchorForTest(app); err != nil {
 		t.Fatalf("boot: %v", err)
 	}
 	if reason, safe := app.SafeMode(); safe {
@@ -130,9 +134,6 @@ func TestASealedRecordBootsUnderThePersistedWitnessKey(t *testing.T) {
 		t.Fatalf("no segment through the head: %v", err)
 	}
 
-	// The next boot verifies the segment under the persisted key and
-	// runs; the projection it rebuilds carries the receipt; the ledger
-	// keeps appending onto the empty tail.
 	app := New(f.cfg)
 	if err := startLiveForTest(app); err != nil {
 		t.Fatalf("second boot: %v", err)
@@ -175,7 +176,15 @@ func TestASealedRecordWithoutItsWitnessKeyBootsSafe(t *testing.T) {
 }
 
 func TestASnapshotOfASealedRecordIsWholeAndVerifiesOnItsOwn(t *testing.T) {
-	f := newSealedFixture(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(home, "data")
+	if err := fileperm.MkdirOwnerOnly(data); err != nil {
+		t.Fatal(err)
+	}
+	f := newSealedFixtureIn(t, home, data)
 	head := f.bootAndAnchor(t)
 
 	app := New(f.cfg)
@@ -184,19 +193,34 @@ func TestASnapshotOfASealedRecordIsWholeAndVerifiesOnItsOwn(t *testing.T) {
 	}
 	defer stopApp(t, app)
 	cfg := app.configSnapshot()
-	maintenancePass(t, app)
-	snaps := backupFiles(t, app.backupsDir(cfg))
-	if len(snaps) != 1 {
-		t.Fatalf("%d snapshots, want 1 (%v)", len(snaps), snaps)
+	door := continuityDoor(app)
+	file, _, err := door.EscrowCreate([]byte(newMachinePass))
+	if err != nil {
+		t.Fatal(err)
 	}
-	snap := filepath.Join(app.backupsDir(cfg), snaps[0])
+	if _, err := door.EscrowCheck(file, []byte(newMachinePass)); err != nil {
+		t.Fatal(err)
+	}
+	maintenancePass(t, app)
+	snaps := door.View().Snapshots
+	if len(snaps) != 1 || !snaps[0].Encrypted {
+		t.Fatalf("expected encrypted snapshot: %+v", snaps)
+	}
+	key, err := os.ReadFile(continuity.SnapshotKeyPath(cfg.Identity.KeyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer continuitytest.Wipe(key)
+	snap := filepath.Join(t.TempDir(), "set")
+	if err := continuitytest.OpenSnapshot(filepath.Join(app.backupsDir(cfg), snaps[0].Name), key, snap); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"segment-1-" + itoa(head) + ".jsonl.gz", "ledger.jsonl", "SHA256SUMS", filepath.Join("witness-keys", f.witness.KeyID+".json")} {
 		if _, err := os.Stat(filepath.Join(snap, name)); err != nil {
 			t.Fatalf("the snapshot lacks %s", name)
 		}
 	}
-	// On its own: the keys in the snapshot, the pinned root replaced by
-	// the platform that signed them, no running identity.
+
 	heads, err := witness.LoadHeadVerifier(snap, f.platform.Env)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +229,7 @@ func TestASnapshotOfASealedRecordIsWholeAndVerifiesOnItsOwn(t *testing.T) {
 	if err != nil || uint64(n) != head || heads.Verified() != 1 {
 		t.Fatalf("snapshot verification: n=%d verified=%d err=%v", n, heads.Verified(), err)
 	}
-	// And it restores: replay reads the segment beside the tail copy.
+
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "restore.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +247,6 @@ func TestASnapshotOfASealedRecordIsWholeAndVerifiesOnItsOwn(t *testing.T) {
 	}
 }
 
-// refusingMinter is a system.witnessed mint that does not land.
 type refusingMinter struct{}
 
 func (refusingMinter) MintWitnessed(witness.WitnessReceipt, string) (*ledger.Event, error) {
@@ -236,8 +259,7 @@ func TestBootMintsTheWitnessReceiptKeptBesideTheLedger(t *testing.T) {
 	if err := startLiveForTest(app); err != nil {
 		t.Fatal(err)
 	}
-	// One anchor pass over this identity's own record and store whose
-	// mint does not land.
+
 	unminted := witness.NewAnchorer(witness.New(f.witness.URL(), ""), app.ledger, witness.AsIdentityKey(app.keyPair),
 		app.store, app.store, refusingMinter{}, 1, f.cfg.Witness.PlatformPubkeyPath)
 	if err := unminted.CheckAndAnchor(); err == nil {

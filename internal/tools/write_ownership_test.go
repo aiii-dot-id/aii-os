@@ -179,7 +179,7 @@ func TestAStoppedCopySaysWhatItsDestinationHolds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			n, _, err := copyFile(&stopAfter{Context: context.Background(), n: c.stopAt}, from, to, 0o600, c.dst == "", nil)
+			n, _, err := copyFile(&stopAfter{Context: context.Background(), n: c.stopAt}, from, to, c.dst == "", nil)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("the stop is not the error's cause: %v", err)
 			}
@@ -196,7 +196,7 @@ func TestAStoppedCopySaysWhatItsDestinationHolds(t *testing.T) {
 			if rerr != nil || int64(len(got)) != n || string(got) != c.src[:n] {
 				t.Fatalf("to holds %d bytes (%v), the copy reported %d", len(got), rerr, n)
 			}
-			want := fmt.Sprintf("%s %s and holds %d of the %d bytes of %s", to, c.effect, n, len(c.src), from)
+			want := fmt.Sprintf("to %s and holds %d of the %d bytes of file_path", c.effect, n, len(c.src))
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("the error must say what the destination holds:\n got %v\nwant …%s", err, want)
 			}

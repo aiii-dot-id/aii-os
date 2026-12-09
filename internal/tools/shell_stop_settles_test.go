@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -23,6 +22,7 @@ import (
 func TestACommandStoppedWithItsTurnLeavesNoProcessBehind(t *testing.T) {
 	home := t.TempDir()
 	st := &ShellTool{timeout: 60 * time.Second, sandbox: home}
+	t.Cleanup(func() { _, _ = st.left.end(0) })
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go func() {
@@ -58,19 +58,26 @@ func TestACommandStoppedWithItsTurnLeavesNoProcessBehind(t *testing.T) {
 		if perr != nil {
 			t.Fatalf("could not read a pid from %q", line)
 		}
+		// A number not above 1 cannot be this test's process (0 and -1 name
+		// a group or every process to a signal call, 1 is the system's
+		// first process): it fails here, before any signal call.
+		if pid <= 1 {
+			t.Fatalf("the shell gave the %s the number %d, which cannot be this test's process", who, pid)
+		}
 		found++
 		// Gone is the passing answer (shellProcess finds it by the number
 		// the shell gave it). One grace beat for the kernel to reap.
+		// Nothing is signalled by that number: nothing shows the process
+		// it names is still the test's, so one that outlives the stop
+		// fails the test and ends by itself (sleep 120).
 		deadline := time.Now().Add(3 * time.Second)
 		for {
-			host, alive := shellProcess(t, st, pid)
+			_, alive := shellProcess(t, st, pid)
 			if !alive {
 				break
 			}
 			if time.Now().After(deadline) {
-				// Not Fatalf: the other one must be looked for too, and
-				// neither may be left running in the suite.
-				_ = syscall.Kill(host, syscall.SIGKILL)
+				// Not Fatalf: the other one must be looked for too.
 				t.Errorf("the %s (%d) outlived the stop", who, pid)
 				break
 			}

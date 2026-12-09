@@ -124,6 +124,32 @@ func probeKey(e providerEntry) string {
 	return string(hash[:])
 }
 
+func (a *App) cachedProviderProbes(reg *providerRegistry) (fresh map[string]providerProbe, unchanged map[string]bool) {
+	_, kept := a.modelListBounds()
+	now := time.Now()
+	a.providers.runtime.mu.Lock()
+	defer a.providers.runtime.mu.Unlock()
+	fresh = make(map[string]providerProbe, len(reg.Providers))
+	for _, e := range reg.Providers {
+		if !chatProvider(e) {
+			continue
+		}
+		st, ok := a.providers.runtime.provStatus[e.Name]
+		if !ok || st.key != probeKey(e) {
+			continue
+		}
+		if now.Sub(st.checkedAt) < kept {
+			fresh[e.Name] = st
+			continue
+		}
+		if unchanged == nil {
+			unchanged = make(map[string]bool)
+		}
+		unchanged[e.Name] = true
+	}
+	return fresh, unchanged
+}
+
 func (a *App) probeProviders(reg *providerRegistry) map[string]providerProbe {
 	_, kept := a.modelListBounds()
 	now := time.Now()
@@ -216,7 +242,7 @@ func (a *App) probeOne(e providerEntry) providerProbe {
 
 			st.reason = r
 		}
-	case e.Credential == "" && errors.Is(err, errCredentialRejected):
+	case e.Credential == "" && (errors.Is(err, errCredentialRejected) || errors.Is(err, llm.ErrInvalidAPIKey)):
 
 		st.state = probeKeyRefused
 		st.reason = err.Error()
@@ -280,17 +306,43 @@ func validEnvName(name string) bool {
 }
 
 func (a *App) providerDirectory() dashboard.ProviderDirectory {
-	dir := dashboard.ProviderDirectory{SkipSignInWithValidToken: a.configSnapshot().Dashboard.skipSignInWithValidToken()}
+	return a.providerDirectoryWith(true)
+}
+
+func (a *App) providerDirectoryCached() dashboard.ProviderDirectory {
+	return a.providerDirectoryWith(false)
+}
+
+func (a *App) providerDirectoryWith(probe bool) dashboard.ProviderDirectory {
+	dir := dashboard.ProviderDirectory{
+		SkipSignInWithValidToken: a.configSnapshot().Dashboard.skipSignInWithValidToken(),
+		ProvidersUnchecked:       !probe,
+	}
 	reg, err := a.loadProviders()
 	if err != nil {
 		logsink.Warn("providers.error", "%v", err)
+		dir.Error = err.Error()
 		return dir
 	}
 
-	probes := a.probeProviders(reg)
+	var probes map[string]providerProbe
+	var unchanged map[string]bool
+	if probe {
+		probes = a.probeProviders(reg)
+		dir.Local = a.localModelStateFrom(reg, probes)
+	} else {
+		probes, unchanged = a.cachedProviderProbes(reg)
+		dir.Local = a.localModelStateCached(reg, probes)
+	}
 	dir.Providers = a.providerInfosFrom(reg, probes)
+	if len(unchanged) > 0 {
+		for i := range dir.Providers {
+			if unchanged[dir.Providers[i].Name] {
+				dir.Providers[i].StatusUnchanged = true
+			}
+		}
+	}
 	dir.Broken = brokenProviderInfo(reg)
-	dir.Local = a.localModelStateFrom(reg, probes)
 	return dir
 }
 
@@ -331,11 +383,11 @@ func (a *App) providerInfosFrom(reg *providerRegistry, probes map[string]provide
 			Name: e.Name, APIType: e.APIType, Endpoint: e.URL, EmbeddingsModel: e.EmbeddingsModel,
 			CacheModes: llm.CacheModes(dialect, explicit), CacheTTLs: llm.CacheTTLs(dialect, explicit, retentions), CacheDiagnostics: dialect == llm.DialectAnthropic, CacheKeySupported: dialect == llm.DialectOpenAI || dialect == llm.DialectResponses,
 			HasKey: e.APIKey != "", APIKeyEnv: e.APIKeyEnv, Credential: e.Credential,
-			CredentialInfo: a.credentialInfo(e),
-			CanSignIn:      canSignIn(e),
-			SignInUnmet:    signInUnmet(e),
-			SignIn:         a.signInView("provider:" + e.Name),
-			DefaultModel:   e.DefaultModel, SubscribeURL: e.SubscribeURL,
+			CredentialInfo: a.credentialInfo(e), DifferingFormatOptions: e.differingFormatOptions,
+			CanSignIn:    canSignIn(e),
+			SignInUnmet:  signInUnmet(e),
+			SignIn:       a.signInView("provider:" + e.Name),
+			DefaultModel: e.DefaultModel, SubscribeURL: e.SubscribeURL,
 			ContextLength: e.ContextLength, MaxOutputTokens: e.MaxOutputTokens,
 
 			ReasoningEffort: e.ReasoningEffort,
@@ -365,8 +417,12 @@ func (a oauthAdapter) Credential(ctx context.Context) (llm.Credential, error) {
 func (a oauthAdapter) Stale(ctx context.Context, gen uint64) error { return a.s.Stale(ctx, gen) }
 
 func (a *App) entryTransport(e providerEntry, apiKey string) (llm.ClientConfig, error) {
-	cc := llm.ClientConfig{Endpoint: e.URL, Provider: e.APIType, APIKey: apiKey, ToolRefusals: a.toolRefusals, Entry: e.Name, Sent: a.sentRequests}
+
+	cc := llm.ClientConfig{Endpoint: e.URL, Provider: e.APIType, APIKey: apiKey, ToolRefusals: a.toolRefusals, Entry: e.Name, Sent: a.sentRequests, Headers: entryHeaders(e)}
 	if e.Credential == "" {
+		if err := llm.ValidateStaticAPIKey(e.Name, apiKey); err != nil {
+			return llm.ClientConfig{}, err
+		}
 		return cc, nil
 	}
 	if err := credentialAddressRefusal(e); err != nil {
@@ -375,6 +431,9 @@ func (a *App) entryTransport(e providerEntry, apiKey string) (llm.ClientConfig, 
 	src, cerr := a.credentialSource(e.Credential, e.CredentialOptions, e.signIn)
 	if cerr != nil {
 		return llm.ClientConfig{}, fmt.Errorf("provider %q credential: %w", e.Name, cerr)
+	}
+	if err := oauthUserAgentRefusal(e); err != nil {
+		return llm.ClientConfig{}, err
 	}
 	if b := src.BaseURL(); b != "" {
 		cc.Endpoint = b
@@ -397,6 +456,7 @@ func (a *App) entryTransport(e providerEntry, apiKey string) (llm.ClientConfig, 
 	if profile != nil && profile.Enabled {
 		resolved := *profile
 		resolved.Version = e.CredentialOptions["client_version"]
+		resolved.Headers = operatorHeadersOver(resolved.Headers, e.Credential, e.CredentialOptions)
 		if err := resolved.Validate(); err != nil {
 			return llm.ClientConfig{}, fmt.Errorf("provider %q wire profile: %w", e.Name, err)
 		}
@@ -404,6 +464,123 @@ func (a *App) entryTransport(e providerEntry, apiKey string) (llm.ClientConfig, 
 	}
 
 	return cc, nil
+}
+
+func operatorHeadersOver(headers map[string]string, credential string, options map[string]string) map[string]string {
+	shipped := map[string]string{}
+	for _, e := range embeddedRegistry().Providers {
+		if e.Credential == credential && len(e.CredentialOptions) > 0 {
+			shipped = e.CredentialOptions
+			break
+		}
+	}
+	out := maps.Clone(headers)
+	if out == nil {
+		out = map[string]string{}
+	}
+	for k, v := range options {
+		name, ok := strings.CutPrefix(k, "header_")
+		if !ok || name == "" || v == shipped[k] {
+			continue
+		}
+		for have := range out {
+			if strings.EqualFold(have, name) {
+				delete(out, have)
+			}
+		}
+		out[name] = v
+	}
+	return out
+}
+
+func oauthUserAgentRefusal(e providerEntry) error {
+	if e.Credential == "" || e.OAuth == "" {
+		return nil
+	}
+	for k, v := range e.CredentialOptions {
+		if strings.EqualFold(k, "header_User-Agent") && v != "" {
+			return nil
+		}
+	}
+	return &llm.HeaderNotConfiguredError{Header: "User-Agent", Key: `credential_options "header_User-Agent"`}
+}
+
+type HeaderConfigError struct {
+	Entry  string
+	Header string
+	Keys   []string
+}
+
+func (e *HeaderConfigError) Error() string {
+	if len(e.Keys) == 1 {
+		return fmt.Sprintf("provider %q: %s in providers.json is empty; an empty header value is not sent and nothing stands in for it: set a value or remove the key", e.Entry, e.Keys[0])
+	}
+	return fmt.Sprintf("provider %q: the %s request header has two different values in this identity's providers.json, %s and %s, and neither outranks the other: make them equal or remove one", e.Entry, e.Header, e.Keys[0], e.Keys[1])
+}
+
+func entryHeaderRefusal(e providerEntry, lent *lentFacts) error {
+	lentOption := func(k string) bool {
+		_, ok := lent.optionsOrNil()[k]
+		return ok
+	}
+	ownProfile := e.ClaudeCode != nil && !lent.lentFact("claude_code")
+	type setting struct{ key, value string }
+	own := map[string]setting{}
+	var refused error
+	note := func(name, key, value string, isOwn bool) {
+		if refused != nil {
+			return
+		}
+		if value == "" {
+			refused = &HeaderConfigError{Entry: e.Name, Header: name, Keys: []string{key}}
+			return
+		}
+		if !isOwn {
+			return
+		}
+		l := strings.ToLower(name)
+		if prev, ok := own[l]; ok && prev.value != value {
+			refused = &HeaderConfigError{Entry: e.Name, Header: name, Keys: []string{prev.key, key}}
+			return
+		}
+		own[l] = setting{key, value}
+	}
+	for _, k := range slices.Sorted(maps.Keys(e.Headers)) {
+		note(k, fmt.Sprintf("headers[%q]", k), e.Headers[k], true)
+	}
+	for _, k := range slices.Sorted(maps.Keys(e.CredentialOptions)) {
+		if name, ok := strings.CutPrefix(k, "header_"); ok && name != "" {
+			note(name, fmt.Sprintf("credential_options[%q]", k), e.CredentialOptions[k], !lentOption(k))
+		}
+	}
+	if e.ClaudeCode != nil {
+		for _, k := range slices.Sorted(maps.Keys(e.ClaudeCode.Headers)) {
+			note(k, fmt.Sprintf("claude_code.headers[%q]", k), e.ClaudeCode.Headers[k], ownProfile)
+		}
+	}
+	if refused != nil {
+		return refused
+	}
+
+	own = map[string]setting{}
+	for _, k := range slices.Sorted(maps.Keys(e.CapabilityCatalogueHeaders)) {
+		note(k, fmt.Sprintf("capability_catalogue_headers[%q]", k), e.CapabilityCatalogueHeaders[k], true)
+	}
+	return refused
+}
+
+func capFieldAdmission(eff *effectiveCaps, e providerEntry, d llm.Dialect, model string) llm.CapFieldAdmission {
+	if d != llm.DialectOpenAI || !atVendorsAddress(e) {
+		return llm.CapFieldNoRetry
+	}
+	capability, ok := eff.capabilityFor(model)
+	if !ok {
+		return llm.CapFieldNoModelRow
+	}
+	if capability.MaxCompletionTokens == nil {
+		return llm.CapFieldRowUnset
+	}
+	return llm.CapFieldNoRetry
 }
 
 func (a *App) clientConfigForEntry(eff *effectiveCaps, e providerEntry, cfg LLMConfig, model, apiKey string) (llm.ClientConfig, error) {
@@ -438,6 +615,8 @@ func (a *App) clientConfigForEntry(eff *effectiveCaps, e providerEntry, cfg LLMC
 		cc.MaxCompletionTokens = capability.modernOutputLimit() && !responses
 		cc.CacheRetentions = capability.CacheRetentions
 	}
+
+	cc.CapFieldRetry = capFieldAdmission(eff, e, llm.DialectFor(cc.Provider), model)
 	if _, err := llm.ResolveCachePolicy(cc.Cache, cc.Extra, llm.DialectFor(cc.Provider), cc.ExplicitCache, cc.CacheRetentions); err != nil {
 		return llm.ClientConfig{}, err
 	}

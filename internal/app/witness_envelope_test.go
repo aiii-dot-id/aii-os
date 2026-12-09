@@ -15,8 +15,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/witness"
 )
 
-// envelopeOf is the envelope this identity presents, as the anchorer asks
-// for it, and fails the test when there is none.
 func envelopeOf(t *testing.T, a *App) []byte {
 	t.Helper()
 	canonical, _, err := witness.EnsureIdentityEnvelope(witness.AsIdentityKey(a.keyPair), a.store, filepath.Dir(a.ledger.Path()))
@@ -26,15 +24,11 @@ func envelopeOf(t *testing.T, a *App) []byte {
 	return canonical
 }
 
-// AN IDENTITY ENROLLED BEFORE THE ENVELOPE WAS KEPT BESIDE ITS RECORD HAS IT
-// KEPT THERE AT ITS NEXT START, from the store, as the store holds it, and
-// the store keeps its row: a program that does not read the file (0.1.23,
-// after a rollback) reads the row, as it always did.
 func TestAnIdentityEnrolledBeforeTheFileHasItsEnvelopeKeptBesideItsRecordAtItsNextStart(t *testing.T) {
 	f := newSealedFixture(t)
 	f.bootAndAnchor(t)
 	path := witness.EnvelopePath(filepath.Dir(f.ledgerPath))
-	// As 0.1.23 leaves an enrolled identity: the row, and no file.
+
 	if err := os.Remove(path); err != nil {
 		t.Fatalf("rig: the anchor pass keeps the envelope beside the record: %v", err)
 	}
@@ -71,8 +65,7 @@ func TestAnEnvelopeBesideTheRecordThatTheRecordContradictsIsRewrittenFromIt(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The same key's envelope minted at another second: another identity
-	// at the witness.
+
 	other := regexp.MustCompile(`"created_at":"[^"]+"`).ReplaceAll(raw, []byte(`"created_at":"2001-02-03T04:05:06Z"`))
 	if bytes.Equal(other, raw) {
 		t.Fatal("rig: the envelope was not changed")
@@ -101,9 +94,6 @@ func TestAnEnvelopeBesideTheRecordThatTheRecordContradictsIsRewrittenFromIt(t *t
 	}
 }
 
-// A STORE ENVELOPE THE RECORD DOES NOT NAME IS NOT KEPT AT THE START THAT
-// KEEPS IT, AND THE OPERATOR IS TOLD. Nothing is written beside the
-// record; the record decides at the envelope's next use.
 func TestAStoreEnvelopeTheRecordDoesNotNameIsNotKeptAndIsTold(t *testing.T) {
 	f := newSealedFixture(t)
 	f.bootAndAnchor(t)
@@ -117,7 +107,7 @@ func TestAStoreEnvelopeTheRecordDoesNotNameIsNotKeptAndIsTold(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stopApp(t, a)
-	// As a start meets it: no file, and a row of another identity.
+
 	other := regexp.MustCompile(`"created_at":"[^"]+"`).ReplaceAll(raw, []byte(`"created_at":"2001-02-03T04:05:06Z"`))
 	if err := a.store.ReplaceWitnessEnvelope(other); err != nil {
 		t.Fatal(err)
@@ -136,7 +126,7 @@ func TestAStoreEnvelopeTheRecordDoesNotNameIsNotKeptAndIsTold(t *testing.T) {
 	if said, _ := a.store.OutboxContent(ids[0]); !strings.HasPrefix(said, envelopeRowDisagreesSaid) {
 		t.Fatalf("the notice is not the one for a row the record does not name: %q", said)
 	}
-	// The record decides at the next use: its envelope, kept beside it.
+
 	if got := envelopeOf(t, a); !bytes.Equal(got, raw) {
 		t.Fatal("the next use did not take the record's envelope")
 	}
@@ -145,9 +135,6 @@ func TestAStoreEnvelopeTheRecordDoesNotNameIsNotKeptAndIsTold(t *testing.T) {
 	}
 }
 
-// A SNAPSHOT CARRIES THE ENVELOPE, AND A RESTORE ON A NEW MACHINE PUTS IT
-// BESIDE THE RECORD. The identity on the new machine is the identity the
-// witness knows, from its first bookmark.
 func TestARestoreOnANewMachineCarriesTheWitnessEnvelope(t *testing.T) {
 	var envelope []byte
 	left := oldMachineLiving(t, func(old *App) { envelope = envelopeOf(t, old) }, nil)
@@ -176,7 +163,7 @@ func TestARestoreTakesTheEnvelopeWithTheRecord(t *testing.T) {
 	at, snap := r.lived(t, 2, "before", true)
 	a := r.boot(t)
 	envelope := envelopeOf(t, a)
-	// A bookmark kept beside the live record is about that record too.
+
 	bookmark := []byte(`{"kept":"beside the live record"}`)
 	if err := os.WriteFile(witness.PendingRequestPath(filepath.Dir(r.ledgerPath)), bookmark, 0o600); err != nil {
 		stopApp(t, a)
@@ -195,8 +182,8 @@ func TestARestoreTakesTheEnvelopeWithTheRecord(t *testing.T) {
 
 	a = r.boot(t)
 	defer stopApp(t, a)
-	if a.ledger.LastSeq() != at {
-		t.Fatalf("rig: the restore ended at %d, the snapshot at %d", a.ledger.LastSeq(), at)
+	if a.ledger.LastSeq() != at+saidRestore {
+		t.Fatalf("rig: the restore ended at %d, the snapshot at %d and the restore said", a.ledger.LastSeq(), at)
 	}
 	if _, err := os.Stat(witness.EnvelopePath(filepath.Dir(r.ledgerPath))); !os.IsNotExist(err) {
 		t.Fatalf("AN ENVELOPE STANDS BESIDE A RECORD RESTORED TO BEFORE IT EXISTED (%v)", err)
@@ -216,13 +203,6 @@ func TestARestoreTakesTheEnvelopeWithTheRecord(t *testing.T) {
 	}
 }
 
-// THE WITNESS FILES ARE CAPTURED WITH THE RECORD, AND A PUBLICATION OF ONE
-// OFFERED DURING THE CAPTURE WAITS AT THE DOOR (P1 of the witness design,
-// revision 5). The capture copies the witness files beside the ledger under
-// the door's lock, at the record's instant; every publication of them takes
-// the same lock (ledgerAdapter.WitnessFiles), so one offered inside the
-// capture lands after it, and the capture holds the files as they stood
-// with its record.
 func TestAWitnessFilePublicationOfferedDuringTheCaptureWaitsAtTheDoor(t *testing.T) {
 	a, _, _ := maintApp(t)
 	dir := filepath.Dir(a.ledger.Path())
@@ -243,9 +223,7 @@ func TestAWitnessFilePublicationOfferedDuringTheCaptureWaitsAtTheDoor(t *testing
 				return os.WriteFile(witness.PendingRequestPath(dir), []byte(`{"kept":"during the capture"}`), 0o600)
 			})
 		}()
-		// Long enough for an unguarded publication to land many times
-		// over; under the door's lock it cannot land however long this
-		// waits.
+
 		select {
 		case err := <-landed:
 			landedInsideTheCapture = true
@@ -277,11 +255,6 @@ func TestAWitnessFilePublicationOfferedDuringTheCaptureWaitsAtTheDoor(t *testing
 	}
 }
 
-// A WITNESS KEY PROOF THAT MAY NOT REPLACE THE KEPT ONE LEAVES THE IDENTITY
-// RUNNING AND TELLS THE OPERATOR (P3 of the witness design, revision 5).
-// The witness serves a manifest for its key whose window begins later than
-// the one kept beside the record: the kept file stands, the pass is
-// refused, the identity is not SAFE, and the operator has a notice.
 func TestAWitnessKeyProofThatMayNotReplaceTheKeptOneTellsTheOperator(t *testing.T) {
 	f := newSealedFixture(t)
 	a := New(f.cfg)
@@ -318,11 +291,6 @@ func TestAWitnessKeyProofThatMayNotReplaceTheKeptOneTellsTheOperator(t *testing.
 	}
 }
 
-// THE RUNNING ANCHORER PUBLISHES ITS FILES UNDER THE DOOR (P1). Boot gives
-// the anchorer the ledger door as its file guard; one that omitted it would
-// write beside the ledger while a capture holds the door. Here the door is
-// held while an anchor pass runs: the pass writes nothing beside the ledger
-// until the door is let go, and then anchors.
 func TestTheRunningAnchorerPublishesItsFilesUnderTheDoor(t *testing.T) {
 	f := newSealedFixture(t)
 	a := New(f.cfg)

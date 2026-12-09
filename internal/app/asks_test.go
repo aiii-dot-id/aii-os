@@ -16,8 +16,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-// The identity asks; the operator answers.
-
 func startSession(t *testing.T, a *App, id, desc string) {
 	t.Helper()
 	if err := a.store.StartWorkSession(t.Context(), id, desc); err != nil {
@@ -49,7 +47,7 @@ func TestAnOwedDecisionBecomesACardAndItsAnswerAnOperatorMessage(t *testing.T) {
 		t.Fatalf("one choose card from the identity: %+v", views)
 	}
 	id := views[0].ID
-	// The same question again is not a second card.
+
 	if err := a.proposeAsk("ws_1", owed, []string{"aisle", "window"}, ""); err != nil || len(a.askViews()) != 1 {
 		t.Fatalf("a pending ask is not duplicated: %v %d", err, len(a.askViews()))
 	}
@@ -63,8 +61,7 @@ func TestAnOwedDecisionBecomesACardAndItsAnswerAnOperatorMessage(t *testing.T) {
 	if len(a.askViews()) != 0 {
 		t.Fatal("an answered ask leaves the page")
 	}
-	// The decision is the record's to clear: the press has only sent the
-	// answer on its way.
+
 	if got := decisionOf(t, a, "ws_1"); got != owed {
 		t.Fatalf("the press cleared the owed decision before its answer was recorded: %q", got)
 	}
@@ -77,15 +74,6 @@ func TestAnOwedDecisionBecomesACardAndItsAnswerAnOperatorMessage(t *testing.T) {
 	}
 }
 
-// AN ANSWER THE RECORD NEVER TOOK HAS NOT ANSWERED THE ASK. The press sends
-// an operator message, and that message can be refused on its way as any
-// typed one can: here the running turn already holds eight unread messages.
-// The press used to close the card and clear the session's decision first,
-// so a refused answer left no card, no decision owed in the identity's work
-// state, and an identity that had never read it. Through the page's own
-// socket: the refusal is said, the question is back, the decision is still
-// owed; pressed again once the turn has room, the answer is recorded at the
-// next tool boundary, and only then is the decision cleared.
 func TestAnAnswerRefusedOnItsWayLeavesTheQuestionOpenAndTheDecisionOwed(t *testing.T) {
 	st, err := store.NewMemory()
 	if err != nil {
@@ -97,7 +85,7 @@ func TestAnAnswerRefusedOnItsWayLeavesTheQuestionOpenAndTheDecisionOwed(t *testi
 	if a.keyPair, err = crypto.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { a.bgCancel(); a.bgWG.Wait() }()
+	defer stopAppBackground(t, a)
 	h := &dashboard.WSHandler{Speaker: "identity", AdmitChat: a.admitOperatorChat, ReleaseTurn: a.EndTurn, AcquireTurn: a.acquireTurn, PendingSteers: a.PendingSteers,
 		GetAsks: a.askViews, AnswerAsk: a.answerAsk,
 		HandleMessage: func(context.Context, string) (string, error) { return "", nil }}
@@ -119,7 +107,6 @@ func TestAnAnswerRefusedOnItsWayLeavesTheQuestionOpenAndTheDecisionOwed(t *testi
 	}
 	id := a.askViews()[0].ID
 
-	// A turn is running and holds as many unread messages as it takes.
 	if !a.TryBeginTurn() {
 		t.Fatal("no running turn to answer into")
 	}
@@ -135,7 +122,7 @@ func TestAnAnswerRefusedOnItsWayLeavesTheQuestionOpenAndTheDecisionOwed(t *testi
 	if err := conn.Write(ctx, websocket.MessageText, press); err != nil {
 		t.Fatal(err)
 	}
-	// The refusal is sent after the ask is settled, on the socket's own loop.
+
 	readUntil(t, conn, func(m *dashboard.ServerMessage) bool {
 		return m.Type == "error" && strings.Contains(m.Message, "unread messages")
 	})
@@ -146,7 +133,6 @@ func TestAnAnswerRefusedOnItsWayLeavesTheQuestionOpenAndTheDecisionOwed(t *testi
 		t.Fatalf("the answer was refused and the decision is no longer owed: %q", got)
 	}
 
-	// The turn reaches a tool boundary; the operator presses again.
 	a.DrainSteering()
 	if err := conn.Write(ctx, websocket.MessageText, press); err != nil {
 		t.Fatal(err)
@@ -183,7 +169,7 @@ func TestNotNowKeepsTheDecisionOwedAndNoClosesIt(t *testing.T) {
 	if got := decisionOf(t, a, "ws_2"); got != owed {
 		t.Fatalf("not now keeps the decision owed on the session, got %q", got)
 	}
-	// The identity may ask again when the work needs it: a new card, no clock.
+
 	if err := a.proposeAsk("ws_2", owed, nil, ""); err != nil || len(a.askViews()) != 1 {
 		t.Fatalf("asking again after not now opens a new card: %v", err)
 	}
@@ -260,7 +246,7 @@ func TestANewerAskSupersedesTheOldAndASessionEndWithdrawsIt(t *testing.T) {
 	if len(a.askViews()) != 0 {
 		t.Fatal("a delivered session withdraws its ask")
 	}
-	// Clearing the decision withdraws too.
+
 	if err := a.proposeAsk("ws_3", "One more?", nil, ""); err != nil {
 		t.Fatal(err)
 	}

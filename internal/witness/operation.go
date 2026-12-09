@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/canonicaljson"
 )
 
@@ -169,6 +170,51 @@ func ReadOperation(raw []byte) (*Operation, error) {
 		}
 	}
 	return &op, nil
+}
+
+func readOperationFile(dir string) (*Operation, error) {
+	raw, err := atomicfile.ReadFile(filepath.Join(dir, OperationFileName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s does not read: %w", OperationFileName, err)
+	}
+	op, err := ReadOperation(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", OperationFileName, err)
+	}
+	return op, nil
+}
+
+func writeOperation(dir string, op *Operation, now time.Time) error {
+	op.V = 1
+	if op.Retained == nil {
+		op.Retained = []Candidate{}
+	}
+	if len(op.Receipt) == 0 {
+		op.Receipt = json.RawMessage("null")
+	}
+	op.WrittenAt = now.UTC().Format(time.RFC3339Nano)
+	raw, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	if _, err := ReadOperation(raw); err != nil {
+		return fmt.Errorf("the operation would not read back, so it is not written: %w", err)
+	}
+	published, err := atomicfile.WriteReplace(filepath.Join(dir, OperationFileName), raw, 0o600)
+	if err != nil && published {
+		return fmt.Errorf("%s published but not durable: %w", OperationFileName, err)
+	}
+	return err
+}
+
+func retireOperation(dir string) error {
+	if err := os.Remove(filepath.Join(dir, OperationFileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return atomicfile.SyncDir(dir)
 }
 
 func decodeExact(raw []byte, out any) error {

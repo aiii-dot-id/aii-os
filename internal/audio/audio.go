@@ -76,16 +76,22 @@ var (
 	ErrSafe = errors.New("audio: no audio leaves the host while SAFE holds")
 )
 
+type endpointHold struct {
+	session  string
+	refs     int
+	retiring bool
+}
+
 type Plane struct {
 	mu        sync.Mutex
 	endpoints map[string]*Endpoint
-	bound     map[string]string
+	bound     map[string]endpointHold
 
 	SafeMode func() (reason string, safe bool)
 }
 
 func NewPlane() *Plane {
-	return &Plane{endpoints: map[string]*Endpoint{}, bound: map[string]string{}}
+	return &Plane{endpoints: map[string]*Endpoint{}, bound: map[string]endpointHold{}}
 }
 
 func (p *Plane) Register(ep *Endpoint) error {
@@ -105,10 +111,27 @@ func (p *Plane) Unregister(id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if s, busy := p.bound[id]; busy {
-		return fmt.Errorf("%w (session %s)", ErrEndpointBusy, s)
+		return fmt.Errorf("%w (session %s)", ErrEndpointBusy, s.session)
 	}
 	delete(p.endpoints, id)
 	return nil
+}
+
+func (p *Plane) Retire(ep *Endpoint) {
+	if ep == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.endpoints[ep.ID] != ep {
+		return
+	}
+	if hold, ok := p.bound[ep.ID]; ok {
+		hold.retiring = true
+		p.bound[ep.ID] = hold
+		return
+	}
+	delete(p.endpoints, ep.ID)
 }
 
 func (p *Plane) Endpoints() []EndpointState {
@@ -116,7 +139,7 @@ func (p *Plane) Endpoints() []EndpointState {
 	defer p.mu.Unlock()
 	out := make([]EndpointState, 0, len(p.endpoints))
 	for id, ep := range p.endpoints {
-		out = append(out, EndpointState{ID: id, Label: ep.Label, Remote: ep.Remote, Input: ep.Source != nil, Output: ep.Sink != nil, BoundTo: p.bound[id]})
+		out = append(out, EndpointState{ID: id, Label: ep.Label, Remote: ep.Remote, Input: ep.Source != nil, Output: ep.Sink != nil, BoundTo: p.bound[id].session})
 	}
 	return out
 }
@@ -191,8 +214,8 @@ func (p *Plane) bind(sessionID string, input bool, inputID, outputID string, con
 		return nil, fmt.Errorf("%w: a remote endpoint (%s)", ErrSafe, reason)
 	}
 	for _, id := range ids {
-		if s, busy := p.bound[id]; busy && s != sessionID {
-			return nil, fmt.Errorf("%w: %s is held by session %s", ErrEndpointBusy, id, s)
+		if s, busy := p.bound[id]; busy && (s.retiring || s.session != sessionID) {
+			return nil, fmt.Errorf("%w: %s is held by session %s", ErrEndpointBusy, id, s.session)
 		}
 	}
 	b := &Binding{
@@ -205,7 +228,10 @@ func (p *Plane) bind(sessionID string, input bool, inputID, outputID string, con
 		b.InFormat, b.Source = in.Source.Format(), in.Source
 	}
 	for _, id := range ids {
-		p.bound[id] = sessionID
+		hold := p.bound[id]
+		hold.session = sessionID
+		hold.refs++
+		p.bound[id] = hold
 	}
 	return b, nil
 }
@@ -213,11 +239,20 @@ func (p *Plane) bind(sessionID string, input bool, inputID, outputID string, con
 func (b *Binding) Release() {
 	b.once.Do(func() {
 		b.plane.mu.Lock()
-		if b.InputID != "" && b.plane.bound[b.InputID] == b.SessionID {
-			delete(b.plane.bound, b.InputID)
-		}
-		if b.plane.bound[b.OutputID] == b.SessionID {
-			delete(b.plane.bound, b.OutputID)
+		for _, id := range []string{b.InputID, b.OutputID} {
+			hold, ok := b.plane.bound[id]
+			if !ok || hold.session != b.SessionID {
+				continue
+			}
+			hold.refs--
+			if hold.refs > 0 {
+				b.plane.bound[id] = hold
+				continue
+			}
+			delete(b.plane.bound, id)
+			if hold.retiring {
+				delete(b.plane.endpoints, id)
+			}
 		}
 		b.plane.mu.Unlock()
 		close(b.released)

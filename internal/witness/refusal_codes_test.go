@@ -59,6 +59,12 @@ func decided(t *testing.T, err error) string {
 	if ce.IsContextRequired() {
 		classes = append(classes, "context_required")
 	}
+	if ce.IsEvidenceRefusal() {
+		classes = append(classes, "evidence_refusal")
+	}
+	if ce.IsContextParked() {
+		classes = append(classes, "context_parked")
+	}
 	if ce.Unrecognised() {
 		classes = append(classes, "unrecognised")
 	}

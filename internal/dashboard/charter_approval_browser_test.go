@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -48,7 +46,7 @@ async function show(name, approval, mode) {
 
 async function main() {
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Example', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, voice_state: 'setup' } });
+  say({ type: 'status', stats: { born: true, name: 'Example', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, voice_state: 'setup' } });
   document.querySelector('.nav-item[data-view="identity"]').click();
   expect(sent.some(f => f.type === 'query' && f.query === 'identity'), 'opening Identity did not ask for the identity: ' + JSON.stringify(sent.map(f => f.query || f.type)));
 
@@ -149,7 +147,7 @@ const identity = relationships => ({ beliefs: [], intentions: [], experiences: [
 
 async function main() {
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Example', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, voice_state: 'setup' } });
+  say({ type: 'status', stats: { born: true, name: 'Example', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, voice_state: 'setup' } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 40, lifetime_ticks: 3 } });
   location.hash = '#/identity/between';
   say({ type: 'identity', identity: identity(undefined) });

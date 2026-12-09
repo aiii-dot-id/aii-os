@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -21,28 +23,41 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/oswall"
+	"golang.org/x/sys/unix"
 )
 
 const shellWallSentenceLinux = " Commands run behind the operating system's wall: a place the host keeps is empty there, or refuses with 'Permission denied', and a write outside your home and granted roots fails with 'Read-only file system'. ps and kill reach only the processes your commands started; sudo does not run behind it."
 
-func shellWallDescriptionNow() string {
-	if !wallKeepsPlaces() {
-		return ""
+const shellDetachedDescription = " On Linux a process a command starts in a session of its own (setsid, a daemon) can outlive the command's time limit and a stopped turn. If you start one, end it yourself."
+
+func shellWallDescriptionNow(off bool) string {
+	if off || !wallKeepsPlaces() {
+		return shellDetachedDescription
 	}
-	return shellWallSentenceLinux
+	return shellWallSentenceLinux + shellDetachedDescription
 }
 
 func wallKeepsPlaces() bool { return !shellAccountRoot() }
+
+func wordCheckYields() bool { return wallKeepsPlaces() }
 
 const (
 	shellWallNoBubblewrap = "bubblewrap is not installed; your operator can install the bubblewrap package"
 	shellWallNoNsenter    = "nsenter is not installed; your operator can install the util-linux package"
 	shellWallNotBuilt     = "bubblewrap could not build the wall on this host"
+
+	shellWallHoldRefused = "a place the wall keeps, or a folder above it in a granted root, could not be looked at, so the wall that holds it in place was not built"
 )
 
-type wallNotBuilt struct{ observed string }
+type wallNotBuilt struct {
+	observed string
+	err      error
+	drain    bool
+}
 
-func (e *wallNotBuilt) Error() string { return shellWallNotBuilt + ": " + e.observed }
+func (e *wallNotBuilt) Error() string        { return shellWallNotBuilt + ": " + e.observed }
+func (e *wallNotBuilt) Unwrap() error        { return e.err }
+func (e *wallNotBuilt) drainsLeftJobs() bool { return e.drain }
 
 const holderReady = "event=walled"
 
@@ -59,6 +74,8 @@ type holderState struct {
 	mu   sync.Mutex
 	cur  *holder
 	told map[string]bool
+
+	account func(uid string) (*user.User, error)
 }
 
 type holder struct {
@@ -70,6 +87,21 @@ type holder struct {
 	exited  chan struct{}
 	refs    int
 	retired bool
+
+	mu      sync.Mutex
+	reaping bool
+
+	unwatched error
+
+	seams *holderSeams
+}
+
+type holderSeams struct {
+	observe func(pid int) error
+	reaped  func()
+	kill    func(pgid int, sig syscall.Signal) error
+
+	leader func() error
 }
 
 func (t *ShellTool) holderState() *holderState {
@@ -92,7 +124,23 @@ func (t *ShellTool) behindTheWall(w shellWall, dir, bin string, argv []string) (
 		s.tell("nsenter", "shell.refusal", "the shell is refused: nsenter (util-linux) is not on this host's PATH, and the shell runs only behind its wall")
 		return wallUnavailable(errors.New(shellWallNoNsenter))
 	}
-	h, err := s.acquire(t.sandbox, w)
+	stores, links, err := s.storePlan(t.sandbox)
+	if err != nil {
+		tellStoreRefusal(err)
+		return wallUnavailable(err)
+	}
+
+	whole := false
+	h, err := s.acquireAsked(t.sandbox, w, stores, links, func(p wallPlan) error {
+		if len(p.kept) > 0 || len(p.absent) > 0 {
+			for _, line := range append(keptFileLines(t.sandbox, w.kept, p.kept), keptAbsentLines(p.absent)...) {
+				s.tell("kept-writable:"+line, "shell.refusal", line)
+			}
+			return &keptReplaceable{files: p.kept, absent: p.absent}
+		}
+		whole = p.whole
+		return nil
+	})
 	if err != nil {
 		return wallUnavailable(err)
 	}
@@ -121,6 +169,7 @@ func (t *ShellTool) behindTheWall(w shellWall, dir, bin string, argv []string) (
 		}
 		s.release(h)
 	}
+	t.notePlanNow(whole)
 	return nsenter, append(wrapped, argv...), files, release, nil
 }
 
@@ -146,30 +195,75 @@ func (h *shellHolder) end() {
 }
 
 func (s *holderState) tell(kind, category, line string) {
-	s.mu.Lock()
-	told := s.told[kind]
-	s.told[kind] = true
-	s.mu.Unlock()
-	if !told {
+	if s.first(kind) {
 		logsink.Warn(category, "%s", line)
 	}
 }
 
-func (s *holderState) acquire(home string, w shellWall) (*holder, error) {
+func (s *holderState) tellInfo(kind, category, line string) {
+	if s.first(kind) {
+		logsink.Info(category, "%s", line)
+	}
+}
+
+func (s *holderState) first(kind string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	told := s.told[kind]
+	s.told[kind] = true
+	return !told
+}
+
+func (s *holderState) acquire(home string, w shellWall, stores ...string) (*holder, error) {
+	return s.acquirePlan(home, w, stores, nil)
+}
+
+func (s *holderState) acquirePlan(home string, w shellWall, stores []string, links []storeLink) (*holder, error) {
+	return s.acquireAsked(home, w, stores, links, nil)
+}
+
+func (s *holderState) acquireAsked(home string, w shellWall, stores []string, links []storeLink, ask func(wallPlan) error) (*holder, error) {
 	bwrap, err := oswall.Program()
 	if err != nil {
 		s.tell("bwrap", "shell.refusal", "the shell is refused: bubblewrap is not installed, and the shell runs only behind its wall (install the bubblewrap package)")
 		return nil, errors.New(shellWallNoBubblewrap)
 	}
-	args, key := holderArgs(home, w)
+	plan := planWall(home, w, stores, links)
+	if plan.err != nil {
+
+		observed := plan.err.Error()
+		s.tell("held:"+observed, "shell.refusal", "the shell is refused: "+shellWallHoldRefused+": "+observed)
+		return nil, &wallNotBuilt{observed: shellWallHoldRefused + ": " + observed, err: plan.err, drain: true}
+	}
+	if plan.link != nil {
+		tellStoreRefusal(plan.link)
+		return nil, plan.link
+	}
+	if ask != nil {
+		if err := ask(plan); err != nil {
+			return nil, err
+		}
+	}
+	args, key := plan.args, plan.key
 	s.mu.Lock()
-	if h := s.cur; h != nil && h.key == key && h.alive() {
+
+	if h := s.cur; h != nil && h.key == key && h.alive() && h.hides(stores) == nil {
 		h.refs++
 		s.mu.Unlock()
 		return h, nil
 	}
 	s.mu.Unlock()
+	for _, in := range layersInsideStores(home, w, stores) {
+		s.tell("inside-a-store:"+in[0]+"\x00"+in[1], "shell.decision", storeHidesAPlace(in[0], in[1]))
+	}
 	h, err := startHolder(bwrap, args, key, w.settings.start())
+	if err == nil {
+
+		if unhidden := h.hides(stores); unhidden != nil {
+			h.stop()
+			err = &wallNotBuilt{observed: unhidden.Error()}
+		}
+	}
 	if err != nil {
 		var nb *wallNotBuilt
 		observed := err.Error()
@@ -183,9 +277,13 @@ func (s *holderState) acquire(home string, w shellWall) (*holder, error) {
 		s.tell("built:"+observed, "shell.refusal", line)
 		return nil, err
 	}
+
+	if len(plan.held) > 0 {
+		s.tellInfo(storesHoldFolders(plan.held))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur := s.cur; cur != nil && cur.key == key && cur.alive() {
+	if cur := s.cur; cur != nil && cur.key == key && cur.alive() && cur.hides(stores) == nil {
 
 		h.stop()
 		cur.refs++
@@ -225,27 +323,129 @@ func (s *holderState) end() {
 	}
 }
 
-func (h *holder) alive() bool {
+func (h *holder) admitted() error {
+	h.mu.Lock()
+	unwatched, reaping := h.unwatched, h.reaping
+	h.mu.Unlock()
+	if unwatched != nil {
+		return unwatched
+	}
+	if reaping {
+		return errors.New("it ended as it was entered")
+	}
 	select {
 	case <-h.exited:
-		return false
+		return errors.New("it ended as it was entered")
 	default:
-		return true
+		return nil
 	}
+}
+
+func (h *holder) watchFailure() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.unwatched
+}
+
+func (h *holder) endWithin(bound time.Duration) bool {
+	h.stop()
+	select {
+	case <-h.exited:
+		return true
+	case <-time.After(bound):
+		return false
+	}
+}
+
+func (h *holder) alive() bool {
+	return h.admitted() == nil
 }
 
 func (h *holder) stop() {
 	h.input.Close()
 	if h.cmd.Process != nil {
 
-		if h.alive() {
-			_ = syscall.Kill(-h.cmd.Process.Pid, syscall.SIGKILL)
+		h.mu.Lock()
+		if !h.reaping {
+			_ = h.killGroup(h.cmd.Process.Pid, syscall.SIGKILL)
 		}
-		_ = h.cmd.Process.Kill()
+		h.mu.Unlock()
+		_ = h.killLeader()
 	}
 	for _, f := range h.ns {
 		f.Close()
 	}
+}
+
+func (h *holder) killLeader() error {
+	if h.seams != nil && h.seams.leader != nil {
+		return h.seams.leader()
+	}
+	return h.cmd.Process.Kill()
+}
+
+func (h *holder) killGroup(pgid int, sig syscall.Signal) error {
+	if h.seams != nil && h.seams.kill != nil {
+		return h.seams.kill(pgid, sig)
+	}
+	return syscall.Kill(-pgid, sig)
+}
+
+func (h *holder) observeExit() error {
+	if h.seams != nil && h.seams.observe != nil {
+		return h.seams.observe(h.cmd.Process.Pid)
+	}
+	var info unix.Siginfo
+	for {
+		if err := unix.Waitid(unix.P_PID, h.cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil); err != unix.EINTR {
+			return err
+		}
+	}
+}
+
+func (h *holder) wait(waited chan<- error) {
+	observed := h.observeExit()
+	h.mu.Lock()
+	switch {
+	case observed == nil:
+	case errors.Is(observed, unix.ECHILD):
+		h.unwatched = fmt.Errorf("the shell wall's first process could not be watched (%v): it is no child of this process now, so its process group is not signalled", observed)
+	default:
+		if err := h.killGroup(h.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			h.unwatched = fmt.Errorf("the shell wall's first process could not be watched (%v), and ending its process group failed (%v)", observed, err)
+		} else {
+			h.unwatched = fmt.Errorf("the shell wall's first process could not be watched (%v); its process group was ended", observed)
+		}
+	}
+	h.reaping = true
+	unwatched := h.unwatched
+	h.mu.Unlock()
+	if unwatched != nil {
+		logsink.Error("shell.error", "%v", unwatched)
+	}
+	err := h.cmd.Wait()
+	if h.seams != nil && h.seams.reaped != nil {
+		h.seams.reaped()
+	}
+	waited <- err
+	close(h.exited)
+}
+
+func ProbeShellWall(home string, settings ShellWallSettings) error {
+	if !wallKeepsPlaces() {
+		return nil
+	}
+	if _, err := exec.LookPath("nsenter"); err != nil {
+		return errors.New(shellWallNoNsenter)
+	}
+	probe := &holderState{told: make(map[string]bool)}
+	h, err := probe.acquire(home, shellWall{boundary: true, settings: settings})
+	if err != nil {
+		return err
+	}
+	probe.release(h)
+	probe.end()
+	return h.probeEnded(holderEndBound)
 }
 
 func startHolder(bwrap string, args []string, key string, within time.Duration) (*holder, error) {
@@ -287,27 +487,25 @@ func startHolder(bwrap string, args []string, key string, within time.Duration) 
 	}
 	h := &holder{key: key, cmd: cmd, input: inW, exited: make(chan struct{})}
 	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait(); close(h.exited) }()
+	go h.wait(waited)
 	ready := make(chan bool, 1)
 	go func() {
 		line, _ := bufio.NewReader(outR).ReadString('\n')
 		ready <- strings.TrimSpace(line) == holderReady
 	}()
 	fail := func(why string) (*holder, error) {
-		h.stop()
-		<-h.exited
-		if words := strings.TrimSpace(stderr.buf.String()); words != "" {
-			why = words
-		}
-		return nil, &wallNotBuilt{observed: why}
+		return nil, h.refused(why, stderr, holderEndBound)
 	}
-	timer := time.NewTimer(within)
+	deadline := time.Now().Add(within)
+	if err := infoR.SetReadDeadline(deadline); err != nil {
+		return fail(err.Error())
+	}
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
 	case ok := <-ready:
 		if !ok {
 
-			<-h.exited
 			return fail("it ended before the wall was built")
 		}
 	case <-timer.C:
@@ -316,7 +514,11 @@ func startHolder(bwrap string, args []string, key string, within time.Duration) 
 	var info struct {
 		ChildPID int `json:"child-pid"`
 	}
-	if err := json.NewDecoder(infoR).Decode(&info); err != nil || info.ChildPID <= 0 {
+	err = json.NewDecoder(infoR).Decode(&info)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return fail(fmt.Sprintf("it was not built within %s", within))
+	}
+	if err != nil || info.ChildPID <= 0 {
 		return fail("it did not say which process holds it")
 	}
 	proc := "/proc/" + strconv.Itoa(info.ChildPID)
@@ -331,15 +533,55 @@ func startHolder(bwrap string, args []string, key string, within time.Duration) 
 		return fail(err.Error())
 	}
 
-	if !h.alive() {
-		return fail("it ended as it was entered")
+	if err := h.admitted(); err != nil {
+		return fail(err.Error())
 	}
 	return h, nil
 }
 
+func (h *holder) refused(why string, stderr *cappedBuffer, bound time.Duration) error {
+	if !h.endWithin(bound) {
+		return &wallNotBuilt{observed: fmt.Sprintf("%s; its first process did not end within %s", why, bound)}
+	}
+	if words := strings.TrimSpace(stderr.buf.String()); words != "" {
+		why = words
+	}
+	return &wallNotBuilt{observed: why}
+}
+
+func (h *holder) probeEnded(bound time.Duration) error {
+	select {
+	case <-h.exited:
+		return h.watchFailure()
+	case <-time.After(bound):
+		return fmt.Errorf("the probe's wall did not end within %s", bound)
+	}
+}
+
 const holderWaitDelay = 2 * time.Second
 
-func holderArgs(home string, w shellWall) ([]string, string) {
+const holderEndBound = 5 * time.Second
+
+func holderArgs(home string, w shellWall, stores ...string) ([]string, string) {
+	plan := planWall(home, w, stores, nil)
+	return plan.args, plan.key
+}
+
+type wallPlan struct {
+	args []string
+	key  string
+	held [][2]string
+
+	link *storeRefusal
+
+	kept   []string
+	absent []string
+	whole  bool
+
+	err error
+}
+
+func planWall(home string, w shellWall, stores []string, links []storeLink) wallPlan {
 	set := w.settings
 	view := shellWallView()
 	args := []string{
@@ -353,12 +595,23 @@ func holderArgs(home string, w shellWall) ([]string, string) {
 	args = append(args, oswall.View(view, !w.boundary)...)
 	args = append(args, wallDevices(set.devices())...)
 	args = append(args, "--proc", "/proc")
-	layers, writable := shellLayers(home, w)
-	args = append(args, oswall.Args(layers, oswall.Shown(view, writable))...)
+	lp := planLayers(home, w, stores, links)
+	if lp.err != nil {
+		return wallPlan{err: lp.err}
+	}
+	if lp.link != nil {
+		return wallPlan{link: lp.link}
+	}
+	layers, writable := lp.layers, lp.writable
+	layerArgs, err := oswall.Args(layers, oswall.Shown(view, writable))
+	if err != nil {
+		return wallPlan{err: err}
+	}
+	args = append(args, layerArgs...)
 	var key strings.Builder
 	key.WriteString(strings.Join(args, "\x00"))
 	for _, l := range layers {
-		if l.Source != "" {
+		if l.Source != "" || insideAKeptFolder(layers, l.Path) {
 			continue
 		}
 		if info, err := os.Lstat(l.Path); err == nil && info.Mode().IsRegular() {
@@ -367,18 +620,44 @@ func holderArgs(home string, w shellWall) ([]string, string) {
 			}
 		}
 	}
-	return args, key.String()
+	return wallPlan{args: args, key: key.String(), held: lp.held, link: lp.link,
+		kept:   keptFilesAKeptPlaceNames(w.kept, keptFilesWritable(layers, !w.boundary)),
+		absent: keptFilesAKeptPlaceNames(w.kept, keptAbsentWritable(layers, !w.boundary)),
+		whole:  placeHiddenWhole(layers, configurationFolderOf(w.kept))}
 }
 
-func shellLayers(home string, w shellWall) (layers []oswall.Layer, writable []string) {
+func shellLayers(home string, w shellWall, stores ...string) (layers []oswall.Layer, writable []string) {
+	p := planLayers(home, w, stores, nil)
+	return p.layers, p.writable
+}
+
+type layerPlan struct {
+	layers   []oswall.Layer
+	writable []string
+	held     [][2]string
+	link     *storeRefusal
+	err      error
+}
+
+func planLayers(home string, w shellWall, stores []string, links []storeLink) layerPlan {
+	var layers []oswall.Layer
+	var writable []string
+
+	var grants, own []string
 	if w.boundary {
-		for _, p := range append(append(slices.Clone(shellWallTemp), home), w.roots...) {
+		mine := len(shellWallTemp) + 1
+		for i, p := range append(append(slices.Clone(shellWallTemp), home), w.roots...) {
 			if p == "" || !filepath.IsAbs(p) {
 				continue
 			}
 			p = firewall.ResolvePath(p)
 			layers = append(layers, oswall.Bind(p, true))
 			writable = append(writable, p)
+			if i < mine {
+				own = append(own, p)
+			} else {
+				grants = append(grants, p)
+			}
 		}
 	}
 	for _, r := range resolvedPlaces(w.kept) {
@@ -400,8 +679,129 @@ func shellLayers(home string, w shellWall) (layers []oswall.Layer, writable []st
 		}
 	}
 	layers = wholeDirectories(layers, writable)
+
+	open := slices.Clone(layers)
+	layers = hideCredentialStores(layers, stores)
+	unheld := slices.Clone(layers)
+	layers, held, err := holdTheWall(layers, writable, stores)
+	if err != nil {
+		return layerPlan{err: err}
+	}
 	oswall.Sort(layers)
-	return layers, writable
+	maskModes(layers)
+	link := linkTheShellCouldRemove(layers, open, links, oswall.Shown(shellWallView(), writable))
+	if link != nil {
+
+		at, _, _ := strings.Cut(link.data, "\x00")
+		link = link.withGrant(grantOverLink(unheld, grants, own, filepath.Dir(at)))
+	}
+	return layerPlan{layers: layers, writable: writable, held: held, link: link}
+}
+
+func holdTheWall(layers []oswall.Layer, writable, stores []string) ([]oswall.Layer, [][2]string, error) {
+	n := len(layers)
+	layers, held := heldAboveStores(layers, stores)
+	layers, err := heldFolders(layers, writable)
+	if err != nil {
+		return layers, nil, err
+	}
+	bound := map[string]bool{}
+	for _, l := range layers[n:] {
+		if bound[l.Path] {
+			return layers, nil, fmt.Errorf("%s: held twice", l.Path)
+		}
+		bound[l.Path] = true
+	}
+	return layers, held, nil
+}
+
+func heldFolders(layers []oswall.Layer, writable []string) ([]oswall.Layer, error) {
+	at := map[string]bool{}
+	for _, l := range layers {
+		at[l.Path] = true
+	}
+	var held []oswall.Layer
+	for _, l := range layers {
+		if l.Path == "" || (l.Source != "" && l.Write) {
+			continue
+		}
+		for _, w := range writable {
+			if !oswall.Below(w, l.Path) {
+				continue
+			}
+			if _, err := os.Lstat(l.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return layers, fmt.Errorf("%s: %w", l.Path, err)
+			}
+			for d := filepath.Dir(l.Path); oswall.Below(w, d); d = filepath.Dir(d) {
+				if at[d] {
+					continue
+				}
+				info, err := os.Lstat(d)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return layers, fmt.Errorf("%s: %w", d, err)
+				}
+				if info.Mode()&fs.ModeSymlink != 0 {
+
+					break
+				}
+				if !info.IsDir() {
+					return layers, fmt.Errorf("%s: not a folder where a kept place lies under it", d)
+				}
+				if nearest := nearestAbove(layers, d); nearest == nil || nearest.Source == "" || !nearest.Write {
+					continue
+				}
+				at[d] = true
+				held = append(held, oswall.Bind(d, true))
+			}
+		}
+	}
+	return append(layers, held...), nil
+}
+
+func nearestAbove(layers []oswall.Layer, path string) *oswall.Layer {
+	var deepest *oswall.Layer
+	for i := range layers {
+		l := &layers[i]
+		if oswall.Below(l.Path, path) && (deepest == nil || oswall.Below(deepest.Path, l.Path)) {
+			deepest = l
+		}
+	}
+	return deepest
+}
+
+func insideAKeptFolder(layers []oswall.Layer, path string) bool {
+	above, ok := effectiveLayer(layers, filepath.Dir(path))
+	return ok && above.Source == "" && above.Mode != ""
+}
+
+func maskModes(layers []oswall.Layer) {
+	placed := func(l oswall.Layer) bool {
+		if l.Source != "" {
+			_, err := os.Stat(l.Source)
+			return err == nil
+		}
+		info, err := os.Lstat(l.Path)
+		return err == nil && (info.IsDir() || info.Mode().IsRegular())
+	}
+	for i := range layers {
+		l := &layers[i]
+		if l.Source != "" {
+			continue
+		}
+		if info, err := os.Lstat(l.Path); err != nil || !info.IsDir() {
+			continue
+		}
+		l.Mode = "0000"
+		for _, in := range layers {
+			if oswall.Below(l.Path, in.Path) && placed(in) {
+				l.Mode = "0111"
+				break
+			}
+		}
+	}
 }
 
 func wholeDirectories(layers []oswall.Layer, writable []string) []oswall.Layer {
@@ -544,3 +944,20 @@ func (s ShellWallSettings) devices() []string {
 }
 
 func (s ShellWallSettings) start() time.Duration { return oswall.StartWait(s.StartSeconds) }
+
+const (
+	shellDetachedAsked = "Linux: the host asked this command's process group to end. A process the command started in a session of its own (setsid, a daemon) is outside that group and may still be running."
+	shellDetachedNote  = "Linux: a process the command started in a session of its own (setsid, a daemon) may still be running."
+)
+
+func shellWallFloorClause() string { return shellWallFloorClauseForUID(os.Geteuid()) }
+
+func shellWallFloorClauseForUID(euid int) string {
+	if euid == 0 {
+		return "Because this identity runs as root on Linux, your shell has no operating-system wall (only the best-effort command-text check) and no network rule"
+	}
+	return "Your shell runs behind bubblewrap, which restricts file access and has no network rule"
+}
+
+func nativePluginFloorClause() string   { return unixNativePluginBrokerClause }
+func nativePluginFloorSentence() string { return unixNativePluginBrokerSentence }

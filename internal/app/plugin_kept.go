@@ -82,10 +82,14 @@ func setAside(id, slot, serving string) (kept string, err error) {
 }
 
 func removeKept(id, except string) error {
-	all, _ := filepath.Glob(keptPath(id, "*"))
+	entries, err := os.ReadDir("plugins")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	var errs []error
-	for _, k := range all {
-		if k == except {
+	for _, e := range entries {
+		k := filepath.Join("plugins", e.Name())
+		if got, _, ok := parseKept(e.Name()); !ok || got != id || k == except || e.IsDir() {
 			continue
 		}
 		if err := os.Remove(k); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -113,7 +117,9 @@ func (a *App) judgeKept(k string, snap pluginfacility.Snapshot) {
 	if !ok {
 		return
 	}
-	if _, err := os.Lstat(k); err != nil {
+	if st, err := os.Lstat(k); err != nil {
+		return
+	} else if st.IsDir() {
 		return
 	}
 	slot := filepath.Join("plugins", id)

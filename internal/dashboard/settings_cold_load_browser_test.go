@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -8,9 +6,6 @@ import (
 	"testing"
 )
 
-// settingsColdModules is Settings as its code is split, each module in the
-// order it is entered first below. TestTheSettingsColdListIsTheWholeGroup
-// keeps it whole.
 var settingsColdModules = []string{
 	"views/settings.js",
 	"views/settings/parts.js",
@@ -18,7 +13,6 @@ var settingsColdModules = []string{
 	"views/settings/save.js",
 	"views/settings/applies.js",
 	"views/settings/modelwords.js",
-	"views/settings/keep.js",
 	"views/settings/access.js",
 	"views/settings/access-routes.js",
 	"views/settings/people.js",
@@ -34,11 +28,6 @@ var settingsColdModules = []string{
 	"views/settings/phone.js",
 }
 
-// TestTheSettingsColdListIsTheWholeGroup keeps the list above whole: a
-// module of Settings the list leaves out would never be entered first, and
-// the test below would pass without it. The group is settingsGroup's walk,
-// which follows imports through every module of Settings, not only the
-// index's own, so a module reached only through another is held too.
 func TestTheSettingsColdListIsTheWholeGroup(t *testing.T) {
 	want := map[string]bool{}
 	for _, p := range settingsGroup(t) {
@@ -66,12 +55,6 @@ func TestTheSettingsColdListIsTheWholeGroup(t *testing.T) {
 	}
 }
 
-// settingsColdJS enters Settings through entry on the shipped page, once its
-// shell is running on the conversation and no module of the group has been
-// fetched (the conversation fetches none of it),
-// then loads the rest of the group, opens Settings, and calls the forwarder in
-// parts.js with the stack composing, which the index's renderSettings
-// answers by marking a refresh due.
 func settingsColdJS(entry string) string {
 	list := "'/" + strings.Join(settingsColdModules, "', '/") + "'"
 	return `import { report, until } from '/__harness.js';
@@ -87,7 +70,7 @@ const settingsFetched = () => performance.getEntriesByType('resource').map(e => 
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   await until(() => S.view === 'chat', 4000);
   // waits by design: an absence is read, after the conversation has had the time to
   // fetch what it would.
@@ -127,20 +110,6 @@ run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e) + (p
 `
 }
 
-// TestEachSettingsModuleLoadsColdWithNoBindingReadBeforeItsModuleRuns enters
-// Settings through each of its modules in turn, on the shipped page with its
-// shell running and Settings not yet fetched. (On a bare page the index's
-// imports reach the shell's own modules out of their order and stop on the
-// socket's binding before it is initialized, before the split as well, so
-// the entry is made where the page makes it: after the shell.) The modules
-// import one another in cycles through the index, which is safe only while
-// no module's top level reads a binding of a module that has not run yet,
-// and the module a page reaches first decides that order, so each one is
-// tried first. Then Settings opens, and the forwarder in parts.js must reach
-// the index's renderSettings: the index registers it while parts.js may not
-// have run, so a holder declared with let throws on an entry through
-// parts.js, and a holder given a default is reset after the registration and
-// forwards to nothing.
 func TestEachSettingsModuleLoadsColdWithNoBindingReadBeforeItsModuleRuns(t *testing.T) {
 	for _, entry := range settingsColdModules {
 		entry := entry

@@ -1,10 +1,16 @@
 package test
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"go/build"
 	"go/build/constraint"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -80,7 +86,12 @@ func TestFilenameSuffixNeverLeaksAcrossTheAliasRule(t *testing.T) {
 //
 // guard:tree
 func TestEveryPlatformFileIsSelectedOnAShippedRow(t *testing.T) {
-	for _, dead := range zeroRowFiles(t, repoRoot(t)) {
+	root := repoRoot(t)
+	sets, err := buildTagSets(root, seamBuilds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dead := range zeroRowFiles(t, root, sets) {
 		t.Error(dead.path + dead.why)
 	}
 }
@@ -90,7 +101,9 @@ func TestEveryPlatformFileIsSelectedOnAShippedRow(t *testing.T) {
 //
 // guard:tree
 func TestThePlatformSelectionGuardsRefuseWhatTheyAreFor(t *testing.T) {
-	root := t.TempDir()
+	// The planted checkout's path holds a space, which a folder name keeps
+	// whole.
+	root := filepath.Join(t.TempDir(), "a checkout")
 	write := func(name, src string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o700); err != nil {
@@ -100,7 +113,7 @@ func TestThePlatformSelectionGuardsRefuseWhatTheyAreFor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("go.mod", "module planted\n")
+	write("go.mod", "module planted\n\ngo 1.22\n")
 	write("bare_linux.go", "package p\n")
 	write("restated_darwin.go", "//go:build darwin\n\npackage p\n")
 	write("mobile_linux.go", "//go:build linux || android\n\npackage p\n")
@@ -110,6 +123,34 @@ func TestThePlatformSelectionGuardsRefuseWhatTheyAreFor(t *testing.T) {
 	write("unshipped_freebsd.go", "package p\n")
 	write("acceptance.go", "//go:build acceptance\n\npackage p\n")
 	write("mobile_other.go", "//go:build android || ios\n\npackage p\n")
+	// A helper's seam build has its one tag; no build sets both seam tags
+	// at once. Each tag is set only for its helper and the
+	// module's packages that helper depends on: a seam file
+	// there passes, and the same constraint anywhere else, or the other
+	// helper's tag, is refused.
+	write("both_seams.go", "//go:build handoverseams && scopedecideseams\n\npackage p\n")
+	write("helper/h.go", "package h\n\nimport _ \"planted/dep\"\n")
+	write("helper/seams_on.go", "//go:build unix && handoverseams\n\npackage h\n")
+	write("helper/wrong_tag.go", "//go:build scopedecideseams\n\npackage h\n")
+	write("dep/dep.go", "package dep\n")
+	write("dep/seam_dep.go", "//go:build handoverseams\n\npackage dep\n")
+	// sdhelper is built on unix alone, so the windows row has no build of
+	// it: a row the helper does not support, not an incomplete graph.
+	write("sdhelper/sd.go", "//go:build unix\n\npackage sd\n")
+	write("sdhelper/seams_on.go", "//go:build unix && scopedecideseams\n\npackage sd\n")
+	write("other/other.go", "package other\n")
+	write("other/stray_seams.go", "//go:build unix && handoverseams\n\npackage other\n")
+	// The ios row builds./internal/... and./mobile/... and what they
+	// import, nothing else: an ios-only file in a package
+	// that row builds passes, and so does one in a package it imports; the
+	// same file in a test/ package, which no ios build compiles, is refused.
+	write("internal/x/x.go", "package x\n\nimport _ \"planted/lib\"\n")
+	write("internal/x/x_ios.go", "//go:build ios\n\npackage x\n")
+	write("lib/lib.go", "package lib\n")
+	write("lib/lib_ios.go", "//go:build ios\n\npackage lib\n")
+	write("mobile/m/m.go", "package m\n")
+	write("test/t/t.go", "package t\n")
+	write("test/t/t_ios.go", "//go:build ios\n\npackage t\n")
 	// Another module's files, in a directory of this tree, are not this
 	// module's to decide: neither rule reads them.
 	write("copied/go.mod", "module copied\n")
@@ -119,8 +160,21 @@ func TestThePlatformSelectionGuardsRefuseWhatTheyAreFor(t *testing.T) {
 	if got, want := names(aliasLeaks(t, root)), "bare_linux.go restated_darwin.go"; got != want {
 		t.Errorf("alias rule refused [%s], want [%s]", got, want)
 	}
-	if got, want := names(zeroRowFiles(t, root)), "rest_other.go unshipped_freebsd.go"; got != want {
+	sets, err := buildTagSets(root, []seamBuild{{"handoverseams", "./helper"}, {"scopedecideseams", "./sdhelper"}})
+	if err != nil {
+		t.Fatalf("the planted tree's seam builds: %v", err)
+	}
+	if got, want := names(zeroRowFiles(t, root, sets)), "both_seams.go rest_other.go stray_seams.go t_ios.go unshipped_freebsd.go wrong_tag.go"; got != want {
 		t.Errorf("zero-row rule refused [%s], want [%s]", got, want)
+	}
+
+	// One missing dependency, on one supported row alone, is an incomplete
+	// graph: the guard fails and names the row and the package, and never
+	// takes it for a row the helper does not support.
+	write("helper/missing_linux.go", "//go:build linux && !android\n\npackage h\n\nimport _ \"planted/missing\"\n")
+	if _, err := buildTagSets(root, []seamBuild{{"handoverseams", "./helper"}}); err == nil || !strings.Contains(err.Error(), "incomplete graph") ||
+		!strings.Contains(err.Error(), "linux/amd64") || !strings.Contains(err.Error(), "planted/missing") {
+		t.Errorf("a missing dependency on linux alone: %v, want an incomplete graph on linux/amd64 naming planted/missing", err)
 	}
 }
 
@@ -129,6 +183,190 @@ func TestThePlatformSelectionGuardsRefuseWhatTheyAreFor(t *testing.T) {
 // other terms allow. live is the opt-in runs against real providers,
 // which spend the operator's quota (internal/app/prompt_cache_live_test.go).
 var buildModeTags = []string{"acceptance", "live"}
+
+// seamBuild is a helper's seam build: its one tag and the package built
+// with it, as this suite's TestMain builds them for its fixtures; a gate's
+// own builds have none.
+type seamBuild struct{ tag, pkg string }
+
+var seamBuilds = []seamBuild{{"handoverseams", "./test/handover"}, {"scopedecideseams", "./test/scopedecide"}}
+
+// tagSet is a set of tags the tree is really built with, tried alone,
+// and where. On a row in all, every folder of the module counts;
+// otherwise only the folders in, keyed "GOOS/GOARCH DIR" with DIR relative
+// to the module's root, that the build compiles on that row.
+type tagSet struct {
+	tags []string
+	all  map[string]bool
+	in   map[string]bool
+}
+
+// counts says whether the set holds for the folder REL on the row R.
+func (set tagSet) counts(r platformRow, rel string) bool {
+	return set.all[r.String()] || set.in[r.String()+" "+rel]
+}
+
+// buildTagSets: no tags, and the build modes above, each on the folders
+// every row really builds: on a row whose patterns are./... every folder,
+// and on any other row (ios,./internal/... and./mobile/...) the packages
+// of its patterns and every package of the module they import.
+// Each seam build only for its helper and the module's packages it
+// depends on, on the rows that build the helper at all. A
+// file selectable only on a row that does not build its package, only with a
+// tag on a package no build sets it for, or only with tags no build sets
+// together, is refused.
+//
+// The records are read whole: a folder name
+// is kept as go list -deps -json gives it, spaces and all, and every record's
+// Error and DepsErrors are read. On a row where a helper has no file to
+// build, the row is one the helper does not support, and adds no folder.
+// Any other error is an incomplete graph, and fails the guard: a lookup that
+// failed is never a lookup that completed.
+func buildTagSets(root string, seams []seamBuild) ([]tagSet, error) {
+	goBin := os.Getenv("AII_GO")
+	if goBin == "" {
+		goBin = "go"
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	var sets []tagSet
+	for _, tags := range [][]string{nil, buildModeTags} {
+		set := tagSet{tags, map[string]bool{}, map[string]bool{}}
+		for _, r := range platformRows {
+			if len(r.patterns) == 1 && r.patterns[0] == "./..." {
+				set.all[r.String()] = true
+				continue
+			}
+			pkgs, err := listDeps(goBin, root, strings.Join(tags, ","), r.patterns, r, false)
+			if err != nil {
+				return nil, err
+			}
+			if err := addFolders(set.in, pkgs, realRoot, root, r); err != nil {
+				return nil, err
+			}
+		}
+		sets = append(sets, set)
+	}
+	for _, s := range seams {
+		in := map[string]bool{}
+		for _, r := range platformRows {
+			if !r.builds(s.pkg) {
+				continue // a row that builds no test/ (ios), so no seam build either
+			}
+			pkgs, err := listDeps(goBin, root, s.tag, []string{s.pkg}, r, true)
+			if err != nil {
+				return nil, err
+			}
+			if err := addFolders(in, pkgs, realRoot, root, r); err != nil {
+				return nil, err
+			}
+		}
+		if len(in) == 0 {
+			return nil, fmt.Errorf("go list named no package for the seam build of %s on any row", s.pkg)
+		}
+		sets = append(sets, tagSet{[]string{s.tag}, nil, in})
+	}
+	return sets, nil
+}
+
+// addFolders adds the folders of the module's own packages among PKGS, as
+// they are on the row R, to IN.
+func addFolders(in map[string]bool, pkgs []listedPackage, realRoot, root string, r platformRow) error {
+	for _, p := range pkgs {
+		if p.Module == nil || !p.Module.Main {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(p.Dir)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(realRoot, real)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+			return fmt.Errorf("go list named %q, outside the module's root %q", p.Dir, root)
+		}
+		in[r.String()+" "+rel] = true
+	}
+	return nil
+}
+
+// builds says whether the row's own patterns hold PKG: the ios row builds
+// ./internal/... and./mobile/... alone, so no helper of test/ is built
+// there.
+func (r platformRow) builds(pkg string) bool {
+	for _, p := range r.patterns {
+		if p == pkg || p == "./..." {
+			return true
+		}
+		if base, ok := strings.CutSuffix(p, "/..."); ok && (pkg == base || strings.HasPrefix(pkg, base+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// listedPackage is the part of a go list -json record the guard reads.
+type listedPackage struct {
+	ImportPath string
+	Dir        string
+	Module     *struct{ Main bool }
+	Error      *struct{ Err string }
+	DepsErrors []*struct{ Err string }
+	GoFiles    []string
+}
+
+// listDeps is the package graph of PATTERNS with TAGS on one row: the
+// packages and what they import, every record read, or the reason the graph
+// is incomplete. For a HELPER (one package), a row where the helper itself
+// has no file to build, and no other error, gives no package.
+func listDeps(goBin, root, tags string, patterns []string, r platformRow, helper bool) ([]listedPackage, error) {
+	what := fmt.Sprintf("go list -deps -tags %q %s on %s", tags, strings.Join(patterns, " "), r)
+	cmd := exec.Command(goBin, append([]string{"list", "-e", "-deps", "-json", "-tags", tags}, patterns...)...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOOS="+r.goos, "GOARCH="+r.goarch, "CGO_ENABLED=0", "PWD="+root)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v\n%s", what, err, stderr.String())
+	}
+	var pkgs []listedPackage
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var p listedPackage
+		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("%s: a record that does not read: %v", what, err)
+		}
+		pkgs = append(pkgs, p)
+	}
+	if len(pkgs) == 0 {
+		return nil, fmt.Errorf("%s gave no record", what)
+	}
+	// A helper's own record is the last: -deps lists what it imports first.
+	last := pkgs[len(pkgs)-1]
+	if helper && len(pkgs) == 1 && last.Error != nil && len(last.GoFiles) == 0 && len(last.DepsErrors) == 0 &&
+		strings.Contains(last.Error.Err, "build constraints exclude all Go files") {
+		return nil, nil
+	}
+	var problems []string
+	for _, p := range pkgs {
+		if p.Error != nil {
+			problems = append(problems, p.ImportPath+": "+p.Error.Err)
+		}
+		for _, e := range p.DepsErrors {
+			if e != nil {
+				problems = append(problems, p.ImportPath+" (a dependency): "+e.Err)
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("the build of %s on %s is an incomplete graph: %s", strings.Join(patterns, " "), r, strings.Join(problems, "; "))
+	}
+	return pkgs, nil
+}
 
 // selectionFinding is one refused file and why.
 type selectionFinding struct{ path, why string }
@@ -165,16 +403,24 @@ func aliasLeaks(t *testing.T, root string) []selectionFinding {
 }
 
 // zeroRowFiles names every Go file that no shipped row compiles, with
-// the build-mode tags off and on: go/build's MatchFile asks the
-// compiler's own question of the name and the constraint together.
-func zeroRowFiles(t *testing.T, root string) []selectionFinding {
+// each of the tag sets the tree is built with, where it is built with it:
+// go/build's MatchFile asks the compiler's own question of the name and the
+// constraint together.
+func zeroRowFiles(t *testing.T, root string, sets []tagSet) []selectionFinding {
 	t.Helper()
 	var found []selectionFinding
 	walkGo(t, root, func(path, name string) {
+		rel, err := filepath.Rel(root, filepath.Dir(path))
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, r := range platformRows {
-			for _, tags := range [][]string{nil, buildModeTags} {
+			for _, set := range sets {
+				if !set.counts(r, rel) {
+					continue
+				}
 				c := build.Default
-				c.GOOS, c.GOARCH, c.CgoEnabled, c.BuildTags = r.goos, r.goarch, false, tags
+				c.GOOS, c.GOARCH, c.CgoEnabled, c.BuildTags = r.goos, r.goarch, false, set.tags
 				ok, err := c.MatchFile(filepath.Dir(path), name)
 				if err != nil {
 					t.Fatal(err)
@@ -192,7 +438,7 @@ func zeroRowFiles(t *testing.T, root string) []selectionFinding {
 
 // walkGo calls fn for every Go file in the tree, test files included,
 // skipping testdata, vendor and dot directories (other agents' worktrees
-// nest under .claude), and a directory with a go.mod of its own: that is
+// nest under.claude), and a directory with a go.mod of its own: that is
 // another module, whose files no row builds as this module's and whose
 // build lines are its author's (third_party/anet has a file for a cgo
 // build, which the shipped Android program is and no row here is).

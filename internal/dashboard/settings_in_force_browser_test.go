@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -175,7 +173,29 @@ func TestAnOpenMoreStandsOverTheRows(t *testing.T) {
 	modules := technicalFormsModules(t)
 	modules["/settings-in-force"] = []byte(settingsInForceRows)
 	for _, width := range []int{1280, 390} {
-		runPageInEnginesAtSize(t, technicalFormsPrelude+`
+		runPageInEnginesAtSize(t, openMoreStandsPage("", ""), modules, width, 844)
+	}
+}
+
+func TestARowBelowThatChangesIsSaidWithBothHeights(t *testing.T) {
+	modules := technicalFormsModules(t)
+	modules["/settings-in-force"] = []byte(settingsInForceRows)
+	opening := `
+  const ctlSaid = [], ctlBefore = nextHeight;
+  const assert = (ok, m) => { if (ok) return; if (String(m).startsWith('the row below changed')) ctlSaid.push(String(m)); else throw new Error(m); };
+  const ctlCell = row.nextElementSibling.firstElementChild;
+  ctlCell.style.paddingBottom = (parseFloat(getComputedStyle(ctlCell).paddingBottom) + 17) + 'px';`
+	end := `
+  const ctlWords = 'the row below changed: ' + ctlBefore + ' to ';
+  const ctlAfter = ctlSaid.length === 1 && ctlSaid[0].startsWith(ctlWords) ? Number(ctlSaid[0].slice(ctlWords.length)) : NaN;
+  if (!(ctlAfter > ctlBefore)) throw new Error('the row below was not said with both heights: ' + JSON.stringify(ctlSaid) + ', the height before ' + ctlBefore);`
+	for _, width := range []int{1280, 390} {
+		runPageInEnginesAtSize(t, openMoreStandsPage(opening, end), modules, width, 844)
+	}
+}
+
+func openMoreStandsPage(opening, end string) string {
+	return technicalFormsPrelude + `
 run(async () => {
   start();
   location.hash = '#/settings/technical/inforce';
@@ -194,12 +214,13 @@ run(async () => {
     settled = now.y === before.y ? settled + 1 : 0;
     before = now;
   }
-  const nextHeight = row.nextElementSibling.getBoundingClientRect().height;
+  const nextHeight = row.nextElementSibling.getBoundingClientRect().height;` + opening + `
   more.open = true;
   await new Promise(r => setTimeout(r, 30));
   const after = press.getBoundingClientRect();
   assert(Math.abs(after.x - before.x) < 1 && Math.abs(after.y - before.y) < 1, 'the press moved: ' + before.x + ',' + before.y + ' to ' + after.x + ',' + after.y);
-  assert(row.nextElementSibling.getBoundingClientRect().height === nextHeight, 'the row below changed');
+  const nextAfter = row.nextElementSibling.getBoundingClientRect().height;
+  assert(nextAfter === nextHeight, 'the row below changed: ' + nextHeight + ' to ' + nextAfter);
   const menu = more.querySelector('.technical-force__menu');
   const box = menu.getBoundingClientRect();
   assert(box.left >= 0 && box.right <= innerWidth, 'it leaves the window: ' + box.left + ' to ' + box.right + ' in ' + innerWidth);
@@ -208,10 +229,9 @@ run(async () => {
     const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
     assert(hit && item.contains(hit), 'under ' + item.textContent + ' is ' + (hit && (hit.tagName + ' ' + hit.className + ' ' + hit.textContent.slice(0, 40))));
     assert(innerWidth > 500 || r.height >= 43.5, 'too small to press: ' + item.textContent + ' ' + r.height);
-  }
+  }` + end + `
 });
-</script>`, modules, width, 844)
-	}
+</script>`
 }
 
 // A READ FROM BEFORE A SET BACK IS NOT ITS ANSWER: a read on its way when the save
@@ -495,7 +515,7 @@ run(async () => {
   assert(form.querySelector('.technical-form__heading').textContent === 'To change where things are, or to add something new, ask Taylor.', 'the panel does not say to ask: ' + form.querySelector('.technical-form__heading').textContent);
   assert(form.querySelector('[data-layout-slots]').textContent === 'Nothing has been moved. The page is as it shipped.', 'nothing placed is not said: ' + form.querySelector('[data-layout-slots]').textContent);
   assert(!form.querySelector('[data-layout-sections]') && !/ui-layout|config\.json/.test(form.textContent), 'more than one line, or a file name, with nothing placed: ' + form.textContent);
-  S.stats = { name: 'Unnamed' };
+  S.stats = { name: '' };
   renderTechnical();
   await waitFor(() => /ask them\.$/.test(form.querySelector('.technical-form__heading').textContent), 'an identity with no name is not asked as them: ' + form.querySelector('.technical-form__heading').textContent);
   S.stats = { name: 'Taylor' };
@@ -524,6 +544,8 @@ func TestAPlaceInForceIsThePlaceItNames(t *testing.T) {
 import { S } from '/state.js';
 import { renderSettings } from '/views/settings.js';
 import { placeOf } from '/views/settings/technical/in-force.js';
+import { settingName } from '/views/settings/technical/setting-names.js';
+import { seesName } from '/views/settings/technical/technical.js';
 import { run } from '/__harness.js';
 run(async (assert) => {
   S.view = 'settings'; S.providersLoaded = true; S.providers = [];
@@ -549,8 +571,15 @@ run(async (assert) => {
   assert(said && placeOf('llm.provider').label === said.textContent.trim(), 'llm.provider names ' + placeOf('llm.provider').label + ', and its page says its name is ' + (said && said.textContent.trim()));
   S.identityExists = true; S.stats = { name: 'Taylor' };
   assert(placeOf('dashboard.sent_requests.kept').label === 'What Taylor sees', 'the first panel: ' + placeOf('dashboard.sent_requests.kept').label);
-  S.stats = { name: 'Unnamed' };
+  assert(seesName() === 'What Taylor sees', 'technical seesName: ' + seesName());
+  S.stats = { name: 'A$&B' };
+  assert(placeOf('dashboard.sent_requests.kept').label === 'What A$&B sees', 'the first panel literal $&: ' + placeOf('dashboard.sent_requests.kept').label);
+  assert(seesName() === 'What A$&B sees', 'technical seesName literal $&: ' + seesName());
+  assert(settingName('dashboard.sent_requests.kept').page === 'Settings → Technical → What A$&B sees', 'settingName literal $&: ' + settingName('dashboard.sent_requests.kept').page);
+  S.stats = { name: '' };
   assert(placeOf('dashboard.sent_requests.kept').label === 'What the model is sent', 'the first panel with no name: ' + placeOf('dashboard.sent_requests.kept').label);
+  assert(seesName() === 'What the model is sent', 'technical seesName with no name: ' + seesName());
+  assert(settingName('dashboard.sent_requests.kept').page === 'Settings → Technical → What the model is sent', 'settingName with no name: ' + settingName('dashboard.sent_requests.kept').page);
   assert(placeOf('agency.roles') === null, 'Helpers is offered with no roles to list');
   S.config.agency.roles = [{ name: 'a-role' }];
   assert(placeOf('agency.roles').label === 'Helpers' && placeOf('agency.roles').address === 'technical/helpers', 'Helpers with roles: ' + JSON.stringify(placeOf('agency.roles')));

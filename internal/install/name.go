@@ -1,13 +1,10 @@
 package install
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/aiii-dot-id/aii-os/internal/ledger"
 )
 
 const (
@@ -16,13 +13,6 @@ const (
 )
 
 var ledgerRelPath = filepath.Join("data", "ledger.jsonl")
-
-func Name(slotDir string) string {
-	if n, ok := displayName(slotDir); ok {
-		return n
-	}
-	return genesisName(slotDir)
-}
 
 func displayName(slotDir string) (string, bool) {
 	b, err := os.ReadFile(filepath.Join(slotDir, "data", "ui", "name"))
@@ -45,36 +35,32 @@ func displayName(slotDir string) (string, bool) {
 	return line, true
 }
 
-func genesisName(slotDir string) string {
-	name := ""
-	_ = ledger.Stream(filepath.Join(slotDir, ledgerRelPath), func(evt *ledger.Event) error {
-		if evt.Type != ledger.EventRing0Genesis {
-			return nil
+func Births(root string, slots []int, born func(slotDir string) Birth) map[string]Birth {
+	births := map[string]Birth{}
+	named := map[string]string{}
+	for _, n := range slots {
+		slot := SlotName(n)
+		b := born(filepath.Join(root, slot))
+		births[slot] = b
+		if b.Name != "" && LinkName(root, b.Name, n) == nil {
+			named[b.Name] = slot
 		}
-		var p struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(evt.Payload, &p) == nil {
-			name = p.Name
-		}
-		return ledger.ErrStop
-	})
-	return name
-}
-
-func RefreshNames(root string) map[string]string {
-	names := map[string]string{}
-	ns, err := Slots(root)
-	if err != nil {
-		return names
 	}
-	for _, n := range ns {
-		name := Name(filepath.Join(root, SlotName(n)))
-		if name == "" {
+	dir := filepath.Join(root, ByName)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return births
+	}
+	for _, e := range entries {
+		link := filepath.Join(dir, e.Name())
+		target, err := os.Readlink(link)
+		slot := filepath.Base(target)
+		if err != nil || filepath.Dir(target) != ".." || !slotRE.MatchString(slot) {
 			continue
 		}
-		names[SlotName(n)] = name
-		_ = LinkName(root, name, n)
+		if b, ok := births[slot]; named[e.Name()] != slot && (!ok || b.State != CouldNotTell) {
+			_ = os.Remove(link)
+		}
 	}
-	return names
+	return births
 }

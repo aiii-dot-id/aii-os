@@ -1,6 +1,6 @@
 # AII OS
 
-![AII OS 0.2.1: an honest friend](https://github.com/user-attachments/assets/9d08d43a-dd4d-4469-a3b5-7a4b06d78b39)
+![The AII OS dashboard](docs/images/aii-os-0.2.3.png)
 
 > [!WARNING]
 > **AII OS is in beta.** Expect rough edges and interfaces that change between
@@ -24,7 +24,7 @@ and it reaches the world only through the tools and plugins you grant it.
   running on your own machine, or Anthropic's API.
 - **Works behind walls.** Its shell and file tools run in a sandbox, and the
   host keeps its private key, its record and your provider credentials out of
-  their reach.
+  their reach. The shell's sandbox sets no network rule.
 - **Grows through plugins.** Memory, voice and other capabilities run as
   sandboxed plugins. To write one, see the
   [plugin SDK](https://github.com/aiii-dot-id/aii-plugin-sdk).
@@ -45,8 +45,21 @@ Every file is listed in the release's `SHA256SUMS`, and each package has a
 `.platform.sig` signature beside it. Android and iOS builds are checked but not
 yet distributed.
 
-Open AII OS and follow its first screen: connect a model, then begin your
-identity. The release notes on each release say what changed and list its
+On macOS, Windows and a Linux desktop (`.deb`), open **AII OS** from your
+applications menu or Start menu (or run `./aii-app` from an extracted Linux
+archive unless it is on `PATH`). It creates your first identity slot, starts
+it, and opens the dashboard already signed in so you can connect a model and
+begin.
+
+On a Linux machine without a desktop, from the command line, or when adding
+another slot, run `aii init` (or `./aii init` from an extracted archive) to
+create and start the slot and follow the `dashboard-link` command it prints
+for a one-time sign-in link (valid for two minutes by default). The link
+points to `127.0.0.1:<port>` on that machine: over SSH, forward that port to
+your own computer first (for example `ssh -L <port>:127.0.0.1:<port> <host>`),
+then open the printed link in your local browser. You can also print the
+permanent access token with `dashboard-token` and paste it into the **Access
+code** box. The release notes on each release say what changed and list its
 known limitations.
 
 ## Updates and backups
@@ -62,13 +75,18 @@ verify the record, but only that key lets the identity continue it.
 
 ## Build from source
 
-Build with Go 1.27.1 or later:
+Build with Go 1.27.3 or later:
 
 ```sh
 GOTOOLCHAIN=local go build -trimpath -o aii ./cmd/aii
 ```
 
-Run `aii --help` for commands. Each identity has its own data directory.
+Run `aii --help` for commands. Each identity has its own data directory:
+`aii init` creates a slot under `~/.aii`, and `aii -dir <folder>` runs an
+identity from a folder you choose. A bare `aii` started in an empty home
+directory refuses and creates nothing, so your home directory does not
+become an identity's by accident; an identity that already lives there
+still starts.
 
 The desktop packagers are under `packaging/deb`, `packaging/windows` and
 `packaging/macos`. macOS signing requires your own signing identity and

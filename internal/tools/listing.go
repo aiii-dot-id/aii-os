@@ -99,7 +99,7 @@ func globMatch(glob, rel string) bool {
 func globError(name, glob string) error {
 	for _, p := range strings.Split(filepath.ToSlash(glob), "/") {
 		if _, err := path.Match(p, ""); err != nil {
-			return fmt.Errorf("%s %q is not a valid glob (* ? [a-z], and ** for any directories): %w", name, glob, err)
+			return fmt.Errorf("%s is not a valid glob (* ? [a-z], and ** for any directories): %w", name, err)
 		}
 	}
 	return nil

@@ -16,7 +16,7 @@ function knowBorn() {
 }
 
 export const bornToday = (born, now = Date.now()) => new Date(born).toDateString() === new Date(now).toDateString();
-const name = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+const name = () => (S.stats && S.stats.name) || '';
 
 function inSlot(id, size, m) {
   const slot = $(id);

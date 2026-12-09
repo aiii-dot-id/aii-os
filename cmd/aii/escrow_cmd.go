@@ -16,6 +16,7 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/escrow"
+	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 	"github.com/aiii-dot-id/aii-os/internal/genesis"
 	"github.com/aiii-dot-id/aii-os/internal/witness"
 )
@@ -140,6 +141,10 @@ func escrowCreate(keyPath, snapPath, out string, stdout, stderr io.Writer, readP
 		fmt.Fprintln(stderr, "NOT CREATED: the two passphrases differ")
 		return 1
 	}
+	if c.SuccessorKey, err = escrow.NewSuccessorKey(); err != nil {
+		fmt.Fprintf(stderr, "NOT CREATED: the successor key could not be made: %v\n", err)
+		return 1
+	}
 	sealed, err := escrow.Seal(c, pass)
 	if err != nil {
 		fmt.Fprintf(stderr, "NOT CREATED: %v\n", err)
@@ -257,7 +262,7 @@ func escrowOpen(restore bool, in, ledgerPath, wantFP, dir, keyPath, snapPath str
 		case escrow.HostSnapshotKeyUnreadable:
 			fmt.Fprintf(stderr, "CHECKED, AND NOT COVERED: the snapshot key on this host (%s) does not read: %v — no receipt written\n", snapPath, hostSnapErr)
 		case escrow.NoSnapshotKeyOnHost:
-			fmt.Fprintf(stderr, "CHECKED, AND NOT COVERED: this host has no snapshot key at %s, so its snapshots are not encrypted to the one this escrow holds — put it back with `aii escrow restore`, or start the identity (it makes one) and make a new escrow. No receipt written.\n", snapPath)
+			fmt.Fprintf(stderr, "CHECKED, AND NOT COVERED: this host has no snapshot key at %s, so its snapshots are not encrypted to the one this escrow holds — restore the original snapshot key from its escrow with `aii escrow restore`. No receipt written.\n", snapPath)
 		default:
 			fmt.Fprintf(stderr, "CHECKED, AND NOT COVERED: the snapshot key on this host is NOT the one this escrow holds (here %s, in the escrow %s) — snapshots made here could not be opened from this escrow. Make a new escrow with `aii escrow create`. No receipt written.\n", hostRecipient, recipient)
 		}
@@ -274,6 +279,10 @@ func escrowOpen(restore bool, in, ledgerPath, wantFP, dir, keyPath, snapPath str
 	}
 	_ = r
 	fmt.Fprintf(stdout, "Receipt written: %s — this identity, snapshot recipient %s.\n", receiptPath, recipient)
+
+	if c.SuccessorKey != nil {
+		fmt.Fprintln(stdout, "This check sets no successor key aside. To set it aside for the identity's record, check this escrow file in the dashboard, under Settings → Backups.")
+	}
 	return 0
 }
 
@@ -304,7 +313,7 @@ func escrowRestore(c escrow.Contents, kp *crypto.KeyPair, recipient, hostRecipie
 		return 0
 	}
 	for _, p := range []string{keyPath, snapPath} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		if err := fileperm.MkdirOwnerOnlyIfAbsent(filepath.Dir(p)); err != nil {
 			return refuse("%v", err)
 		}
 	}

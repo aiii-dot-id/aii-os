@@ -181,14 +181,12 @@ func deleteMachineTask() error {
 		return err
 	}
 	out, derr := schtasks("/Delete", "/F", "/TN", name)
-	if _, qerr := schtasks("/Query", "/TN", name); qerr == nil {
-		if derr != nil {
-			return fmt.Errorf("the machine service's task %s is still registered: its delete failed: %v: %s", name, derr, out)
-		}
-		return fmt.Errorf("the machine service's task %s is still registered after its delete", name)
-	}
-	return nil
+	return confirmTaskRemoved(name, out, derr, listTasks)
 }
+
+func listTasks() (string, error) { return schtasks("/Query", "/FO", "CSV", "/NH") }
+
+func taskListed(name string) (bool, error) { return taskListedIn(name, listTasks) }
 
 func schtasks(args ...string) (string, error) {
 	c := exec.Command("schtasks", args...)
@@ -253,7 +251,7 @@ func MachineRegistration() (program string, registered bool, err error) {
 		return "", false, err
 	}
 	exe := firstQuoted(v)
-	if exe == "" {
+	if strings.TrimSpace(exe) == "" {
 		return "", false, fmt.Errorf("the machine service's autostart entry names no program: %q", v)
 	}
 	if strings.EqualFold(filepath.Base(exe), "aii.exe") {
@@ -320,7 +318,10 @@ func firstQuoted(cmdline string) string {
 	if !ok {
 		return ""
 	}
-	p, _, _ := strings.Cut(rest, `"`)
+	p, _, closed := strings.Cut(rest, `"`)
+	if !closed {
+		return ""
+	}
 	return p
 }
 

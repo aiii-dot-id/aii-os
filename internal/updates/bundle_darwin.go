@@ -10,8 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
-	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/hostcap"
 	"golang.org/x/sys/unix"
 )
@@ -136,19 +136,47 @@ func installBundle(tgt target, staged, dataDir, owner, version string) (already 
 	if err != nil {
 		return false, fmt.Errorf("read the staged bundle to compare: %w", err)
 	}
-	return tgt.replace(want, func(have string) error {
-		pend := updatePending{BackupSHA256: have, NewSHA256: want, Version: version, Owner: owner}
+	return tgt.replaceChecked(want, version, nil, func(have string) error {
+		priorBars, _, rerr := tgt.retainedBarsFromRecord()
+		if rerr != nil {
+			return fmt.Errorf("read retained update record before bundle install: %w", rerr)
+		}
+		priorBars = tgt.uncoveredBars(priorBars)
+		pend := updatePending{
+			BackupSHA256:  have,
+			NewSHA256:     want,
+			Version:       version,
+			Owner:         owner,
+			SwapID:        newSwapID(),
+			CarriedFailed: priorBars,
+			At:            time.Now().UTC(),
+		}
+		withdrawClaim := func() error {
+			if err := markAbortedPrePublish(tgt.record, &pend); err != nil {
+				return fmt.Errorf("mark aborted pre-publish in %s: %w", tgt.record, err)
+			}
+			if len(priorBars) > 0 {
+				return withdrawBackup(tgt)
+			}
+			return withdrawSwap(tgt, pend)
+		}
 
 		if err := writeRecord(tgt.record, pend); err != nil {
+			if len(priorBars) > 0 {
+				return fmt.Errorf("write update record: %w", err)
+			}
 			return errors.Join(fmt.Errorf("write update record: %w", err), withdraw(tgt.record))
 		}
 		replaceStep("recorded")
 
 		if err := os.RemoveAll(tgt.backup); err != nil {
+			if len(priorBars) > 0 {
+				return errors.Join(fmt.Errorf("clear previous bundle backup: %w", err), markAbortedPrePublish(tgt.record, &pend))
+			}
 			return errors.Join(fmt.Errorf("clear previous bundle backup: %w", err), withdraw(tgt.record))
 		}
 		if err := os.Rename(staged, tgt.backup); err != nil {
-			return errors.Join(fmt.Errorf("move the new bundle beside %s: %w", tgt.path, err), withdrawSwap(tgt, pend))
+			return errors.Join(fmt.Errorf("move the new bundle beside %s: %w", tgt.path, err), withdrawClaim())
 		}
 		replaceStep("in-slot")
 
@@ -157,7 +185,7 @@ func installBundle(tgt target, staged, dataDir, owner, version string) (already 
 			replaceStep("marker-retired")
 			if err = exchangeBundles(tgt.path, tgt.backup); err == nil {
 
-				if serr := atomicfile.SyncDir(filepath.Dir(tgt.path)); serr != nil {
+				if serr := syncDirFunc(filepath.Dir(tgt.path)); serr != nil {
 					return fmt.Errorf("new bundle installed but not durable — the previous bundle and the record are kept so the next boot can still roll back: %w", serr)
 				}
 				replaceStep("published")
@@ -177,7 +205,7 @@ func installBundle(tgt target, staged, dataDir, owner, version string) (already 
 				return errors.Join(err, fmt.Errorf("boot marker %s — the record and the bundle beside %s are kept, and the next boot settles them: %w", state, tgt.path, rerr))
 			}
 		}
-		return errors.Join(err, withdrawSwap(tgt, pend))
+		return errors.Join(err, withdrawClaim())
 	})
 }
 

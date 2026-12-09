@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +23,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// retiredKeyApp is a live App over a config.json that holds one retired
-// key, which the loader names in a warning at every read.
 func retiredKeyApp(t *testing.T) (*App, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -41,17 +38,11 @@ func retiredKeyApp(t *testing.T) (*App, string) {
 	return a, path
 }
 
-// THE WATCHER'S LOOK OVER TWO FILES NOBODY TOUCHED READS THEM AND STOPS.
-// Every beat used to decode the configuration twice and apply it again,
-// so a file with one retired key wrote its warning at every beat for as
-// long as the identity ran. And what "touched" means is the bytes: an
-// edit of the same length that leaves the modification time where it was
-// is still read, and a reload a person asked for always is.
 func TestTheWatchersLookOverUnchangedFilesDecodesNothingAgain(t *testing.T) {
 	a, path := retiredKeyApp(t)
 	logs := logsink.CaptureForTest(t)
 
-	a.reloadIfChanged() // the first look after a start reads whatever is there
+	a.reloadIfChanged()
 	if !logs.Contains("bash_timeout_seconds") {
 		t.Fatalf("the first look did not read the file:\n%s", logs.String())
 	}
@@ -88,16 +79,14 @@ func TestTheWatchersLookOverUnchangedFilesDecodesNothingAgain(t *testing.T) {
 	}
 }
 
-// The same through the watcher itself, on its own beat: the retired key
-// is said by the first look and by no beat after it.
 func TestTheWatcherSaysARetiredKeyOnceNotAtEveryBeat(t *testing.T) {
 	a, path := retiredKeyApp(t)
 	a.watchEvery = 20 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.bgCtx = ctx
 	logs := logsink.CaptureForTest(t)
-	go a.watchConfig(path)
+	t.Cleanup(func() { stopAppBackground(t, a) })
+	if !a.runBackground(func() { a.watchConfig(path) }) {
+		t.Fatal("app refused to start config watcher")
+	}
 
 	settled := func() bool {
 		a.reloads.mu.Lock()
@@ -112,15 +101,12 @@ func TestTheWatcherSaysARetiredKeyOnceNotAtEveryBeat(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	logs.Reset()
-	time.Sleep(10 * a.watchEvery) // beats over a file nobody touched
+	time.Sleep(10 * a.watchEvery)
 	if logs.Contains("bash_timeout_seconds") {
 		t.Fatalf("THE WATCHER READ AN UNCHANGED FILE AGAIN AT A BEAT:\n%s", logs.String())
 	}
 }
 
-// linkedApp is a live App with a sandbox and a floor, as a start leaves
-// them (the places, then the granted roots held to them), over a layout
-// of its own: home/, data/ beside it, and config.json saved with roots.
 func linkedApp(t *testing.T, root string, roots ...string) *App {
 	t.Helper()
 	t.Chdir(root)
@@ -144,12 +130,11 @@ func linkedApp(t *testing.T, root string, roots ...string) *App {
 	a.rings = ring.NewManager()
 	a.ring5Content = "posture"
 	a.toolReg = tools.NewRegistry(cfg.Tools.CWD, a.ensureRing5Policy(), tools.Timeouts{})
-	a.applySubstrate(*cfg)
+	a.applySubstrate(func() Config { return *cfg })
 	a.toolReg.SetExtraRoots(cfg.Tools.ExtraRoots)
 	return a
 }
 
-// relink points name at target, in place of whatever name was.
 func relink(t *testing.T, target, name string) {
 	t.Helper()
 	if err := os.MkdirAll(target, 0o700); err != nil {
@@ -163,14 +148,6 @@ func relink(t *testing.T, target, name string) {
 	}
 }
 
-// WHAT A RELOAD READS FROM THE FILESYSTEM IS NOT IN THE TWO FILES, SO
-// THEIR STANDING UNCHANGED DOES NOT MAKE IT UNCHANGED. The floor's places
-// are resolved through their links when they are named, and every beat's
-// reload named them again; the look that stops at unchanged bytes stopped
-// before that, so a data directory moved behind a link was the identity's
-// to read, where it lay in a granted root, until a restart. The look still
-// reads the filesystem at every beat, and says something only where it
-// read something else.
 func TestTheFloorFollowsALinkRetargetedWhileTheFilesStandUnchanged(t *testing.T) {
 	root := realPath(t.TempDir())
 	granted := filepath.Join(root, "granted")
@@ -179,7 +156,7 @@ func TestTheFloorFollowsALinkRetargetedWhileTheFilesStandUnchanged(t *testing.T)
 	if err := os.MkdirAll(filepath.Dir(backups), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	relink(t, second, backups) // made, so the root holds it; the link starts elsewhere
+	relink(t, second, backups)
 	relink(t, first, backups)
 	a := linkedApp(t, root, granted)
 	if _, extra := a.toolReg.Roots(); len(extra) != 1 || extra[0] != granted {
@@ -187,7 +164,7 @@ func TestTheFloorFollowsALinkRetargetedWhileTheFilesStandUnchanged(t *testing.T)
 	}
 	inside := filepath.Join(second, "snapshot.bin")
 	logs := logsink.CaptureForTest(t)
-	a.reloadIfChanged() // the first look after a start reads whatever is there
+	a.reloadIfChanged()
 	logs.Reset()
 	for range 3 {
 		a.reloadIfChanged()
@@ -199,7 +176,6 @@ func TestTheFloorFollowsALinkRetargetedWhileTheFilesStandUnchanged(t *testing.T)
 		t.Fatalf("before the link moves, a file in the granted root is the identity's to read: %v", err)
 	}
 
-	// The operator moves the backups onto the granted disk. Neither file changes.
 	relink(t, second, backups)
 	a.reloadIfChanged()
 	if rule, err := a.ensureRing5Policy().Covered(inside); err != nil || rule == nil || rule.ID != "sub.data.backups" {
@@ -222,9 +198,6 @@ func TestTheFloorFollowsALinkRetargetedWhileTheFilesStandUnchanged(t *testing.T)
 	}
 }
 
-// The same for a granted root config.json names through a link: it is held
-// resolved, so the file's spelling is resolved again at every beat, and the
-// sandbox, the held configuration and the floor's text follow it once.
 func TestAGrantedRootNamedThroughALinkFollowsItWhileTheFilesStandUnchanged(t *testing.T) {
 	root := realPath(t.TempDir())
 	project := filepath.Join(root, "project")
@@ -267,16 +240,6 @@ func TestAGrantedRootNamedThroughALinkFollowsItWhileTheFilesStandUnchanged(t *te
 	}
 }
 
-// refusedRig is a live App on a provider's model "old", a server that
-// refuses every request until up is set, a count of the tries made of it
-// (the probe's own minimal request, one a try) and the memory's clock, so
-// no wait in a test is a real one. name writes config.json as a hand
-// would, pointed at a model.
-//
-// The clock is stepped the way the watcher ticks. A refused probe takes
-// time (took: the server moves the clock by it while the look waits), and
-// the beats come on the ticker's own grid, one watcher's interval apart
-// from the rig's start, whether or not a look has taken some of it.
 type refusedRig struct {
 	a     *App
 	cfg   *Config
@@ -297,7 +260,6 @@ func (r *refusedRig) clock() time.Time {
 	return r.now
 }
 
-// pass moves the clock on; at puts it at a time after the rig's start.
 func (r *refusedRig) pass(d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -362,7 +324,6 @@ func (r *refusedRig) name(t *testing.T, model string, edit func(*Config)) {
 	}
 }
 
-// look is one look of the watcher, held to the tries made so far.
 func (r *refusedRig) look(t *testing.T, want int32, when string) {
 	t.Helper()
 	r.a.reloadIfChanged()
@@ -371,9 +332,6 @@ func (r *refusedRig) look(t *testing.T, want int32, when string) {
 	}
 }
 
-// beat is the watcher's next beat and its look: the n-th beat comes n
-// intervals after the rig's start, early by early (a ticker's beat is not
-// to the nanosecond), however long the looks before it took.
 func (r *refusedRig) beat(t *testing.T, early time.Duration, want int32) {
 	t.Helper()
 	r.beats++
@@ -381,17 +339,6 @@ func (r *refusedRig) beat(t *testing.T, early time.Duration, want int32) {
 	r.look(t, want, fmt.Sprintf("beat %d", r.beats))
 }
 
-// A MODEL ADDRESS THE RELOAD REFUSED IS TRIED AGAIN WITH NO EDIT, LESS
-// OFTEN EACH TIME, AND SAID TWICE: when it first refuses and when it
-// answers. It used to be resolved and asked two real requests at every
-// beat for as long as the file named it, with a warning each time.
-//
-// AND THE TIME SAID IS THE TIME. The waits are the beat, then twice the
-// last, counted from the start of the look that tried: the tries come at
-// the 1st, 3rd and 7th beat after the first. Counted from the end of the
-// refused probe, as they first were, the beat one wait later always came
-// a probe's length too soon and the try was made a whole beat after it:
-// with the three seconds a refusal takes here, at the 2nd, 5th and 10th.
 func TestARefusedModelAddressIsTriedAgainLessOftenAndSaidTwice(t *testing.T) {
 	r := newRefusedRig(t)
 	r.took = 3 * time.Second
@@ -400,8 +347,6 @@ func TestARefusedModelAddressIsTriedAgainLessOftenAndSaidTwice(t *testing.T) {
 		t.Fatalf("the beat is %s; the times below are written for 45s", got)
 	}
 
-	// The operator points the file at a model the server refuses. The
-	// refusal took three seconds, and the next try is 45 after it began.
 	r.name(t, "new", nil)
 	r.look(t, 1, "the first look at the edit")
 	if !logs.Contains("llm refused, current substrate kept") || !logs.Contains("next in about 42s, each wait twice the last, up to one try every 1h0m0s") {
@@ -411,31 +356,24 @@ func TestARefusedModelAddressIsTriedAgainLessOftenAndSaidTwice(t *testing.T) {
 		t.Fatalf("a refused address became the running one: %q", got)
 	}
 
-	// A look before the wait is over tries nothing and says nothing.
 	logs.Reset()
 	r.look(t, 1, "a look at once")
-	// (Asked of the reload's own lines: the refused probe's second request
-	// may still be ending, and what it says is not this look's.)
+
 	if said := logs.String(); strings.Contains(said, " config.") {
 		t.Fatalf("a look that tried nothing said:\n%s", said)
 	}
 
-	// The beats. A refused try the watcher makes is not said again; a
-	// beat that comes a moment early is still the beat.
-	r.beat(t, 0, 2) // 45 s after the first try began: the first wait
 	r.beat(t, 0, 2)
-	r.beat(t, 200*time.Millisecond, 3) // 90 s after the second
+	r.beat(t, 0, 2)
+	r.beat(t, 200*time.Millisecond, 3)
 	for range 3 {
 		r.beat(t, 0, 3)
 	}
-	r.beat(t, 0, 4) // 180 s after the third: the seventh beat
+	r.beat(t, 0, 4)
 	if logs.Contains("llm refused") {
 		t.Fatalf("A REFUSAL ALREADY SAID WAS SAID AGAIN AT A LATER TRY:\n%s", logs.String())
 	}
 
-	// A reload a person asked for, between two beats, tries at once and
-	// says what it met and when the next try is: the fifth wait is 12
-	// minutes from when this one began, three seconds ago.
 	r.pass(10 * time.Second)
 	a.reloadConfig()
 	if got := tries.Load(); got != 5 {
@@ -445,9 +383,6 @@ func TestARefusedModelAddressIsTriedAgainLessOftenAndSaidTwice(t *testing.T) {
 		t.Fatalf("a reload a person asked for did not say its refusal and its next try:\n%s", logs.String())
 	}
 
-	// A sign-in to a provider that ends well writes neither file and may
-	// be what the address was waiting for: the next look tries, without
-	// waiting out the fifth wait, and a refusal it meets is not said.
 	logs.Reset()
 	r.look(t, 5, "a look at once after the reload that was asked for")
 	a.endSignIn("provider:fixture", &pendingSignIn{}, nil)
@@ -456,11 +391,6 @@ func TestARefusedModelAddressIsTriedAgainLessOftenAndSaidTwice(t *testing.T) {
 		t.Fatalf("the try a sign-in brought forward said a refusal already said:\n%s", logs.String())
 	}
 
-	// The server comes back. Nothing is edited. The sixth wait is 24
-	// minutes from 5 min 31 s after the start, when the sixth try began:
-	// it ends 29 min 31 s in, and the beat nearest that is the 39th, at
-	// 29 min 15 s. No beat before it tries; that one does, the address
-	// becomes the running one, and that is said.
 	r.up.Store(true)
 	logs.Reset()
 	for r.beats < 38 {
@@ -485,8 +415,6 @@ func TestARefusedModelAddressIsTriedAgainLessOftenAndSaidTwice(t *testing.T) {
 	}
 }
 
-// The longest wait is kept as the setting says it: at its floor, one
-// beat, a refused address is tried at every beat, not at every second one.
 func TestAtALongestWaitOfOneBeatARefusedAddressIsTriedAtEveryBeat(t *testing.T) {
 	r := newRefusedRig(t)
 	r.took = 3 * time.Second
@@ -500,14 +428,6 @@ func TestAtALongestWaitOfOneBeatARefusedAddressIsTriedAtEveryBeat(t *testing.T) 
 	}
 }
 
-// THE FIRST LINE PROMISES NO MORE THAN HOLDS, AND THE END OF THE TRIES IS
-// SAID. A refused llm section is put back in the held configuration, and
-// every save of this host's own writes the held configuration whole: the
-// first save after a refusal wrote the running address over the refused
-// one in config.json, the watcher took the new bytes for the end of the
-// matter, and the address was never tried again, with no word, though the
-// line had promised tries "with no edit". The line now says what ends
-// them, and the watcher says it when it happens and what wrote it.
 func TestASaveOverARefusedAddressEndsItsTriesAndIsSaid(t *testing.T) {
 	r := newRefusedRig(t)
 	a, logs := r.a, r.logs
@@ -517,7 +437,6 @@ func TestASaveOverARefusedAddressEndsItsTriesAndIsSaid(t *testing.T) {
 		t.Fatalf("the first refusal did not say what ends its tries:\n%s", logs.String())
 	}
 
-	// A setting that has nothing to do with the model is changed on the page.
 	logs.Reset()
 	if _, err := a.applyConfigChange(map[string]any{"dashboard.expert": true}); err != nil {
 		t.Fatal(err)
@@ -530,8 +449,7 @@ func TestASaveOverARefusedAddressEndsItsTriesAndIsSaid(t *testing.T) {
 		!logs.Contains("a save of this host's own configuration wrote the running one over it") {
 		t.Fatalf("THE TRIES OF A REFUSED ADDRESS ENDED AT A SAVE AND NOTHING SAID SO:\n%s", logs.String())
 	}
-	// And it is the end: the server coming back changes nothing, and
-	// nothing more is said.
+
 	logs.Reset()
 	r.up.Store(true)
 	r.pass(24 * time.Hour)
@@ -543,7 +461,6 @@ func TestASaveOverARefusedAddressEndsItsTriesAndIsSaid(t *testing.T) {
 		t.Fatalf("a look after the end of the tries said:\n%s", said)
 	}
 
-	// The operator's own hand ends them too, and is not called a save.
 	r.up.Store(false)
 	r.name(t, "new", func(c *Config) { c.Dashboard.Expert = true })
 	r.look(t, 2, "the look at the address named again")
@@ -555,10 +472,6 @@ func TestASaveOverARefusedAddressEndsItsTriesAndIsSaid(t *testing.T) {
 	}
 }
 
-// An edit that leaves the refused section where it is does not start the
-// count again or say the refusal again: the address is tried at once (an
-// edit of either file may be what cures it), and when it answers the line
-// counts every refused try since the first.
 func TestAnEditElsewhereKeepsTheCountOfARefusedAddress(t *testing.T) {
 	r := newRefusedRig(t)
 	a, logs := r.a, r.logs
@@ -581,11 +494,6 @@ func TestAnEditElsewhereKeepsTheCountOfARefusedAddress(t *testing.T) {
 	}
 }
 
-// A reload that did not run to its end (superseded, a turn it could not
-// wait for, a dashboard token refused while a relay is up) is made again
-// at the next look, over the same bytes. Made again, it does not try a
-// refused address before its wait is over: until this was written such a
-// look tried it at every beat, and said nothing.
 func TestAReloadMadeAgainDoesNotTryARefusedAddressBeforeItsWait(t *testing.T) {
 	r := newRefusedRig(t)
 	a := r.a
@@ -612,8 +520,6 @@ func TestAReloadMadeAgainDoesNotTryARefusedAddressBeforeItsWait(t *testing.T) {
 	r.look(t, 2, "the look that makes the reload again, the wait over")
 }
 
-// The waits themselves, and the ceiling as a setting: the hour where the
-// operator names none, refused outside its range by its key.
 func TestTheWaitForARefusedAddressDoublesFromTheBeatToTheCeiling(t *testing.T) {
 	beat, hour := 45*time.Second, time.Hour
 	for refusals, want := range map[int]time.Duration{
@@ -643,7 +549,6 @@ func TestTheWaitForARefusedAddressDoublesFromTheBeatToTheCeiling(t *testing.T) {
 		}
 	}
 
-	// At load, and at the settings door.
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(`{"llm":{"refused_retry_max_seconds":10}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -661,8 +566,7 @@ func TestTheWaitForARefusedAddressDoublesFromTheBeatToTheCeiling(t *testing.T) {
 	if got := a.configSnapshot().LLM.RefusedRetryMaxSeconds; got != 600 {
 		t.Fatalf("the door did not keep the longest wait: %d", got)
 	}
-	// And it is read back to the page beside the substrate check's time,
-	// with the default a blank field takes.
+
 	if got := a.configState().LLM; got.RefusedRetryMaxSeconds != 600 || got.RefusedRetryMaxDefault != 3600 {
 		t.Fatalf("the page is told a longest wait of %d and a default of %d, want 600 and 3600", got.RefusedRetryMaxSeconds, got.RefusedRetryMaxDefault)
 	}
@@ -674,10 +578,6 @@ func TestTheWaitForARefusedAddressDoublesFromTheBeatToTheCeiling(t *testing.T) {
 	}
 }
 
-// AN EDIT OF THE PROVIDER FILE ALONE IS OTHER BYTES. The look hashes both
-// files, so where config.json stands unchanged and providers.json has
-// moved, the reload runs: a refused address is tried at once, as an edit
-// of config.json would try it, since the edit may be what cures it.
 func TestAnEditOfTheProviderFileAloneIsReadAtTheNextLook(t *testing.T) {
 	r := newRefusedRig(t)
 	r.name(t, "new", nil)
@@ -694,12 +594,6 @@ func TestAnEditOfTheProviderFileAloneIsReadAtTheNextLook(t *testing.T) {
 	r.look(t, 2, "THE LOOK AFTER AN EDIT OF THE PROVIDER FILE ALONE")
 }
 
-// A CONFIG.JSON THAT DOES NOT DECODE IS SAID ONCE, AND ENDS THE COUNT. Its
-// bytes are remembered, so the looks after it say nothing until other
-// bytes come; and a file that states nothing states no llm section, so
-// the count of a refused one ends there: the file put right is read
-// afresh, and an address it still names that is refused is a first
-// refusal again, said with its next try.
 func TestAConfigThatDoesNotDecodeIsSaidOnceAndEndsTheCount(t *testing.T) {
 	r := newRefusedRig(t)
 	logs := r.logs
@@ -720,8 +614,7 @@ func TestAConfigThatDoesNotDecodeIsSaidOnceAndEndsTheCount(t *testing.T) {
 	if logs.Contains("unreadable") {
 		t.Fatalf("A CONFIG.JSON THAT DOES NOT DECODE WAS SAID AGAIN AT A LOOK OVER THE SAME BYTES:\n%s", logs.String())
 	}
-	// The operator puts the file right by hand: a save over a file that
-	// does not read is refused (unreadableFileError), so it is written whole.
+
 	right := *r.cfg
 	right.LLM.Model = "new"
 	whole, err := json.MarshalIndent(&right, "", "  ")
@@ -737,10 +630,6 @@ func TestAConfigThatDoesNotDecodeIsSaidOnceAndEndsTheCount(t *testing.T) {
 	}
 }
 
-// A TOKEN REFUSED WHILE A RELAY IS UP IS APPLIED AT THE FIRST LOOK AFTER
-// THE RELAY ENDS, with no edit. Such a reload did not run to its end, so
-// it is not remembered as having run: the watcher makes it again over the
-// same bytes, as every beat made it before the looks were remembered.
 func TestATokenRefusedWhileARelayIsUpIsAppliedAtTheLookAfterItEnds(t *testing.T) {
 	a := relayAuthApp()
 	a.cfg.SourcePath = filepath.Join(t.TempDir(), "config.json")
@@ -774,15 +663,10 @@ func TestATokenRefusedWhileARelayIsUpIsAppliedAtTheLookAfterItEnds(t *testing.T)
 	}
 }
 
-// A ROTATED ACCESS TOKEN IS A SAVE OF THE HOST'S OWN. It writes the whole
-// running configuration, the running llm section with it, so over a
-// refused address it ends the tries as a save from the page does, and the
-// line says a save of the host's own wrote it, not the operator's hand.
 func TestARotatedAccessTokenOverARefusedAddressIsSaidAsTheHostsOwnSave(t *testing.T) {
 	r := newRefusedRig(t)
 	logs := r.logs
-	// The dashboard is the App's before any look: a look's reload starts a
-	// model probe in the background, and that probe reads it.
+
 	r.a.dashboard = dashboard.New("127.0.0.1", 0, &dashboard.WSHandler{})
 	r.name(t, "new", nil)
 	r.look(t, 1, "the first look at the edit")
@@ -796,15 +680,10 @@ func TestARotatedAccessTokenOverARefusedAddressIsSaidAsTheHostsOwnSave(t *testin
 	}
 }
 
-// A REFUSAL CURED WITH NOTHING TO SWAP IS SAID AS ITS END. A provider file
-// that does not decode refuses the llm section though it names the running
-// model; put right, nothing is swapped and no "applied live" is said, so
-// the end of the refusal has a line of its own.
 func TestARefusalCuredWithNothingToSwapIsSaidAsItsEnd(t *testing.T) {
 	r := newRefusedRig(t)
 	logs := r.logs
-	// No stream setting: two readings of one file state the same llm
-	// section, so a look over the running model swaps nothing.
+
 	r.a.cfgMu.Lock()
 	r.a.cfg.LLM.Stream = nil
 	r.a.cfgMu.Unlock()
@@ -835,10 +714,6 @@ func TestARefusalCuredWithNothingToSwapIsSaidAsItsEnd(t *testing.T) {
 	}
 }
 
-// THE LONGEST WAIT BETWEEN TRIES IS READ BY THE NEXT REFUSAL AND BY NOTHING
-// THAT SERVES. A hand edit of llm.refused_retry_max_seconds alone made the
-// llm section differ, and the reload built a new client, held the turn and
-// said "llm applied live" for a number no client reads. Any other field of the section is still a change.
 func TestAChangeOfTheRetryCeilingAloneIsNoChangeOfTheClient(t *testing.T) {
 	current := defaultConfig().LLM
 	fresh := current

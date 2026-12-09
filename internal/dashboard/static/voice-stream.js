@@ -131,7 +131,8 @@ export class StreamLane {
 
   abort() {
     this.ended = true; this.aborted = true; this.pending = [];
-    if (this.isOpen) this.sendAbort();
+    if (this.state === 'waiting') this.onState({ state: 'closed' });
+    else if (this.isOpen || this.state === 'opening') this.sendAbort();
   }
   sendAbort() {
     if (this.closeSent) return;

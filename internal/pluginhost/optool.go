@@ -152,7 +152,20 @@ func (t *operationTool) check(ctx context.Context, args map[string]any) (tools.R
 	return t.execute(ctx, args, true)
 }
 
+func argumentsRefused(verr error) tools.Result {
+	var undeclared *jsonschema.ValidationError
+	if errors.As(verr, &undeclared) && len(undeclared.Undeclared) > 0 {
+		return tools.RefusalApart(broker.ReasonArgumentInvalid, "arguments refused before the call: "+verr.Error(),
+			"argument keys your call gave that it does not declare, quoted, one to a line", undeclared.Undeclared...)
+	}
+	return tools.Refusal(broker.ReasonArgumentInvalid, "arguments refused before the call: "+verr.Error())
+}
+
 func (t *operationTool) execute(ctx context.Context, args map[string]any, checking bool) (result tools.Result, callErr error) {
+
+	if r, ok := t.owner.safeRefusal(); ok {
+		return r, nil
+	}
 
 	if t.gate != nil && !t.gate.Load() && !checking {
 		return tools.Refusal(ReasonNotAdmitted, fmt.Sprintf("plugin %s: this release is being admitted; its operations are not yet callable", t.plugin)), nil
@@ -164,7 +177,7 @@ func (t *operationTool) execute(ctx context.Context, args map[string]any, checki
 
 	if t.desc != nil && t.desc.input != nil {
 		if verr := t.desc.input.Validate(jsonValue(args)); verr != nil {
-			return tools.Refusal(broker.ReasonArgumentInvalid, "arguments refused before the call: "+verr.Error()), nil
+			return argumentsRefused(verr), nil
 		}
 	}
 	injected := make(map[string]any, len(args)+2)
@@ -175,7 +188,11 @@ func (t *operationTool) execute(ctx context.Context, args map[string]any, checki
 	}
 
 	if t.inFlight != nil {
-		if err := t.inFlight.acquire(ctx); err != nil {
+		acquire := t.inFlight.acquire
+		if isScheduled(ctx) {
+			acquire = t.inFlight.acquireAfterOthers
+		}
+		if err := acquire(ctx); err != nil {
 			return tools.Result{Error: "the call was cancelled while waiting for this plugin's turn; nothing ran", ReasonCode: ReasonCancelledBeforeDispatch}, nil
 		}
 		defer t.inFlight.release()
@@ -183,6 +200,12 @@ func (t *operationTool) execute(ctx context.Context, args map[string]any, checki
 		if err := ctx.Err(); err != nil {
 			return tools.Result{Error: "the call was cancelled before it was dispatched; nothing ran", ReasonCode: ReasonCancelledBeforeDispatch}, nil
 		}
+	}
+
+	call, endCall := t.owner.beginSlotCall()
+	defer endCall()
+	if r, ok := t.owner.safeRefusal(); ok {
+		return r, nil
 	}
 
 	if t.authorized != nil && !t.authorized() {
@@ -200,6 +223,12 @@ func (t *operationTool) execute(ctx context.Context, args map[string]any, checki
 		switch {
 		case errors.As(err, &changed):
 			code = tools.ReasonDispatchTargetChanged
+		case errors.As(err, &refused) && refused.Hold != nil:
+
+			if testHookSafeAtDispatchCheck != nil {
+				testHookSafeAtDispatchCheck(t.plugin)
+			}
+			return tools.SafeSuspendedRefusal(refused.Hold.HostOwned()), nil
 		case errors.As(err, &refused):
 			code = refused.Code
 		}
@@ -235,31 +264,9 @@ func (t *operationTool) execute(ctx context.Context, args map[string]any, checki
 		return tools.Refusal(ReasonConfirmationUnavailable, fmt.Sprintf("%s needs the operator's confirmation, which a check cannot give; nothing ran", t.operation)), nil
 	}
 	if t.desc != nil && t.desc.operatorConfirms {
-		act := OperatorActFrom(ctx)
-
-		if act == nil && t.acts != nil {
-			if sc, ok := t.acts.(StandingConfirmer); ok {
-				if standing, ok := sc.StandingConfirmation(t.plugin, t.operation); ok {
-					act = &standing
-				}
-			}
+		if res, done := t.resolveOperatorAct(ctx, args, injected); done {
+			return res, nil
 		}
-		if act == nil {
-			if t.acts == nil {
-				return tools.Refusal(ReasonConfirmationUnavailable, fmt.Sprintf("%s needs the operator's confirmation and this host has no way to ask for it; nothing ran", t.operation)), nil
-			}
-			id, perr := t.acts.Propose(ctx, ActProposal{Plugin: t.plugin, Tool: t.name, Operation: t.operation, Summary: t.desc.summary, Effects: t.desc.effects, Args: args})
-			if perr != nil {
-				return tools.Result{Error: fmt.Sprintf("%s was not proposed: %v; nothing ran", t.operation, perr)}, nil
-			}
-			out, _ := json.Marshal(map[string]any{
-				"proposed": true, "act": id, "operation": t.operation,
-				"awaiting": "the operator's confirmation on the Plugins page; nothing has run",
-				"note":     "the operation runs once, with exactly these arguments, when the operator confirms; the outcome is recorded in the conversation as the operator's act — do not re-issue this call",
-			})
-			return tools.Result{Output: string(out)}, nil
-		}
-		injected["_host_operator_act"] = map[string]any{"id": act.ID, "confirmed_at": act.ConfirmedAt.UTC().Format(time.RFC3339)}
 	}
 	var generation uint64
 	if !checking {
@@ -289,6 +296,10 @@ func (t *operationTool) execute(ctx context.Context, args map[string]any, checki
 		reply, err = t.inv.Invoke(ctx, frame)
 	}
 	if err != nil {
+
+		if r, ok := t.owner.safeEnded(call, err); ok {
+			return r, nil
+		}
 		return tools.Result{}, err
 	}
 	res, err := decodeReply(reply)
@@ -438,3 +449,51 @@ func decodeReply(reply []byte) (tools.Result, error) {
 }
 
 const ReasonPluginUncoded = "PLUGIN_UNCODED"
+
+func (t *operationTool) resolveOperatorAct(ctx context.Context, args, injected map[string]any) (tools.Result, bool) {
+	act := OperatorActFrom(ctx)
+	var subject StandingSubject
+	var owner any
+	if t.owner != nil {
+		subject = StandingSubject{
+			Tier:        t.owner.Tier,
+			PublisherID: t.owner.PublisherID,
+			PackageHash: t.owner.PackageHash,
+		}
+		owner = t.owner
+	}
+
+	if act == nil && t.acts != nil {
+		if sc, ok := t.acts.(StandingConfirmer); ok {
+			if standing, ok := sc.StandingConfirmation(t.plugin, t.operation, subject); ok {
+				act = &standing
+			}
+		}
+	}
+	if act == nil {
+		if t.acts == nil {
+			return tools.Refusal(ReasonConfirmationUnavailable, fmt.Sprintf("%s needs the operator's confirmation and this host has no way to ask for it; nothing ran", t.operation)), true
+		}
+		id, perr := t.acts.Propose(ctx, ActProposal{
+			Plugin:    t.plugin,
+			Tool:      t.name,
+			Operation: t.operation,
+			Summary:   t.desc.summary,
+			Effects:   t.desc.effects,
+			Args:      args,
+			Subject:   subject,
+			Owner:     owner,
+		})
+		if perr != nil {
+			return tools.Result{Error: fmt.Sprintf("%s was not proposed: %v; nothing ran", t.operation, perr)}, true
+		}
+		out, _ := json.Marshal(map[string]any{
+			"proposed": true, "act": id, "operation": t.operation,
+			"awaiting": "the operator's confirmation on the Plugins page; nothing has run",
+			"note":     "the operation runs once, with exactly these arguments, when the operator confirms; the outcome is recorded in the conversation as the operator's act — do not re-issue this call",
+		})
+		return tools.Result{Output: string(out)}, true
+	}
+	injected["_host_operator_act"] = map[string]any{"id": act.ID, "confirmed_at": act.ConfirmedAt.UTC().Format(time.RFC3339)}
+	return tools.Result{}, false
+}

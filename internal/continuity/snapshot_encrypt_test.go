@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -67,23 +66,31 @@ func snapshotsIn(t *testing.T, dir string) (plain, sealed []string) {
 	return plain, sealed
 }
 
-// ESCROW BEFORE ENCRYPT, ENFORCED — AND A FALLBACK, NOT A REFUSAL. Without
-// proof that an escrow of THIS key was checked for THIS identity, the pass
-// still backs up in plaintext. Missing escrow is passive status, while
-// unusable keys or receipts still alert the operator.
-func TestWithoutAVerifiedEscrowReceiptASnapshotIsPlaintextAndFaultsAreReported(t *testing.T) {
+// Bad recovery evidence must reach the operator before any copy is made.
+func TestUnprovenRecoveryRefusesTheSnapshotAndReportsTheReason(t *testing.T) {
 	stranger, err := crypto.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, prepare := range map[string]func(t *testing.T, a *testApp){
 		"no snapshot key at all": func(*testing.T, *testApp) {},
-		"a key and no receipt":   func(t *testing.T, a *testApp) { hostSnapshotKey(t, a) },
+		"a closed identity key": func(t *testing.T, a *testApp) {
+			_, recipient := hostSnapshotKey(t, a)
+			checkedEscrow(t, a, a.door.kp, recipient)
+			a.continuity.w.DoorKey = func() *crypto.KeyPair { return nil }
+		},
+		"a key and no receipt": func(t *testing.T, a *testApp) { hostSnapshotKey(t, a) },
 		"a receipt for a key since rotated": func(t *testing.T, a *testApp) {
 			_, old := hostSnapshotKey(t, a)
 			checkedEscrow(t, a, a.door.kp, old)
-			os.Remove(a.continuity.snapshotKeyPath(a.configSnapshot()))
-			hostSnapshotKey(t, a) // a new key: the receipt names the old recipient
+			replacement, err := escrow.NewSnapshotKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer escrow.Wipe(replacement)
+			if err := os.WriteFile(a.continuity.snapshotKeyPath(a.configSnapshot()), replacement, 0600); err != nil {
+				t.Fatal(err)
+			}
 		},
 		"a receipt signed by another identity": func(t *testing.T, a *testApp) {
 			_, recipient := hostSnapshotKey(t, a)
@@ -114,31 +121,31 @@ func TestWithoutAVerifiedEscrowReceiptASnapshotIsPlaintextAndFaultsAreReported(t
 			dir := a.backupsDir(a.configSnapshot())
 			a.continuity.runMaintenance(t.Context())
 			plain, sealed := snapshotsIn(t, dir)
-			if len(sealed) != 0 {
-				t.Fatalf("A SNAPSHOT WAS ENCRYPTED WITH NO VERIFIED ESCROW OF ITS KEY: %v", sealed)
+			if len(sealed)+len(plain) != 0 {
+				t.Fatalf("published without recovery proof: %v %v", plain, sealed)
 			}
-			if len(plain) != 1 {
-				t.Fatalf("the fallback is a plaintext snapshot, not no snapshot: %v", plain)
+			if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+				t.Fatalf("backup directory created or unreadable on refusal: %v", err)
 			}
-			wantAlert := name != "a key and no receipt"
-			if got := operatorWasTold(t, a, "NOT encrypted"); got != wantAlert {
-				t.Fatalf("unencrypted alert = %v, want %v", got, wantAlert)
+			if !operatorWasTold(t, a, "no new snapshot") {
+				t.Fatal("missing operator notice")
 			}
 			st, ok, err := a.store.ContinuityStatus()
-			if err != nil || !ok || st.Outcome != store.ContinuityOK || st.Encrypted || st.Unencrypted == "" {
-				t.Fatalf("plaintext backup status: %+v, %v, %v", st, ok, err)
+			if err != nil || !ok || st.Outcome != store.ContinuityFailed || !strings.Contains(st.Detail, "no new snapshot") {
+				t.Fatalf("backup status: %+v %v", st, err)
 			}
-			if name == "a receipt path that cannot be read" && st.Unencrypted != store.UnencryptedReceiptUnread {
-				t.Fatalf("a receipt read error was not distinguished from absence: %+v", st)
+			if name == "a receipt path that cannot be read" && !strings.Contains(st.Detail, "could not be read") {
+				t.Fatalf("missing cause: %s", st.Detail)
 			}
+
 		})
 	}
 }
 
 // Repeated passes and reopening the same test identity do not turn an
-// unchecked escrow into a task. Status remains truthful without a notice,
-// an error-level log, a receipt being fabricated, or either key changing.
-func TestUncheckedEscrowStaysQuietAcrossBackupsAndRestart(t *testing.T) {
+// unchecked escrow into a published snapshot. Preserve both keys, the missing
+// receipt, and the refusal on the backup page.
+func TestUncheckedEscrowRemainsRefusedAcrossBackupsAndRestart(t *testing.T) {
 	a, _, keyPath := maintApp(t)
 	key, _ := hostSnapshotKey(t, a)
 	identityKey, err := os.ReadFile(keyPath)
@@ -170,26 +177,26 @@ func TestUncheckedEscrowStaysQuietAcrossBackupsAndRestart(t *testing.T) {
 		// Distinct signed records give distinct snapshot names without sleeps.
 		appendFixtureEvent(t, a, keyPath, id)
 		made, err := a.continuity.takeOnDemand(t.Context(), false, now)
-		if err != nil || made.Encrypted || made.Unencrypted != store.UnencryptedNoEscrow {
+		if err == nil || made.Name != "" {
 			t.Fatalf("pass %d: %+v, %v", pass, made, err)
 		}
 		if notices, err := a.store.UndeliveredFor("operator"); err != nil || len(notices) != 0 {
 			t.Fatalf("pass %d generated unsolicited notices: %+v, %v", pass, notices, err)
 		}
 		view := a.continuity.continuityView()
-		if view.Encrypting || view.Unencrypted != store.UnencryptedNoEscrow || view.LastPass == nil || view.LastPass.Outcome != store.ContinuityOK {
+		if view.Encrypting || view.Unencrypted != store.UnencryptedNoEscrow || view.LastPass == nil || view.LastPass.Outcome != store.ContinuityFailed {
 			t.Fatalf("pass %d hid plaintext backup status: %+v", pass, view)
 		}
 		read, err := a.continuity.continuityRead("", now)
-		if err != nil || !strings.Contains(read, "encryption: off — no checked recovery copy of the snapshot key is recorded") {
+		if err != nil || !strings.Contains(read, "encryption: new snapshots paused — no checked recovery copy of the snapshot key is recorded") {
 			t.Fatalf("requested status: %q, %v", read, err)
 		}
 		if !strings.Contains(read, "escrow of your keys: none checked\n") {
 			t.Fatalf("requested escrow status is not neutral: %q", read)
 		}
 	}
-	if log.Contains("snapshot-unencrypted") || log.Contains("maintenance.error") {
-		t.Fatalf("successful unencrypted backups generated warning logs: %s", log.String())
+	if !log.Contains("maintenance.error") {
+		t.Fatalf("snapshot refusals were absent from the maintenance log: %s", log.String())
 	}
 	for path, want := range map[string][]byte{keyPath: identityKey, a.continuity.snapshotKeyPath(a.cfg): key} {
 		got, err := os.ReadFile(path)
@@ -242,7 +249,7 @@ func TestWithAVerifiedEscrowReceiptTheSnapshotIsEncryptedAndIsTheProvedSet(t *te
 	if signed, err := escrow.VerifySumsSig(out, a.door.kp.PublicKeyBytes()); err != nil || signed.LastSeq != captured {
 		t.Fatalf("the encrypted snapshot's list is not signed by the identity for record %d: %+v %v", captured, signed, err)
 	}
-	head, held, err := store.InspectCopy(t.Context(), filepath.Join(out, SnapshotDB))
+	head, held, err := store.InspectCopy(t.Context(), filepath.Join(out, SnapshotDB), filepath.Join(t.TempDir(), "integrity"))
 	if err != nil || head.Seq != captured || held.Ephemeral["conversations"] != 3 {
 		t.Fatalf("the database inside is not the captured one: head %d, %+v, %v", head.Seq, held, err)
 	}
@@ -250,8 +257,8 @@ func TestWithAVerifiedEscrowReceiptTheSnapshotIsEncryptedAndIsTheProvedSet(t *te
 	os.Remove(a.continuity.escrowReceiptPath(a.configSnapshot()))
 	nextSecond()
 	a.continuity.runMaintenance(t.Context())
-	if plain, sealed := snapshotsIn(t, dir); len(plain) != 1 || len(sealed) != 1 {
-		t.Fatalf("with the receipt gone the next pass must fall back: plain %v sealed %v", plain, sealed)
+	if plain, sealed := snapshotsIn(t, dir); len(plain) != 0 || len(sealed) != 1 {
+		t.Fatalf("with the receipt gone the last sealed copy must stand alone: plain %v sealed %v", plain, sealed)
 	}
 }
 
@@ -362,115 +369,45 @@ func TestTheSnapshotKeyIsMadeOnceAndNeverInSafe(t *testing.T) {
 	}
 }
 
-// SNAPSHOTS THAT WERE ENCRYPTED AND ARE NOT ANY MORE ARE SAID, ONCE. A pass
-// with no escrow receipt publishes in the clear and raises nothing, which
-// is right for an identity that never had a checked escrow. It was the same
-// quiet for one whose receipt was lost: months of encrypted snapshots, then
-// every one in the clear, into a folder a sync job may ship, with no
-// notice. A kept encrypted snapshot is the evidence that this identity was
-// encrypting, and the operator is told once for it.
-func TestSnapshotsThatStopBeingEncryptedAreSaidOnce(t *testing.T) {
+// Both writers retain the exact last good encrypted snapshot across repeated
+// failures. The backup page carries the reason even when there is no new file.
+func TestLostRecoveryProofKeepsLastGoodBackupVisible(t *testing.T) {
 	a, _, _ := maintApp(t)
-	_, recipient := hostSnapshotKey(t, a)
-	checkedEscrow(t, a, a.door.kp, recipient)
-	dir := a.backupsDir(a.configSnapshot())
+	cfg := a.configSnapshot()
+	_, rec := hostSnapshotKey(t, a)
+	checkedEscrow(t, a, a.door.kp, rec)
 	a.continuity.runMaintenance(t.Context())
-	if _, sealed := snapshotsIn(t, dir); len(sealed) != 1 {
-		t.Fatalf("rig: the first pass was to encrypt: %v", sealed)
+	dir := a.backupsDir(cfg)
+	_, files := snapshotsIn(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("missing control snapshot: %v", files)
 	}
-	const said = "were encrypted and are not any more"
-	if operatorWasTold(t, a, said) {
-		t.Fatal("the operator was told snapshots stopped being encrypted while they were")
-	}
-
-	// The receipt is lost, as on a machine it never travelled to.
-	if err := os.Remove(a.continuity.escrowReceiptPath(a.configSnapshot())); err != nil {
+	path := filepath.Join(dir, files[0])
+	before, err := fileSHA256(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	told := func() int {
-		msgs, err := a.store.UndeliveredFor("operator")
-		if err != nil {
-			t.Fatal(err)
-		}
-		n := 0
-		for _, m := range msgs {
-			if strings.Contains(m.Content, said) {
-				n++
+	if err := os.Remove(a.continuity.escrowReceiptPath(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if i == 1 {
+			if _, err := a.continuity.takeOnDemand(t.Context(), false, time.Now()); err == nil {
+				t.Fatal("manual backup published")
 			}
+		} else {
+			a.continuity.runMaintenance(t.Context())
 		}
-		return n
-	}
-	for pass := 1; pass <= 2; pass++ {
-		a.continuity.runMaintenance(t.Context())
-		if plain, _ := snapshotsIn(t, dir); len(plain) == 0 {
-			t.Fatalf("pass %d: rig: the pass without a receipt was to publish in the clear", pass)
+		view := a.continuity.continuityView()
+		if view.LastPass == nil || view.LastPass.Outcome != store.ContinuityFailed || !strings.Contains(view.LastPass.Detail, "no checked recovery copy") || len(view.Snapshots) != 1 || view.Snapshots[0].Name != files[0] {
+			t.Fatalf("backup page: %+v", view)
 		}
-		if n := told(); n != 1 {
-			t.Fatalf("pass %d: THE OPERATOR WAS TOLD %d TIMES THAT SNAPSHOTS STOPPED BEING ENCRYPTED, want once", pass, n)
+		after, err := fileSHA256(path)
+		if err != nil || after != before {
+			t.Fatalf("last good copy changed: %q %v", after, err)
 		}
-	}
-}
-
-// ONE LOSS, ONE NOTICE, WHEN THE NEWEST ENCRYPTED SNAPSHOT LEAVES. The
-// notice was keyed by the newest encrypted snapshot kept; when that one left
-// the folder while an older encrypted one stayed, the older one became the
-// key and the same loss was told a second time. Encrypting again and losing
-// it again is another loss, and is told.
-func TestALossOfEncryptionIsToldOnceWhenTheNewestEncryptedSnapshotLeaves(t *testing.T) {
-	a, _, _ := maintApp(t)
-	_, recipient := hostSnapshotKey(t, a)
-	checkedEscrow(t, a, a.door.kp, recipient)
-	dir := a.backupsDir(a.configSnapshot())
-	pass := func() {
-		t.Helper()
-		time.Sleep(1100 * time.Millisecond) // a snapshot's name carries its second
-		a.continuity.runMaintenance(t.Context())
-	}
-	pass()
-	pass()
-	if _, sealed := snapshotsIn(t, dir); len(sealed) != 2 {
-		t.Fatalf("rig: two encrypted snapshots were to be kept: %v", sealed)
-	}
-	const said = "were encrypted and are not any more"
-	told := func() int {
-		msgs, err := a.store.UndeliveredFor("operator")
-		if err != nil {
-			t.Fatal(err)
+		if got, err := os.ReadDir(dir); err != nil || len(got) != 1 {
+			t.Fatalf("unexpected backup entries: %v %v", got, err)
 		}
-		n := 0
-		for _, m := range msgs {
-			if strings.Contains(m.Content, said) {
-				n++
-			}
-		}
-		return n
-	}
-	receipt := a.continuity.escrowReceiptPath(a.configSnapshot())
-	if err := os.Remove(receipt); err != nil {
-		t.Fatal(err)
-	}
-	pass()
-	if n := told(); n != 1 {
-		t.Fatalf("rig: the loss is told once: %d", n)
-	}
-	// The newest encrypted snapshot leaves; the older one stays.
-	_, sealed := snapshotsIn(t, dir)
-	sort.Strings(sealed)
-	if err := os.Remove(filepath.Join(dir, sealed[len(sealed)-1])); err != nil {
-		t.Fatal(err)
-	}
-	pass()
-	if n := told(); n != 1 {
-		t.Fatalf("THE SAME LOSS WAS TOLD %d TIMES once the newest encrypted snapshot left the folder, want once", n)
-	}
-	// Encrypting again, and losing it again: another loss, told.
-	checkedEscrow(t, a, a.door.kp, recipient)
-	pass()
-	if err := os.Remove(receipt); err != nil {
-		t.Fatal(err)
-	}
-	pass()
-	if n := told(); n != 2 {
-		t.Fatalf("a second loss after encrypting again was told %d time(s) in all, want 2", n)
 	}
 }

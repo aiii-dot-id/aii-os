@@ -494,7 +494,7 @@ func TestABroadcastConfigurationIsEachPagesOwn(t *testing.T) {
 func TestUnknownMessageAndQuery(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{
 		GetStats: func() (*StatsResponse, error) {
-			return &StatsResponse{Name: "X"}, nil
+			return &StatsResponse{Born: true, Name: "X"}, nil
 		},
 	})
 	addr, _ := s.Start(t.TempDir())
@@ -575,7 +575,7 @@ func TestConfigQueryAndSet(t *testing.T) {
 
 func TestShutdownTerminatesWithOpenSocket(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{GetStats: func() (*StatsResponse, error) {
-		return &StatsResponse{Name: "X"}, nil
+		return &StatsResponse{Born: true, Name: "X"}, nil
 	}})
 	addr, _ := s.Start(t.TempDir())
 
@@ -642,11 +642,11 @@ func TestSessionLiveTracking(t *testing.T) {
 func TestIdentityAndContinuityQueries(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{
 		GetStats: func() (*StatsResponse, error) {
-			return &StatsResponse{Name: "X", BeliefCount: 2}, nil
+			return &StatsResponse{Born: true, Name: "X", BeliefCount: 2}, nil
 		},
 		GetIdentity: func() (*IdentityState, error) {
 			return &IdentityState{
-				Beliefs:    []BeliefItem{{ID: "b1", Statement: "I am becoming", Ring: 3, Status: "new", EvidenceCount: 2, Confidence: 0.6}},
+				Beliefs:    []BeliefItem{{ID: "b1", Statement: "I am becoming", Ring: 3, Status: "new", EvidenceCount: 2, Confidence: stated(0.6)}},
 				Intentions: []IntentionItem{{ID: "i1", Statement: "grow", State: "active"}},
 				Experiences: []ExperienceItem{{ID: "e1", Content: "saw the sunrise", Category: "observation"},
 					{ID: "e2", Content: "a hard day, kept out of DREAM and CONSOLIDATE", Category: "reflection", Unmetabolized: true}},

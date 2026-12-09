@@ -35,7 +35,13 @@ func assertActivatedData(t *testing.T, s *Store, format string) {
 	if err := s.DB().QueryRow(pmTri, "light").Scan(&found); err != nil || found != 1 {
 		t.Fatalf("FTS: %d %v", found, err)
 	}
-	if err := s.QuickCheck(); err != nil {
+	// A read-only store cannot evaluate CHECK constraints, so its QuickCheck says
+	// incomplete rather than clean; a writable one is clean.
+	if err := s.QuickCheck(); s.readOnly {
+		if !errors.Is(err, ErrIncompleteCheck) {
+			t.Fatalf("read-only QuickCheck: %v, want ErrIncompleteCheck", err)
+		}
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ForeignKeyCheck(); err != nil {
@@ -156,7 +162,7 @@ func TestStartupFormatReopenFailureRetainsRecovery(t *testing.T) {
 	if err == nil || !result.Published || result.Opened != nil || result.Recovery == "" {
 		t.Fatalf("unverified file admitted: %+v %v", result, err)
 	}
-	if err := checkDatabaseImage(context.Background(), result.Recovery); err != nil {
+	if err := checkDatabaseImage(context.Background(), result.Recovery, filepath.Join(t.TempDir(), "integrity")); err != nil {
 		t.Fatalf("recovery not usable: %v", err)
 	}
 	b, err := os.ReadFile(path)
@@ -191,7 +197,7 @@ func TestStartupFormatPublicationFailures(t *testing.T) {
 			if result.Opened != nil || result.Recovery == "" {
 				t.Fatalf("uncertain publication resumed writers: %+v", result)
 			}
-			if err := checkDatabaseImage(context.Background(), result.Recovery); err != nil {
+			if err := checkDatabaseImage(context.Background(), result.Recovery, filepath.Join(t.TempDir(), "integrity")); err != nil {
 				t.Fatalf("recovery: %v", err)
 			}
 			// Next startup follows the authoritative path, never silently rolls back.

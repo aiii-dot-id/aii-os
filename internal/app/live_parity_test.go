@@ -11,25 +11,157 @@ import (
 	"testing"
 )
 
-// THE DOOR AND A RELOAD SAY THE SAME THING ABOUT WHAT IS LIVE. The door
-// holds a key for a restart by listing it (restart = append(restart, key));
-// a reload calls a change restart-only when it survives blankLiveAppliable.
-// Both were kept by hand, one setting at a time, and they drifted: keys the
-// door applies live were announced by a reload as SAVED FOR NEXT BOOT, and
-// the one agency key the door holds for a restart was announced as live.
-// This reads every key the door's switch accepts from setup.go, follows it
-// to the field it sets, and holds the two verdicts equal.
 func TestTheDoorAndAReloadAgreeOnWhatIsLive(t *testing.T) {
 	atDoor := doorRestartVerdicts(t)
-	if len(atDoor) < 40 {
-		t.Fatalf("read %d keys from the door's switch — the walk is not reading the door", len(atDoor))
+	wantSwitchKeys := map[string]bool{
+		"agency.prefer_local_for_roles":           true,
+		"certificate.direct_addresses":            true,
+		"certificate.prepare":                     true,
+		"certificate.prepare_certificate":         true,
+		"certificate.relay_answer_seconds":        true,
+		"certificate.relay_attach_burst":          true,
+		"certificate.relay_attaches_per_second":   true,
+		"certificate.relay_backoff_base_ms":       true,
+		"certificate.relay_backoff_max_ms":        true,
+		"certificate.relay_carried_max":           true,
+		"certificate.relay_endpoint":              true,
+		"certificate.relay_ping_seconds":          true,
+		"certificate.route_mode":                  true,
+		"contacts":                                true,
+		"dashboard.access_code_seconds":           true,
+		"dashboard.carried_idle_seconds":          true,
+		"dashboard.channel_queue_bytes":           true,
+		"dashboard.channel_sessions":              true,
+		"dashboard.channel_stall_ms":              true,
+		"dashboard.channels":                      true,
+		"dashboard.direct_ready_allowance_ms":     true,
+		"dashboard.direct_wait_ms":                true,
+		"dashboard.expert":                        true,
+		"dashboard.host":                          true,
+		"dashboard.ice_servers":                   true,
+		"dashboard.notices_off_dashboard":         true,
+		"dashboard.page_ticket_seconds":           true,
+		"dashboard.page_tickets":                  true,
+		"dashboard.port":                          true,
+		"dashboard.port_search_span":              true,
+		"dashboard.record.first_view_bytes":       true,
+		"dashboard.record.page_rows":              true,
+		"dashboard.refusal_lines_per_minute":      true,
+		"dashboard.refused_pauses":                true,
+		"dashboard.sent_requests.kept":            true,
+		"dashboard.sent_requests.max_bytes":       true,
+		"dashboard.start_wait_seconds":            true,
+		"dashboard.stranger_body_seconds":         true,
+		"dashboard.tls":                           true,
+		"dashboard.unsigned_request_burst":        true,
+		"dashboard.unsigned_requests_per_second":  true,
+		"genesis.bootstrap_url":                   true,
+		"genesis.fetch_attempts":                  true,
+		"genesis.fetch_timeout_ms":                true,
+		"genesis.firewall_url":                    true,
+		"genesis.ring5_retry_seconds":             true,
+		"genesis.server_url":                      true,
+		"identity.db_format":                      true,
+		"identity.db_learn_dictionary":            true,
+		"identity.db_optimize_levels":             true,
+		"llm.failover":                            true,
+		"llm.model":                               true,
+		"llm.model_list_cache_seconds":            true,
+		"llm.model_list_timeout_seconds":          true,
+		"llm.probe_timeout_seconds":               true,
+		"llm.provider":                            true,
+		"llm.refused_retry_max_seconds":           true,
+		"llm.retries":                             true,
+		"llm.retry_backoff_ms":                    true,
+		"llm.timeout_seconds":                     true,
+		"logs.compress_days":                      true,
+		"logs.dir":                                true,
+		"logs.max_backups":                        true,
+		"logs.max_bytes":                          true,
+		"logs.max_days":                           true,
+		"logs.max_total_bytes":                    true,
+		"maintenance.backup_keep":                 true,
+		"maintenance.enabled":                     true,
+		"maintenance.on_demand_spacing_seconds":   true,
+		"maintenance.restore_upload_idle_seconds": true,
+		"memory.meaning_source":                   true,
+		"overrides":                               true,
+		"overrides_digest":                        true,
+		"plugins.autoload":                        true,
+		"plugins.catalog_refresh_minutes":         true,
+		"plugins.catalog_url":                     true,
+		"plugins.runtime.hardware_query_ms":       true,
+		"plugins.runtime.max_compressed_bytes":    true,
+		"plugins.runtime.max_depth":               true,
+		"plugins.runtime.max_file_bytes":          true,
+		"plugins.runtime.max_files":               true,
+		"plugins.runtime.max_installed_bytes":     true,
+		"plugins.runtime.roots_kept":              true,
+		"prompt.max_tokens":                       true,
+		"prompt.max_tool_result_chars":            true,
+		"prompt.pulse_interval_seconds":           true,
+		"prompt.recent_turns":                     true,
+		"speech.heard_history.capacity":           true,
+		"speech.heard_history.page_rows":          true,
+		"speech.heard_history.retention_seconds":  true,
+		"speech.heard_history.text_bytes":         true,
+		"speech.mode":                             true,
+		"speech.open_wait_seconds":                true,
+		"speech.operator_speakers":                true,
+		"speech.speakers":                         true,
+		"speech.stt.language":                     true,
+		"speech.stt.model":                        true,
+		"speech.stt.monthly_minutes":              true,
+		"speech.stt.provider":                     true,
+		"speech.tts.model":                        true,
+		"speech.tts.monthly_characters":           true,
+		"speech.tts.provider":                     true,
+		"speech.tts.voice":                        true,
+		"timezone":                                true,
+		"tools.shell_windows_utf8":                true,
+		"updates.automatic":                       true,
+		"witness.ask_again_seconds":               true,
+		"witness.interval_events":                 true,
+		"witness.platform_pubkey_path":            true,
+		"witness.request_bytes_max":               true,
+		"witness.tls_spki_sha256":                 true,
+		"witness.url":                             true,
 	}
-	// The two key families the door takes by prefix, before its switch.
+	for k := range wantSwitchKeys {
+		if _, ok := atDoor[k]; !ok {
+			t.Errorf("door switch manifest missing key %q", k)
+		}
+	}
+	for k := range atDoor {
+		if !wantSwitchKeys[k] {
+			t.Errorf("door switch carries unexpected key %q not in 112-key manifest", k)
+		}
+	}
+	if len(atDoor) != len(wantSwitchKeys) {
+		t.Fatalf("read %d keys from the door's switches, want exact %d-key set", len(atDoor), len(wantSwitchKeys))
+	}
+
+	for _, liveKey := range []string{"dashboard.expert", "dashboard.notices_off_dashboard", "memory.meaning_source"} {
+		if restart, ok := atDoor[liveKey]; !ok || restart {
+			t.Errorf("%s: door must apply it live (listed %v, restart %v)", liveKey, ok, restart)
+		}
+		if onReload, ok := reloadRestartVerdict(liveKey); !ok || onReload {
+			t.Errorf("%s: reload must apply it live (found %v, restart %v)", liveKey, ok, onReload)
+		}
+	}
+
 	atDoor["plugins.settings"] = false
 	atDoor["plugins.grants"] = false
-	// The overrides block's digest sets no field: it rides with a save of
-	// the block, which it guards, and alone is refused.
+
 	delete(atDoor, "overrides_digest")
+
+	if restart, ok := atDoor["witness.request_bytes_max"]; !ok || restart {
+		t.Errorf("witness.request_bytes_max: the door does not apply it live (listed %v, restart %v)", ok, restart)
+	}
+	if _, ok := reloadRestartVerdict("witness.request_bytes_max"); ok {
+		t.Error("witness.request_bytes_max answers to a configuration field: it is runtime state the store keeps, never config.json")
+	}
+	delete(atDoor, "witness.request_bytes_max")
 	keys := make([]string, 0, len(atDoor))
 	for k := range atDoor {
 		keys = append(keys, k)
@@ -41,7 +173,7 @@ func TestTheDoorAndAReloadAgreeOnWhatIsLive(t *testing.T) {
 			t.Errorf("%s: no configuration field answers to this key", key)
 			continue
 		}
-		if onReload != atDoor[key] {
+		if atDoor[key] != onReload {
 			t.Errorf("%s: the door says %s, a reload says %s", key, liveVerdict(atDoor[key]), liveVerdict(onReload))
 		}
 	}
@@ -54,58 +186,122 @@ func liveVerdict(restart bool) string {
 	return "live"
 }
 
-// doorRestartVerdicts reads applyConfigChangeWith: every string a `switch
-// key` case names, and whether that case lists the key for a restart.
 func doorRestartVerdicts(t *testing.T) map[string]bool {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), "setup.go", nil, 0)
+	fset := token.NewFileSet()
+	consts := map[string]string{}
+	mf, err := parser.ParseFile(fset, "meaning_source.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdicts := map[string]bool{}
-	for _, d := range f.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "applyConfigChangeWith" {
+	for _, d := range mf.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
 			continue
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			sw, ok := n.(*ast.SwitchStmt)
+		for _, sp := range gd.Specs {
+			vs, ok := sp.(*ast.ValueSpec)
 			if !ok {
-				return true
+				continue
 			}
-			if tag, ok := sw.Tag.(*ast.Ident); !ok || tag.Name != "key" {
-				return true
-			}
-			for _, s := range sw.Body.List {
-				clause := s.(*ast.CaseClause)
-				restart := false
-				ast.Inspect(clause, func(n ast.Node) bool {
-					as, ok := n.(*ast.AssignStmt)
-					if !ok || len(as.Lhs) != 1 {
-						return true
+			for i, name := range vs.Names {
+				if i < len(vs.Values) {
+					if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if val, uerr := strconv.Unquote(lit.Value); uerr == nil {
+							consts[name.Name] = val
+						}
 					}
-					if id, ok := as.Lhs[0].(*ast.Ident); ok && id.Name == "restart" {
-						restart = true
-					}
-					return true
-				})
-				for _, e := range clause.List {
-					lit, ok := e.(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						continue
-					}
-					k, _ := strconv.Unquote(lit.Value)
-					verdicts[k] = verdicts[k] || restart
 				}
 			}
-			return true
-		})
+		}
+	}
+	verdicts := map[string]bool{}
+	for _, file := range []string{"setup.go", "setup_sections.go"} {
+		f, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			if !isDoorSwitchFunc(fn) {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				sw, ok := n.(*ast.SwitchStmt)
+				if !ok {
+					return true
+				}
+				if tag, ok := sw.Tag.(*ast.Ident); !ok || tag.Name != "key" {
+					return true
+				}
+				for _, s := range sw.Body.List {
+					clause := s.(*ast.CaseClause)
+					restart := false
+					ast.Inspect(clause, func(n ast.Node) bool {
+						as, ok := n.(*ast.AssignStmt)
+						if !ok || len(as.Lhs) != 1 {
+							return true
+						}
+						switch lhs := as.Lhs[0].(type) {
+						case *ast.Ident:
+							if lhs.Name == "restart" {
+								restart = true
+							}
+						case *ast.SelectorExpr:
+							if lhs.Sel.Name == "restart" {
+								restart = true
+							}
+						}
+						return true
+					})
+					for _, e := range clause.List {
+						var k string
+						switch expr := e.(type) {
+						case *ast.BasicLit:
+							if expr.Kind != token.STRING {
+								continue
+							}
+							k, _ = strconv.Unquote(expr.Value)
+						case *ast.Ident:
+							val, found := consts[expr.Name]
+							if !found {
+								t.Fatalf("unresolved switch key identifier %q in %s:%s", expr.Name, file, fn.Name.Name)
+							}
+							k = val
+						default:
+							continue
+						}
+						if _, dup := verdicts[k]; dup {
+							t.Errorf("duplicate door switch key %q in %s:%s", k, file, fn.Name.Name)
+						}
+						verdicts[k] = verdicts[k] || restart
+					}
+				}
+				return false
+			})
+		}
 	}
 	return verdicts
 }
 
-// reloadRestartVerdict edits the one field a door key sets and asks
-// blankLiveAppliable whether a reload would call the edit restart-only.
+func isDoorSwitchFunc(fn *ast.FuncDecl) bool {
+	if fn.Name.Name == "applyConfigChangeWith" {
+		return true
+	}
+	if !strings.HasPrefix(fn.Name.Name, "change") || fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return false
+	}
+	star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	id, ok := star.X.(*ast.Ident)
+	return ok && id.Name == "configChange"
+}
+
 func reloadRestartVerdict(key string) (restart, ok bool) {
 	base, edited := defaultConfig(), defaultConfig()
 	field, ok := fieldForKey(reflect.ValueOf(edited).Elem(), strings.Split(key, "."))
@@ -119,8 +315,6 @@ func reloadRestartVerdict(key string) (restart, ok bool) {
 	return !reflect.DeepEqual(a, b), true
 }
 
-// fieldForKey follows a door key through the JSON names the file uses;
-// the door's witness.* keys are the file's witness_server section.
 func fieldForKey(v reflect.Value, path []string) (reflect.Value, bool) {
 	for i, name := range path {
 		if i == 0 && name == "witness" {
@@ -150,7 +344,6 @@ func fieldForKey(v reflect.Value, path []string) (reflect.Value, bool) {
 	return v, v.CanSet()
 }
 
-// perturb gives a field a value it did not have.
 func perturb(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Bool:

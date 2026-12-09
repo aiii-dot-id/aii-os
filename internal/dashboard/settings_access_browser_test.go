@@ -1,13 +1,7 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// ACCESS AND DEVICES, as the board draws it, the code for another device being
-// Phone and other devices' (phone_page_browser_test.go): who can open this page, saved as it is chosen, a concrete address
-// standing as it is; the route and addresses under a disclosure that stays as the
-// reader left it, and opens itself for a route not confirmed.
 const accessBoardPage = `<!doctype html><div id="settings-stack"></div>
 <script type="module">
 import { S } from '/state.js';
@@ -87,8 +81,6 @@ func TestAccessAndDevicesAsTheBoardDrawsIt(t *testing.T) {
 	runPageInEngines(t, accessBoardPage, modules)
 }
 
-// AT A PHONE'S WIDTH BOTH PLACES FIT, whatever long words they hold: nothing moves the
-// page sideways, and a press is a thumb's size.
 const peopleAccessPhonePage = `<!doctype html><link rel="stylesheet" href="/tokens/tokens.css"><link rel="stylesheet" href="/layout.css"><link rel="stylesheet" href="/views/settings/access.css"><link rel="stylesheet" href="/views/settings/people.css"><div id="settings-stack"></div>
 <script type="module">
 import { S } from '/state.js';
@@ -137,4 +129,56 @@ func TestPeopleAndAccessFitAPhone(t *testing.T) {
 	}
 	modules["/layout.css"] = css
 	runPageInEnginesAtSize(t, peopleAccessPhonePage, modules, 390, 844)
+}
+
+const accessPendingBindPage = `<!doctype html><div id="settings-stack"></div>
+<script type="module">
+import { S } from '/state.js';
+import { renderSettings } from '/views/settings.js';
+import { assert, run } from '/__harness.js';
+
+const q = sel => document.querySelector('#settings-stack ' + sel);
+const cfg = (dash) => ({
+  llm: {}, speech: {}, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, updates: {}, restart_required: [], secrets_ok: true,
+  dashboard: Object.assign({ host: '192.0.2.10', port: 8181, tls: true, require_token: true }, dash),
+  public_name: { status: 'issued', name: 'ui.abc.example.test', origin: 'https://ui.abc.example.test', direct_origin: 'https://ui.abc.example.test', route_mode: 'direct', not_after: '2026-12-20T00:00:00Z', renew_at: '2026-12-01T00:00:00Z' },
+});
+
+run(async () => {
+  S.view = 'settings'; S.providersLoaded = true; S.providers = []; S.connected = true; S.stats = { name: 'Vega' };
+  S.settingsSection('dashboard');
+
+  // 1. Waiting for configured network address (EADDRNOTAVAIL): loopback hint + non-link direct status.
+  S.config = cfg({ pending_addr: '192.0.2.10:8181' });
+  renderSettings();
+  const pending = q('[data-pending-bind]');
+  assert(pending && pending.classList.contains('settings-access__hint') && pending.textContent.includes('192.0.2.10:8181'),
+    'waiting pending-bind hint missing: ' + (pending && pending.outerHTML));
+  const pnState = q('[data-public-name-state]');
+  assert(pnState && pnState.textContent.includes('192.0.2.10:8181') && !q('[data-public-name-hint] a'),
+    'direct public-name status must wait while pending_addr is set: ' + (pnState && pnState.outerHTML));
+
+  // 2. Non-EADDRNOTAVAIL retry failure surfaces warning with error text.
+  S.config = cfg({ pending_addr: '192.0.2.10:8181', pending_error: 'permission denied' });
+  renderSettings();
+  const warn = q('[data-pending-bind]');
+  assert(warn && warn.classList.contains('settings-access__warn') && warn.textContent.includes('permission denied'),
+    'pending-bind retry warning missing: ' + (warn && warn.outerHTML));
+
+  // 3. Bound: pending notice clears and live direct public-name link appears.
+  S.config = cfg({});
+  renderSettings();
+  assert(!q('[data-pending-bind]'), 'pending-bind notice stayed after bind cleared');
+  assert(q('[data-public-name-hint] a') && q('[data-public-name-hint] a').getAttribute('href') === 'https://ui.abc.example.test',
+    'direct public-name link missing after bind cleared');
+});
+</script>`
+
+func TestAccessPendingBindStatesInBrowser(t *testing.T) {
+	modules := map[string][]byte{
+		"/state.js":   []byte(`export const S = { providers: [], config: null, providersLoaded: false };`),
+		"/ws.js":      []byte(`export function send() { return 'r1'; } export function query() { return 'req-1'; }`),
+		"/sandbox.js": []byte(`export function sandboxCardHTML() { return ''; } export function wireSandboxCard() {}`),
+	}
+	runPageInEngines(t, accessPendingBindPage, modules)
 }

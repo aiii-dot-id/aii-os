@@ -19,34 +19,21 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/updates"
 )
 
-// platform line, the fixture's temporary directory, and the names the
-// floor gives this test binary's machine directory and program (a
-// temporary name, and app.test or app.test.exe) are the only bytes
-// normalised, so the goldens hold on every host the gate runs on. Ring 0
-// and Ring 5 are the platform's own words, fetched live and never stored:
-// where they stand a golden holds a marker (withoutPlatformText), so it
-// pins every byte around them and does not move when the platform
-// republishes them. When a change to the prompt is intended, regenerate
-// every prompt golden with
-//	go test ./internal/app -run 'TestEachTurnPathSendsItsPinnedPrompt|TestEachSafePostureSendsItsPinnedPrompt|TestEveryRequestShape' -update-prompt-golden
-
 var updatePromptGolden = flag.Bool("update-prompt-golden", false, "rewrite the prompt goldens (testdata/turn_prompt, testdata/whole_prompt with this platform's tool sets, testdata/prompt_sizes.txt) from the requests the host sends")
 
 var (
-	turnGoldenNow      = regexp.MustCompile(`### Now\n[^\n]*`)
-	turnGoldenOperator = regexp.MustCompile(`### Your operator\n[^\n]*`)
-	turnGoldenDate     = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}\b`)
-	turnGoldenPlatform = regexp.MustCompile(`You are running on [^.]*\.`)
+	turnGoldenNow       = regexp.MustCompile(`### Now\n[^\n]*`)
+	turnGoldenOperator  = regexp.MustCompile(`### Your operator\n[^\n]*`)
+	turnGoldenDate      = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}\b`)
+	turnGoldenPlatform  = regexp.MustCompile(`You are running on [^.]*\.`)
+	turnGoldenShellWall = regexp.MustCompile(`(?m)^(?:Your shell (?:runs behind (?:Seatbelt|bubblewrap), which restricts file access and has no network rule|runs at Windows Low integrity, which restricts writes and blocks reads of places the host labels secret, and the shell's wall has no network rule|has no operating-system wall on this system and the shell's wall has no network rule)|Because this identity runs as root on Linux, your shell has no operating-system wall \(only the best-effort command-text check\) and no network rule); (?:native plugins reach the network only through the host's broker under a grant|on Windows, the launcher requests no internet or private-network access for native plugins and broker access requires a grant)\.$|^(?:Native plugins reach the network only through the host's broker under a grant|On Windows, the launcher requests no internet or private-network access for native plugins and broker access requires a grant)\.$`)
 )
 
-// turnPath is one way a turn opens, run on an app the golden fixtures made.
 type turnPath struct {
 	name string
 	run  func(t *testing.T, a *App)
 }
 
-// turnPaths are the ways a turn opens that TestEachTurnPathSendsItsPinnedPrompt
-// pins; the whole-request goldens open the same turns on a realistic identity.
 func turnPaths() []turnPath {
 	return []turnPath{
 		{"operator", func(t *testing.T, a *App) {
@@ -69,9 +56,7 @@ func turnPaths() []turnPath {
 			}
 		}},
 		{"leftover", func(t *testing.T, a *App) {
-			// The words' turn is given the token by the release that kept
-			// it for them (releaseTurn) and never takes it itself: held
-			// here as that release leaves it.
+
 			<-a.turnGate
 			a.runLeftoverSteerTurn([]steerEntry{
 				{role: roleOperator, content: "GOLDEN_LEFTOVER_ONE the operator's queued words", recordCtx: context.Background()},
@@ -94,8 +79,7 @@ func turnPaths() []turnPath {
 				t.Fatal(err)
 			}
 			defer a.releaseTurn()
-			// The firing that woke this turn is a pending timer event of
-			// its own; the turn's facts leave it out.
+
 			if err := a.store.AddOutboxMessage("timer_golden_1", "operator", "", "GOLDEN_TIMER_NOTICE the firing itself", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -163,7 +147,6 @@ func TestEachTurnPathSendsItsPinnedPrompt(t *testing.T) {
 	}
 }
 
-// event of each kind (goldenFixtures).
 func goldenTurnApp(t *testing.T) (*App, string) {
 	t.Helper()
 	a, dir := dispatchApp(t)
@@ -172,8 +155,6 @@ func goldenTurnApp(t *testing.T) (*App, string) {
 	return a, dir
 }
 
-// goldenFixtures are the golden app's fixed inputs, given to a booted
-// identity.
 func goldenFixtures(t *testing.T, a *App) {
 	t.Helper()
 	if err := a.store.SetStandingState("GOLDEN_STANDING waiting on the review"); err != nil {
@@ -186,8 +167,7 @@ func goldenFixtures(t *testing.T, a *App) {
 	if err := a.recordConversation(ctx, string(interaction.Resident), "GOLDEN_EARLIER_REPLY the identity answered"); err != nil {
 		t.Fatal(err)
 	}
-	// One pending event of each kind, a few milliseconds apart: they are
-	// shown in the order they happened, and a tie would be decided by id.
+
 	if _, err := a.store.RecordInbound("in_mail_golden", "mail", "friend", "GOLDEN_ARRIVAL a message waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -205,12 +185,9 @@ func goldenFixtures(t *testing.T, a *App) {
 	time.Sleep(3 * time.Millisecond)
 }
 
-// goldenRelationship gives the golden identity a charter its operator
-// affirmed, one belief about them (SHAPED_BY the relationship, from an
-// experience of its own) and both parts of Ring 3, through the live door.
 func goldenRelationship(t *testing.T, a *App) {
 	t.Helper()
-	ctx := interaction.WithSaid(t.Context(), interaction.SaidTyped) // as the chat door marks what the operator types
+	ctx := interaction.WithSaid(t.Context(), interaction.SaidTyped)
 	if err := a.recordConversation(ctx, string(interaction.Operator), "GOLDEN_YES that is our charter"); err != nil {
 		t.Fatal(err)
 	}
@@ -251,8 +228,6 @@ func goldenTurnCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// goldenRequest is one request's messages, role by role, as a golden pins
-// them (pinnedText).
 func goldenRequest(t *testing.T, body, dir string) string {
 	t.Helper()
 	var b strings.Builder
@@ -264,15 +239,19 @@ func goldenRequest(t *testing.T, body, dir string) string {
 	return pinnedText(t, b.String(), dir)
 }
 
-// pinnedText is text a request carried as a golden pins it: the platform's
-// own words replaced by their markers (withoutPlatformText), and the clock,
-// the platform, the fixture's directory and the names the floor gives this
-// test binary's machine directory and program normalised.
 func pinnedText(t *testing.T, text, dir string) string {
 	t.Helper()
 	out := withoutPlatformText(t, text)
 	if dir != "" {
-		out = strings.ReplaceAll(out, dir, "<dir>")
+
+		dirs := []string{dir}
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+			dirs = []string{real, dir}
+		}
+		for _, d := range dirs {
+			out = strings.ReplaceAll(out, d+string(filepath.Separator), "<dir>/")
+			out = strings.ReplaceAll(out, d, "<dir>")
+		}
 	}
 	if machineDir, err := accountMachineDir(); err == nil {
 		out = strings.ReplaceAll(out, "**"+filepath.Base(machineDir)+"**", "**<machine>**")
@@ -283,6 +262,7 @@ func pinnedText(t *testing.T, text, dir string) string {
 	out = turnGoldenNow.ReplaceAllString(out, "### Now\n<now>")
 	out = turnGoldenOperator.ReplaceAllString(out, "### Your operator\n<operator>")
 	out = turnGoldenPlatform.ReplaceAllString(out, "You are running on <platform>.")
+	out = turnGoldenShellWall.ReplaceAllString(out, "<shell-wall-sentence>")
 	return turnGoldenDate.ReplaceAllString(out, "<date>")
 }
 
@@ -292,9 +272,6 @@ const (
 	bootstrapMarker = "<<Bootstrap packet: fetched live from the platform; not pinned here>>"
 )
 
-// livePlatformText is each text the platform serves that a request may
-// carry, with the marker that stands in its place: what this test binary
-// fetched (genesistest), so the replacement is exact.
 func livePlatformText(t *testing.T) []struct{ text, marker string } {
 	t.Helper()
 	root := genesistest.NewRoot(t)
@@ -321,7 +298,6 @@ func withoutPlatformText(t *testing.T, s string) string {
 	return s
 }
 
-// goldenDiff names the first line where two goldens part.
 func goldenDiff(want, got string) string {
 	w, g := strings.Split(want, "\n"), strings.Split(got, "\n")
 	for i := 0; i < len(w) || i < len(g); i++ {

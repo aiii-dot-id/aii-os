@@ -65,7 +65,7 @@ export function update(el, { name = '', active = '' } = {}) {
   }
   rail.querySelector('.c-top-bar__long').textContent = name ? fill(W.about, { name }) : W.aboutNoName;
   rail.querySelector('.c-top-bar__short').textContent = name || W.aboutNoName;
-  const onPhone = typeof matchMedia === 'function' && matchMedia('(max-width: 767px)').matches;
+  const onPhone = typeof matchMedia === 'function' && matchMedia('not all and (min-width: 768px)').matches;
   for (const a of rail.querySelectorAll('.c-top-bar__place')) {
     const on = a.dataset.view === active || (onPhone && a.dataset.view === LIVES_IN[active]);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');

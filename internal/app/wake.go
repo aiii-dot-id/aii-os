@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/interaction"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
@@ -9,20 +10,22 @@ import (
 	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/conversation"
+	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
 
 func (a *App) wake(ctx context.Context, role, fact string) (string, error) {
-	var reply string
-	var err error
-	if role == string(interaction.Operator) {
-
-		reply, err = a.operatorTurn(ctx, fact)
-	} else {
-		reply, err = a.wakeInner(ctx, role, fact)
-	}
+	reply, err := a.wakeReply(ctx, role, fact)
 	a.settleVoice(ctx, reply)
 	return reply, err
+}
+
+func (a *App) wakeReply(ctx context.Context, role, fact string) (string, error) {
+	if role == string(interaction.Operator) {
+
+		return a.operatorTurn(ctx, fact)
+	}
+	return a.wakeInner(ctx, role, fact)
 }
 
 type turnError struct {
@@ -50,7 +53,11 @@ func (a *App) operatorTurn(ctx context.Context, msg string) (string, error) {
 	ctx, cancel := a.beginCancellableTurn(ctx)
 	defer cancel()
 	defer a.withToolEmit(a.pageToolEmit())()
-	return a.handleMessageLocked(ctx, msg)
+	ctx = withTurnSource(ctx, turnSourceOperator)
+	if err := a.recordOperatorMessage(ctx, msg); err != nil {
+		return "", err
+	}
+	return a.runTurnLockedInner(ctx, msg)
 }
 
 func (a *App) wakeInner(ctx context.Context, role, fact string) (string, error) {
@@ -87,6 +94,9 @@ func (a *App) wakeInner(ctx context.Context, role, fact string) (string, error) 
 }
 
 func (a *App) think(ctx context.Context, current llm.Message, appendCurrent bool) (conversation.Result, error) {
+
+	onList, done := a.failoverTurn(ctx)
+	defer done()
 	workState, err := a.buildWorkState(ctx)
 	if err != nil {
 		return conversation.Result{}, fmt.Errorf("working state: %w", err)
@@ -98,7 +108,11 @@ func (a *App) think(ctx context.Context, current llm.Message, appendCurrent bool
 		return conversation.Result{}, fmt.Errorf("turn facts: %w", err)
 	}
 
-	ctx = withTurnImages(ctx, "", "")
+	imageProvider, imageModel := "", ""
+	if onList != nil {
+		imageProvider, imageModel = onList.entry.Name, onList.model
+	}
+	ctx = withTurnImages(ctx, imageProvider, imageModel)
 	conv, omitted, err := a.buildHistory(ctx)
 	if err != nil {
 		return conversation.Result{}, fmt.Errorf("history: %w", err)
@@ -127,15 +141,26 @@ func (a *App) think(ctx context.Context, current llm.Message, appendCurrent bool
 	recordPluginContextComposition(ctx, p, contextSections)
 
 	a.carriedEvents = a.eventsCarriedBy(p.Turn)
+	if name := a.activeProviderName(); name != "" {
+		dashboard.TurnProvider(ctx, name)
+	}
 	result, err := a.conv.RunTurn(ctx, a.gatedSystem(p), history, omitted, p.Turn)
 
 	a.settlePictures(ctx, result, err)
 	if err != nil {
 
-		kept := a.recordInterruptedTurnContext(ctx, result, conversation.FailureCause(err))
-		a.resumeTimedOutTurn(ctx, err, kept)
+		cause := conversation.FailureCause(err)
+		moved, moving := a.failoverAfter(ctx, err, onList)
+		if moving && moved == conversation.ProviderUnreached && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			cause = moved
+		}
+		kept := a.recordInterruptedTurnContext(ctx, result, cause)
+		if !moving {
+			a.resumeTimedOutTurn(ctx, err, kept)
+		}
 		return result, err
 	}
+	a.failoverServed(onList)
 	a.recordTurnCost(ctx, result)
 	if result.Usage.Calls > 0 {
 		a.recordTurnEventDelivery(ctx, p.Turn)

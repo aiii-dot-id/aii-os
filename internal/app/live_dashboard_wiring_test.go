@@ -8,8 +8,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 )
 
-// The real firstboot listener exists before birth/new-machine restore. No
-// bootstrap network request is needed to expose this transition in the rigs.
 func startFirstbootDashboardForTest(t *testing.T, a *App) *dashboard.Server {
 	t.Helper()
 	d, err := a.newDashboard(a.buildFirstbootHandler())
@@ -24,8 +22,14 @@ func startFirstbootDashboardForTest(t *testing.T, a *App) *dashboard.Server {
 	return d
 }
 
-// Check the actual HTTP/WebSocket boundary, not merely non-nil callbacks.
-// The status frame establishes connection registration; no timing sleeps.
+func isTurnReply(m *dashboard.ServerMessage) bool {
+	return m.Type == "response" && !(m.Stream && !m.Done && m.Message == "")
+}
+
+func shownTextOnly(m *dashboard.ServerMessage, words, session string) bool {
+	return m.Done && m.Message == words && m.VoiceReply != nil && m.VoiceReply.TextOnly && m.VoiceReply.SessionID == session
+}
+
 func assertLiveDashboardSinks(t *testing.T, a *App) {
 	t.Helper()
 	if a.projectsPush == nil || a.projectsListPush == nil || a.voiceEventSink == nil || a.voiceControlSink == nil || a.voiceReplySink == nil || a.voiceHushSink == nil {
@@ -53,8 +57,11 @@ func assertLiveDashboardSinks(t *testing.T, a *App) {
 	defer a.voiceModes.Delete(h.id)
 	a.holdVoice(a.voiceBindingFor(heardUtterance{SessionID: h.id, Gen: h.gen.Load()}))
 	a.settleVoice(t.Context(), "The first reply is visible without a restart.")
-	m := readUntil(t, conn, func(m *dashboard.ServerMessage) bool { return m.Type == "response" })
-	if m.Message != "The first reply is visible without a restart." || m.VoiceReply == nil || !m.VoiceReply.TextOnly || m.VoiceReply.SessionID != h.id || len(engine.synthed()) != 0 || !a.voiceReplyShown.Load() {
+
+	m := readUntil(t, conn, func(m *dashboard.ServerMessage) bool {
+		return isTurnReply(m) && m.Message == "The first reply is visible without a restart."
+	})
+	if !shownTextOnly(m, "The first reply is visible without a restart.", h.id) || len(engine.synthed()) != 0 || !a.voiceReplyShown.Load() {
 		t.Fatalf("text-only reply was lost or misrepresented: %+v", m)
 	}
 	a.voiceHushSink(dashboard.VoiceHush{SessionID: h.id, Route: "browser", Reason: "test fence"})

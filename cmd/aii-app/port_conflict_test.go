@@ -124,7 +124,7 @@ func TestTheLauncherWritesThePortThroughAii(t *testing.T) {
 	}
 
 	real := filepath.Join(t.TempDir(), "aii")
-	build := exec.Command("go", "build", "-o", real, "../aii")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", real, "../aii")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build aii: %v\n%s", err, out)
 	}

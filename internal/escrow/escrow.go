@@ -24,19 +24,42 @@ const (
 	MaxSealedBytes = 64 << 10
 	MaxMemberBytes = 16 << 10
 
-	MemberIdentityKey = "identity.sec"
-	MemberSnapshotKey = "snapshot.key"
+	MemberIdentityKey  = "identity.sec"
+	MemberSnapshotKey  = "snapshot.key"
+	MemberSuccessorKey = "successor.sec"
 )
 
 type Contents struct {
 	IdentityKey []byte
 
 	SnapshotKey []byte
+
+	SuccessorKey []byte
 }
 
 func (c *Contents) Wipe() {
 	Wipe(c.IdentityKey)
 	Wipe(c.SnapshotKey)
+	Wipe(c.SuccessorKey)
+}
+
+func NewSuccessorKey() ([]byte, error) {
+	kp, err := crypto.GenerateKeyPair()
+	if err != nil {
+		return nil, err
+	}
+	return crypto.KeyFileBytes(kp)
+}
+
+func checkSuccessor(identity *crypto.KeyPair, successor []byte) (*crypto.KeyPair, error) {
+	kp, err := crypto.ParseKeyPair(successor)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(kp.PublicKey, identity.PublicKey) {
+		return nil, errors.New("the successor key is the identity's own key")
+	}
+	return kp, nil
 }
 
 var (
@@ -50,8 +73,15 @@ var (
 )
 
 func Seal(c Contents, passphrase []byte) ([]byte, error) {
-	if _, err := crypto.ParseKeyPair(c.IdentityKey); err != nil {
+	id, err := crypto.ParseKeyPair(c.IdentityKey)
+	if err != nil {
 		return nil, fmt.Errorf("refusing to seal: %w", err)
+	}
+	if c.SuccessorKey == nil {
+		return nil, errors.New("refusing to seal: no successor key (NewSuccessorKey): every escrow holds its own")
+	}
+	if _, err := checkSuccessor(id, c.SuccessorKey); err != nil {
+		return nil, fmt.Errorf("refusing to seal: %s: %w", MemberSuccessorKey, err)
 	}
 	if c.SnapshotKey != nil {
 		if _, err := SnapshotRecipient(c.SnapshotKey); err != nil {
@@ -63,7 +93,7 @@ func Seal(c Contents, passphrase []byte) ([]byte, error) {
 	for _, m := range []struct {
 		name string
 		data []byte
-	}{{MemberIdentityKey, c.IdentityKey}, {MemberSnapshotKey, c.SnapshotKey}} {
+	}{{MemberIdentityKey, c.IdentityKey}, {MemberSuccessorKey, c.SuccessorKey}, {MemberSnapshotKey, c.SnapshotKey}} {
 		if m.data == nil {
 			continue
 		}
@@ -150,6 +180,8 @@ func decrypt(sealed, passphrase []byte) (_ Contents, _ *crypto.KeyPair, retErr e
 			dst = &c.IdentityKey
 		case MemberSnapshotKey:
 			dst = &c.SnapshotKey
+		case MemberSuccessorKey:
+			dst = &c.SuccessorKey
 		default:
 			return Contents{}, nil, fmt.Errorf("%w: it holds %q, which is not part of an escrow", ErrNotAnEscrow, h.Name)
 		}
@@ -180,6 +212,12 @@ func decrypt(sealed, passphrase []byte) (_ Contents, _ *crypto.KeyPair, retErr e
 	if c.SnapshotKey != nil {
 		if _, err := SnapshotRecipient(c.SnapshotKey); err != nil {
 			return Contents{}, nil, fmt.Errorf("the escrow opens, and its %s is not a snapshot key: %w", MemberSnapshotKey, err)
+		}
+	}
+
+	if c.SuccessorKey != nil {
+		if _, err := checkSuccessor(kp, c.SuccessorKey); err != nil {
+			return Contents{}, nil, fmt.Errorf("the escrow opens, and its %s is not a successor key: %w", MemberSuccessorKey, err)
 		}
 	}
 	return c, kp, nil

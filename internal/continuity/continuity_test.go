@@ -48,7 +48,7 @@ func refusedFor(t *testing.T, err error, reason string) *Refusal {
 // the newest N of one set; eight asked for in an afternoon would have left
 // eight copies of now and no way back past today.
 func TestSnapshotsThatWereAskedForNeverEvictADailyOne(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	now := time.Now()
@@ -131,7 +131,7 @@ func TestPruneKeepsTheDailySetAndTheLastOneAskedFor(t *testing.T) {
 // asked-for snapshot's own name: it holds across a restart and keeps no
 // state. The person's door is not spaced.
 func TestASnapshotAskedForTooSoonIsRefusedAndSaysWhen(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	dir := a.backupsDir(a.configSnapshot())
 	appendFixtureEvent(t, a, keyPath, "exp_a")
 	if _, err := a.continuity.takeOnDemand(t.Context(), true, time.Now()); err != nil {
@@ -158,7 +158,7 @@ func TestASnapshotAskedForTooSoonIsRefusedAndSaysWhen(t *testing.T) {
 // ONE PASS AT A TIME: an ask does not wait and says one is running; the
 // daily pass waits, and runs.
 func TestAnAskDuringAPassSaysOneIsRunning(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	appendFixtureEvent(t, a, keyPath, "exp_a")
 	a.continuity.runMaintenance(t.Context())   // one kept snapshot, so a proof has something to prove
 	appendFixtureEvent(t, a, keyPath, "exp_b") // the next pass is at another record: another name, whatever the second
@@ -263,7 +263,7 @@ func TestTheReadIsSixLinesAndCarriesNoPathAndNoSecret(t *testing.T) {
 		}
 	}
 	check("no snapshot key", store.UnencryptedNoKey)
-	hostSnapshotKey(t, a)
+	key, recipient := hostSnapshotKey(t, a)
 	check("a key and no escrow", store.UnencryptedNoEscrow)
 	if err := os.WriteFile(a.continuity.escrowReceiptPath(cfg), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -275,9 +275,21 @@ func TestTheReadIsSixLinesAndCarriesNoPathAndNoSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a key that is not one", store.UnencryptedKeyUnusable)
-	os.Remove(a.continuity.snapshotKeyPath(cfg))
-	_, recipient := hostSnapshotKey(t, a)
+	// A checked receipt survives losing its key. Restore this fixture's
+	// original key to reach the final state, as the operator must.
 	checkedEscrow(t, a, a.door.kp, recipient)
+	path := a.continuity.snapshotKeyPath(cfg)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	a.continuity.EnsureSnapshotKey(cfg)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("a missing key with verified history must stay missing: %v", err)
+	}
+	check("original key missing", store.UnencryptedOriginalKeyMissing)
+	if err := os.WriteFile(path, key, 0600); err != nil {
+		t.Fatal(err)
+	}
 	check("a checked escrow", "")
 	if out, _ := a.continuity.continuityRead("", time.Now()); !strings.Contains(out, "encryption: on") || !strings.Contains(out, "escrow of your keys: checked") {
 		t.Errorf("a checked escrow reads as:\n%s", out)
@@ -287,7 +299,7 @@ func TestTheReadIsSixLinesAndCarriesNoPathAndNoSecret(t *testing.T) {
 // A QUERY WORD OPENS ONE PART AND NOTHING OPENS MORE: the list is never
 // longer than what is kept, and a word that names nothing is refused.
 func TestTheReadsPartsAreBounded(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	dir := a.backupsDir(a.configSnapshot())
 	now := time.Now()
 	for d := 8; d >= 1; d-- {
@@ -309,7 +321,7 @@ func TestTheReadsPartsAreBounded(t *testing.T) {
 		t.Errorf("the list is not newest first, or does not say which was asked for:\n%s", list)
 	}
 	one, err := a.continuity.continuityRead(made.Name, now)
-	if err != nil || !strings.Contains(one, "lived ticks") || strings.Contains(one, "\n") {
+	if err != nil || !strings.Contains(one, "backup.verify id="+made.Name) || strings.Contains(one, "\n") {
 		t.Errorf("one snapshot by name: %v\n%s", err, one)
 	}
 	if _, err := a.continuity.continuityRead("everything", now); err == nil {
@@ -320,7 +332,7 @@ func TestTheReadsPartsAreBounded(t *testing.T) {
 // THE PASS SAYS WHAT HAPPENED ON EVERY WAY OUT, where it can be read. The
 // log line was its only record.
 func TestThePassRecordsItsResultOnEveryWayOut(t *testing.T) {
-	a, home, keyPath := maintApp(t)
+	a, home, keyPath := maintAppWithRecovery(t)
 	appendFixtureEvent(t, a, keyPath, "exp_a")
 	status := func(want string) store.ContinuityStatus {
 		t.Helper()
@@ -334,7 +346,7 @@ func TestThePassRecordsItsResultOnEveryWayOut(t *testing.T) {
 		t.Fatal("rig: a status before any pass")
 	}
 	a.continuity.runMaintenance(t.Context())
-	if st := status(store.ContinuityOK); st.Snapshot == "" || st.Record != a.ledger.LastSeq() || st.Encrypted || st.Unencrypted != store.UnencryptedNoKey || st.FailingSince != "" {
+	if st := status(store.ContinuityOK); st.Snapshot == "" || st.Record != a.ledger.LastSeq() || !st.Encrypted || st.Unencrypted != "" || st.FailingSince != "" {
 		t.Errorf("a pass that published: %+v", st)
 	}
 
@@ -379,11 +391,11 @@ func TestThePassRecordsItsResultOnEveryWayOut(t *testing.T) {
 // that has rotted does not prove, is named to the identity without what
 // failed, and costs the others nothing.
 func TestAKeptSnapshotIsProvedAndOneThatRottedIsNot(t *testing.T) {
-	a, home, keyPath := maintApp(t)
+	a, home, keyPath := maintAppWithRecovery(t)
 	dir := a.backupsDir(a.configSnapshot())
 	live(t, a, 2)
 	appendFixtureEvent(t, a, keyPath, "exp_a")
-	a.continuity.runMaintenance(t.Context())
+	makeEarlierPlainSnapshot(t, a)
 	kept, _ := keptSnapshots(dir)
 	if len(kept) != 1 {
 		t.Fatalf("rig: %v", kept)
@@ -505,7 +517,7 @@ func TestProvingAnEncryptedSnapshotLeavesNothingInTheClear(t *testing.T) {
 	}
 	// A proof that was killed: its working set carries the pass's prefix,
 	// so the boot's sweep takes it.
-	stranded := filepath.Join(dir, SnapshotWorkPrefix+"verify-killed.tmp")
+	stranded := filepath.Join(dir, SnapshotWorkPrefix+"verify-654321.tmp")
 	if err := os.MkdirAll(filepath.Join(stranded, "set"), 0o700); err != nil {
 		t.Fatal(err)
 	}

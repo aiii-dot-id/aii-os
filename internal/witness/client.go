@@ -27,6 +27,11 @@ type Client struct {
 	http       *http.Client
 	pinErr     error
 	genesisURL string
+	pin        string
+}
+
+func (c *Client) Route() OperationRoute {
+	return OperationRoute{URL: c.baseURL, TLSSPKISHA256: c.pin}
 }
 
 func NewPinnedHTTPClient(tlsSPKISHA256 string, timeout time.Duration) (*http.Client, error) {
@@ -43,7 +48,7 @@ func NewPinnedHTTPClient(tlsSPKISHA256 string, timeout time.Duration) (*http.Cli
 }
 
 func New(baseURL, tlsSPKISHA256 string) *Client {
-	c := &Client{baseURL: trimTrailingSlash(baseURL)}
+	c := &Client{baseURL: trimTrailingSlash(baseURL), pin: tlsSPKISHA256}
 	hc, err := NewPinnedHTTPClient(tlsSPKISHA256, 30*time.Second)
 	if err != nil {
 		c.pinErr = fmt.Errorf("witness TLS pin malformed: %q", tlsSPKISHA256)
@@ -317,6 +322,15 @@ const (
 	codeKeyAlreadyEnrolled = "key_already_enrolled"
 
 	codeContextRequired = "context_required"
+
+	codeContextMismatch      = "context_mismatch"
+	codeExpectedHeadMismatch = "expected_head_mismatch"
+	codeHandoverMismatch     = "handover_mismatch"
+
+	codeTargetKeyMismatch = "target_key_mismatch"
+
+	codeHandoverUnrecognized = "handover_unrecognized"
+	codeHandoverUnverified   = "handover_unverified"
 )
 
 const (
@@ -416,8 +430,31 @@ func (e *ConflictError) IsContextRequired() bool {
 	return !e.Local && e.Code == codeContextRequired
 }
 
+func (e *ConflictError) IsEvidenceRefusal() bool {
+	if e.Local {
+		return false
+	}
+	switch e.Code {
+	case codeContextMismatch, codeExpectedHeadMismatch, codeHandoverMismatch:
+		return true
+	}
+	return false
+}
+
+func (e *ConflictError) IsContextParked() bool {
+	if e.Local {
+		return false
+	}
+	switch e.Code {
+	case codeTargetKeyMismatch, codeHandoverUnrecognized, codeHandoverUnverified:
+		return true
+	}
+	return false
+}
+
 func (e *ConflictError) Unrecognised() bool {
-	return !e.Local && !e.IsCadence() && !e.IsIntegrity() && !e.IsKeyAlreadyEnrolled() && !e.IsContextRequired()
+	return !e.Local && !e.IsCadence() && !e.IsIntegrity() && !e.IsKeyAlreadyEnrolled() && !e.IsContextRequired() &&
+		!e.IsEvidenceRefusal() && !e.IsContextParked()
 }
 
 func newConflictError(body []byte) *ConflictError {
@@ -475,6 +512,10 @@ func (c *Client) Bookmark(req WitnessRequest) (*BookmarkResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.BookmarkBody(body)
+}
+
+func (c *Client) BookmarkBody(body []byte) (*BookmarkResult, error) {
 	if c.pinErr != nil {
 		return nil, c.pinErr
 	}

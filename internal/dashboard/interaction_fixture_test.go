@@ -76,7 +76,7 @@ func TestInteractionPhysicalFixture(t *testing.T) {
 	var effort atomic.Value
 	effort.Store("high")
 	h := &WSHandler{Speaker: "identity", Interactions: reader, GetStats: func() (*StatsResponse, error) {
-		return &StatsResponse{Name: "Isolated history fixture", Version: "test"}, nil
+		return &StatsResponse{Born: true, Name: "Isolated history fixture", Version: "test"}, nil
 	}, GetConfig: func() *ConfigState {
 		return &ConfigState{LLM: LLMConfigState{EffortChoice: &EffortChoice{Levels: []string{"low", "high"}, InForce: effort.Load().(string)}}}
 	},

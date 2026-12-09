@@ -32,7 +32,7 @@ func TestShardedRaceInstrumentationIsExplicit(t *testing.T) {
 			driver := filepath.Join(root, "go")
 			if err := os.WriteFile(driver, []byte(`#!/bin/sh
 printf '%s\n' "$@" >> "$AII_DRIVER_ARGS"
-case "$1" in
+`+browserscopeStandIn+`case "$1" in
   list) echo fixture/internal/app ;;
   test)
     case " $* " in
@@ -48,7 +48,7 @@ esac
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "bash", "test/run_race_scope.sh", "app")
 			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "AII_GO="+driver, "AII_TEST_SHARDS=1", "AII_TEST_FULL_RACE="+mode, "AII_DRIVER_ARGS="+arguments)
+			cmd.Env = append(os.Environ(), "AII_GO="+driver, "AII_TEST_SHARDS=1", "AII_TEST_FULL_RACE="+mode, "AII_DRIVER_ARGS="+arguments, nestedScopeTMPDIR(t))
 			out, err := cmd.CombinedOutput()
 			if mode == "invalid" {
 				if err == nil || !strings.Contains(string(out), "AII_TEST_FULL_RACE must be 0 or 1") {

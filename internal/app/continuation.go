@@ -22,6 +22,7 @@ type capReason int
 const (
 	noCap capReason = iota
 	capDeclared
+	capUndeclared
 	capContext
 	capTokenFence
 	capRounds
@@ -42,6 +43,8 @@ func capReasonOf(r conversation.Result) capReason {
 		return capTimeFence
 	case r.ContinuedAtPressure:
 		return capContext
+	case r.ContinuedAtCap && r.ContinuedAtUndeclaredCap:
+		return capUndeclared
 	case r.ContinuedAtCap:
 		return capDeclared
 	case r.ContinuedAtRounds || r.ExhaustedBudget:
@@ -61,6 +64,8 @@ func (r capReason) how() string {
 		return "because it spent its token budget"
 	case capTimeFence:
 		return timeFenceHow
+	case capUndeclared:
+		return "at its undeclared tool-call checkpoint"
 	case capRounds:
 		return "at its round limit"
 	case capEnded:
@@ -256,7 +261,7 @@ func (a *App) resumeTimedOutTurn(ctx context.Context, err error, recorded bool) 
 		return
 	}
 
-	if _, constrained := conversation.RequestOptionsFromContext(ctx); constrained {
+	if conversation.HasRequestOptions(ctx) {
 		return
 	}
 	switch interaction.TurnSource(ctx) {

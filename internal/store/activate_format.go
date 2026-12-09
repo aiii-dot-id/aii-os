@@ -204,7 +204,7 @@ func prepareFormatImage(ctx context.Context, conn *sql.Conn, original, candidate
 	if err := backupConnection(ctx, conn, databaseURI(original)); err != nil {
 		return head, facts, err
 	}
-	if err := checkDatabaseImage(ctx, original); err != nil {
+	if err := checkDatabaseImage(ctx, original, filepath.Join(filepath.Dir(original), "integrity")); err != nil {
 		return head, facts, err
 	}
 

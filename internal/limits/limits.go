@@ -116,6 +116,8 @@ const DefaultTurnSecondsLocal = DefaultContinuationWall
 
 const DefaultWebFetchMaxBytes = 4_000_000
 
+const DefaultMaxInputSchemaBytes = 16 << 10
+
 type toolResultCharsKey struct{}
 
 func WithToolResultChars(ctx context.Context, n int) context.Context {

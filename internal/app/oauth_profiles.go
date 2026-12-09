@@ -94,26 +94,22 @@ func (a *App) authProfile(name string) (broker.AuthProfile, error) {
 }
 
 func (a *App) authorityClient(endpoint string) (*http.Client, error) {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	wantHost, wantPort, ok := oauth.ParseHTTPSAuthority(endpoint)
+	if !ok {
 		return nil, fmt.Errorf("an authority endpoint must be an https URL, got %q", endpoint)
 	}
-	want := strings.ToLower(u.Host)
 	base := a.oauthGuard
 	if base == nil {
 		base = firewall.FetchGuard
 	}
 	guard := func(ctx context.Context, raw string) error {
-		if gerr := base(ctx, raw); gerr != nil {
-			return gerr
+		gh, gp, gok := oauth.ParseHTTPSAuthority(raw)
+		if !gok || gh != wantHost || gp != wantPort {
+			return fmt.Errorf("%w: a consent dials only its https authority (%s:%d)", firewall.ErrEgressBlocked, wantHost, wantPort)
 		}
-		gu, perr := url.Parse(raw)
-		if perr != nil || !strings.EqualFold(gu.Host, want) {
-			return fmt.Errorf("%w: a consent dials only its authority (%s)", firewall.ErrEgressBlocked, want)
-		}
-		return nil
+		return base(ctx, raw)
 	}
-	return firewall.GuardedClient(30*time.Second, guard, a.oauthTransport), nil
+	return firewall.GuardedClientDialing(30*time.Second, guard, firewall.URLDialGuard(base), a.oauthTransport), nil
 }
 
 func (a *App) contractFor(name string, prof broker.AuthProfile) (oauth.OAuthParams, oauth.Provider, error) {
@@ -639,8 +635,12 @@ func (a *App) commitAuthProfilesChecked(editedName string, mutate func(map[strin
 	return a.commitConfig(orig, func(c *Config) { c.Plugins.AuthProfiles = next }, custody, settle)
 }
 
-func (a *App) authProfileViews(c *Config) []dashboard.AuthProfileView {
-	catalog, _ := a.oauthContracts()
+func (a *App) authProfileViews(c *Config) ([]dashboard.AuthProfileView, error) {
+	catalog, catErr := a.oauthContracts()
+	return a.authProfileViewsFrom(c, catalog, catErr), catErr
+}
+
+func (a *App) authProfileViewsFrom(c *Config, catalog map[string]oauth.Provider, catErr error) []dashboard.AuthProfileView {
 	if len(c.Plugins.AuthProfiles) == 0 {
 		return nil
 	}
@@ -678,15 +678,24 @@ func (a *App) authProfileViews(c *Config) []dashboard.AuthProfileView {
 		v.Provider, v.ClientID, v.Scopes = p.Provider, p.ClientID, append([]string(nil), p.Scopes...)
 		v.HasClientSecret = p.ClientSecretFile != "" || p.ClientSecretEnv != ""
 		v.Custom = p.Provider == "" || p.Provider == "custom"
-		params, tpl, cerr := p.Contract(catalog)
-		if cerr == nil {
-			if v.ClientID == "" {
-				v.ClientID = params.ClientID
-			}
-			v.Hosts = tpl.Hosts
-			v.CanDevice = tpl.DeviceURL != "" && deviceExcluded(tpl, p.Scopes) == ""
-		} else {
+		var tpl oauth.Provider
+		var cerr error
+		if catErr != nil {
+			v.Error = "the OAuth contracts cannot be read: " + catErr.Error()
 			v.Hosts = append([]string(nil), p.Hosts...)
+			cerr = catErr
+		} else {
+			var params oauth.OAuthParams
+			params, tpl, cerr = p.Contract(catalog)
+			if cerr == nil {
+				if v.ClientID == "" {
+					v.ClientID = params.ClientID
+				}
+				v.Hosts = tpl.Hosts
+				v.CanDevice = tpl.DeviceURL != "" && deviceExcluded(tpl, p.Scopes) == ""
+			} else {
+				v.Hosts = append([]string(nil), p.Hosts...)
+			}
 		}
 		a.providers.custody.mu.Lock()
 		unconfirmed := a.providers.custody.unrevoked[n]
@@ -725,13 +734,20 @@ func profileState(path string, owned bool) (string, oauth.ProfileState) {
 	return "connected", st
 }
 
-func (a *App) providerViews() []dashboard.ProviderView {
+func (a *App) providerViews() ([]dashboard.ProviderView, error) {
 	catalog, err := a.oauthContracts()
 	if err != nil {
-		return nil
+		return nil, err
 	}
+	return providerViewsFrom(catalog), nil
+}
+
+func providerViewsFrom(catalog map[string]oauth.Provider) []dashboard.ProviderView {
 	var out []dashboard.ProviderView
 	for _, name := range oauth.ProviderNames(catalog) {
+		if name == broker.CustomContract {
+			continue
+		}
 		tpl, _ := oauth.ProviderTemplate(name, catalog)
 		pv := dashboard.ProviderView{Name: name, SignIn: tpl.SignIn, RedirectURI: tpl.RedirectURI, Hosts: tpl.Hosts, Device: tpl.DeviceURL != "", DeviceExcludes: tpl.DeviceScopesUnsupported}
 		svcs := make([]string, 0, len(tpl.Scopes))

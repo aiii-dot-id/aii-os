@@ -7,8 +7,16 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/interaction"
 	"github.com/aiii-dot-id/aii-os/internal/llm"
+	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
+
+type ownedFixtureTool struct {
+	*fixtureTool
+	owner any
+}
+
+func (o *ownedFixtureTool) DispatchOwner() any { return o.owner }
 
 func TestAStorePluginRefusedIsAFailedCallThatBringsItsLessons(t *testing.T) {
 	a, _ := promptCacheApp(t)
@@ -52,19 +60,14 @@ func TestAStorePluginRefusedIsAFailedCallThatBringsItsLessons(t *testing.T) {
 	}
 }
 
-// AN OPERATOR'S ACT IS HELD TO THE SAME WORD. An act the operator
-// confirmed whose operation answers, as a success, that it refused is not
-// "confirmed" and done: its tool result is recorded failed, the operator's
-// record says the operation refused, and the operator is told it was
-// refused. The plugin's words stay in the tool result, never the
-// operator's record (TestOperatorActFailureTextHasToolAuthorship).
 func TestAnOperatorActWhoseAnswerSaysRefusedIsRecordedRefused(t *testing.T) {
 	a := standingApp(t)
-	defer a.bgCancel()
-	a.toolReg.Register(&fixtureTool{name: "pl_fixture_store", run: func(context.Context) (tools.Result, error) {
+	defer stopAppBackground(t, a)
+	owner := &pluginhost.ActivePlugin{ID: "fixture", PackageHash: "sha256:refused-test"}
+	a.toolReg.Register(&ownedFixtureTool{owner: owner, fixtureTool: &fixtureTool{name: "pl_fixture_store", run: func(context.Context) (tools.Result, error) {
 		return tools.Result{Output: `{"stored":false,"refused":true}`, AnsweredRefused: true}, nil
-	}})
-	act := &pendingAct{ID: "refused-act", Plugin: "fixture", Tool: "pl_fixture_store", Operation: "store", Args: map[string]any{}}
+	}}})
+	act := &pendingAct{ID: "refused-act", Plugin: "fixture", Tool: "pl_fixture_store", Operation: "store", Args: map[string]any{}, Owner: owner, PackageHash: owner.PackageHash}
 	err := a.runAct(t.Context(), act, "confirmed")
 	if err == nil || !strings.Contains(err.Error(), "ran and was refused: "+actAnsweredRefused) {
 		t.Fatalf("the operator is told %v, want that the act was refused", err)

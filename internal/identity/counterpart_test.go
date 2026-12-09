@@ -2,6 +2,8 @@ package identity
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,7 +50,7 @@ func TestAPromiseNamesACounterpartTheRecordHolds(t *testing.T) {
 	// None held: said so.
 	before := lg.LastSeq()
 	_, err := promise("avery")
-	if err == nil || !strings.Contains(err.Error(), `counterpart_id "avery" names no relationship in your record, and you hold none yet; a promise is to someone you hold a relationship with.`) {
+	if err == nil || !strings.Contains(err.Error(), `counterpart_id names no relationship in your record, and you hold none yet; a promise is to someone you hold a relationship with.`) {
 		t.Fatalf("with no relationship held, the refusal is not in the approved words: %v", err)
 	}
 	if lg.LastSeq() != before {
@@ -59,9 +61,19 @@ func TestAPromiseNamesACounterpartTheRecordHolds(t *testing.T) {
 	mintRelationship(t, st, lg, kp, "rel_peer", "Pat", "peer", "peer")
 	before = lg.LastSeq()
 	_, err = promise("avery")
-	want := `counterpart_id "avery" names no relationship in your record. A promise is to someone you hold a relationship with; name them by its id. Yours: rel_test "Op" (your operator), rel_peer "Pat" (peer).`
+	want := `counterpart_id names no relationship in your record. A promise is to someone you hold a relationship with; name them by its id. You hold 2.`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refusal is not in the approved words\nwant: %s\ngot:  %v", want, err)
+	}
+	// The relationships held are the record's, kept apart from the host's
+	// sentence for the model's frame, the operator's first.
+	var kept *Apart
+	if !errors.As(err, &kept) || !slices.Equal(kept.Values, []string{"rel_test", "Op", "operator", "rel_peer", "Pat", "peer"}) ||
+		kept.Source != "relationships you hold, quoted, each id then its name and role, your operator's first" {
+		t.Fatalf("the relationships held are not kept apart: %+v", kept)
+	}
+	if strings.Contains(err.Error(), "avery") {
+		t.Fatalf("THE ID GIVEN IS IN THE HOST'S SENTENCE: %v", err)
 	}
 	if !strings.HasPrefix(err.Error(), "rejected_before_effect (counterpart_id): ") {
 		t.Fatalf("the refusal is not one before effect: %v", err)

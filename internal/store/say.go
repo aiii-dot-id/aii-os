@@ -62,10 +62,14 @@ func (s *Store) NewerFactCited(sessionID, promise, words string, since time.Time
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var ts, state string
-	err := s.db.QueryRow(`SELECT ts, COALESCE(json_extract(payload,'$.state'),'') FROM ledger WHERE type IN (?, ?) AND json_extract(payload,'$.id') = ? ORDER BY seq DESC LIMIT 1`,
-		string(ledger.EventIntentionStateChange), string(ledger.EventCommitmentStateChange), promise).Scan(&ts, &state)
+	var paused int
+	err := s.db.QueryRow(`SELECT ts, COALESCE(json_extract(payload,'$.state'),''), COALESCE(json_extract(payload,'$.paused'),0) FROM ledger WHERE type IN (?, ?) AND json_extract(payload,'$.id') = ? ORDER BY seq DESC LIMIT 1`,
+		string(ledger.EventIntentionStateChange), string(ledger.EventCommitmentStateChange), promise).Scan(&ts, &state, &paused)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
+	}
+	if state == "active" && paused != 0 {
+		state = "paused"
 	}
 	if err == nil && state != "" {
 		if t, perr := time.Parse(time.RFC3339Nano, ts); perr == nil && t.After(since) && namesState(words, state) {

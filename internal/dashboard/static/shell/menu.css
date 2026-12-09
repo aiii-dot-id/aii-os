@@ -26,7 +26,7 @@
 .c-menu__heading { margin:0; padding:0 var(--s-5) var(--s-2); font-family:var(--font-page); font-size:var(--t-md); line-height:var(--t-md-lh); font-weight:600; }
 .c-menu__keylist { display:grid; grid-template-columns:max-content 1fr; gap:var(--s-2) var(--s-4); margin:0; padding:var(--s-2) var(--s-5) var(--s-4); font-family:var(--font-page); font-size:var(--t-sm); line-height:var(--t-sm-lh); }
 .c-menu__keylist dd { margin:0; }
-@media (max-width: 767px) { .c-menu { width:calc(100vw - 2 * var(--gutter)); max-height:80vh; margin:var(--s-6) auto auto; } }
-@media (max-width: 767px), (hover: none) and (pointer: coarse) { .c-menu__esc, .c-menu__hint, .c-menu__keys { display:none; } .c-menu__foot .c-menu__note { margin-left:0; } }
+@media not all and (min-width: 768px) { .c-menu { width:calc(100vw - 2 * var(--gutter)); max-height:80vh; margin:var(--s-6) auto auto; } }
+@media not all and (min-width: 768px), (hover: none) and (pointer: coarse) { .c-menu__esc, .c-menu__hint, .c-menu__keys { display:none; } .c-menu__foot .c-menu__note { margin-left:0; } }
 @media (prefers-reduced-motion: no-preference) { .c-menu[open] { animation:c-menu-in .14s ease-out; } }
 @keyframes c-menu-in { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }

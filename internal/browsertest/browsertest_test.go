@@ -8,6 +8,33 @@ import (
 	"testing"
 )
 
+// IN A SCOPE WHERE NO BROWSER RUNS, THE FINDER REFUSES, LOUDLY. The runner
+// sets AII_TEST_BROWSERS=elsewhere in every scope but the browser scope; a
+// test that reaches Find there is one the selector missed, and it must fail
+// where it runs, not find a browser and drive it beside the load. Any other
+// value, or none, finds as before.
+func TestTheFinderRefusesWhereNoBrowserRuns(t *testing.T) {
+	refused := func() (msg string) {
+		defer func() {
+			if r := recover(); r != nil {
+				msg, _ = r.(string)
+			}
+		}()
+		Find(Chrome)
+		return ""
+	}
+	t.Setenv("AII_TEST_BROWSERS", Elsewhere)
+	if msg := refused(); !strings.Contains(msg, "AII_TEST_BROWSERS=elsewhere") || !strings.Contains(msg, Chrome) {
+		t.Fatalf("Find did not refuse where no browser runs: %q", msg)
+	}
+	for _, other := range []string{"", "here", "Elsewhere"} {
+		t.Setenv("AII_TEST_BROWSERS", other)
+		if msg := refused(); msg != "" {
+			t.Errorf("AII_TEST_BROWSERS=%q: Find refused: %q", other, msg)
+		}
+	}
+}
+
 // A BROWSER IS FOUND WHERE THE SYSTEM PUTS IT, AND A SEARCH THAT FINDS
 // NOTHING SAYS WHERE IT LOOKED. On PATH first, by each name the engine goes
 // by; then where this system's installers put it — a macOS application
@@ -180,5 +207,42 @@ func TestWebKitIsFoundOnlyWhenPlaywrightAndItsBuildAreThere(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if got, looked := Find(WebKit); got != "" || !strings.Contains(strings.Join(looked, "\n"), "node on PATH") {
 		t.Errorf("no node on PATH: found %q, looked %q", got, looked)
+	}
+}
+
+func TestParseEnginesNamedAndKnown(t *testing.T) {
+	for _, blank := range []string{"", " ", "\t", ",", " , , "} {
+		if got := ParseEngines(blank); len(got) != 0 {
+			t.Errorf("ParseEngines(%q) = %v, want empty", blank, got)
+		}
+	}
+	got := ParseEngines(" webkit-playwright , blink-chrome, blink-chrome , , gecko-firefox ")
+	want := []string{WebKit, Chrome, Firefox}
+	if len(got) != len(want) {
+		t.Fatalf("ParseEngines dedupe/order = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ParseEngines[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	t.Setenv("AII_BROWSER_ENGINES", "blink-chrome, webkit-playwright")
+	if named := Named(); len(named) != 2 || named[0] != Chrome || named[1] != WebKit {
+		t.Fatalf("Named() = %v, want [%s %s]", named, Chrome, WebKit)
+	}
+	known := KnownEngines()
+	for _, name := range known {
+		if !Known(name) {
+			t.Errorf("Known(%q) = false, want true", name)
+		}
+	}
+	known[0] = "mutated"
+	if !Known(Chrome) || Known("mutated") {
+		t.Errorf("KnownEngines slice mutation leaked into Known")
+	}
+	for _, bad := range []string{"", "webkit", "chrome", "safari", "blink-chrome "} {
+		if Known(bad) {
+			t.Errorf("Known(%q) = true, want false", bad)
+		}
 	}
 }

@@ -131,10 +131,7 @@ func (c *Client) chatGPTResponses(ctx context.Context, messages []Message, opts 
 	}
 	if !c.subscription {
 
-		req.MaxOutputTokens = c.maxOutputTokens
-		if req.MaxOutputTokens <= 0 {
-			req.MaxOutputTokens = DefaultMaxOutputTokens
-		}
+		req.MaxOutputTokens = c.effectiveMaxOutputTokens(ctx)
 	}
 	if opts.DisableTools {
 		req.ToolChoice = "none"
@@ -143,7 +140,7 @@ func (c *Client) chatGPTResponses(ctx context.Context, messages []Message, opts 
 		req.ToolChoice = "required"
 	}
 
-	effort, summary := c.effortPlan(), c.summaryPlan()
+	effort, summary := c.effortPlan, c.summaryPlan()
 	if effort.Sent || summary.Sent {
 		req.Reasoning = &respReasoning{Effort: effort.Wire, Summary: summary.Wire}
 	}
@@ -316,7 +313,11 @@ func readResponsesStream(r io.Reader, say func(string)) (*Response, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read response stream: %w", err)
+		read := fmt.Errorf("read response stream: %w", err)
+		if cutByTransport(err) {
+			return nil, &StreamFailure{Generated: generated, Transport: true, Err: read}
+		}
+		return nil, read
 	}
 	if limited.N == 0 {
 		return nil, fmt.Errorf("API response stream exceeds %d bytes", maxResponseBytes)

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -24,6 +25,8 @@ var schemaFS embed.FS
 const storeIdleConnections = 2
 
 type Store struct {
+	droppedAtOpen []SuccessorDrop
+
 	db *sql.DB
 
 	frozen frozenState
@@ -48,7 +51,8 @@ type Store struct {
 
 	reasoningSeen atomic.Bool
 
-	claimLimits map[string]int
+	claimLimitMu sync.RWMutex
+	claimLimits  map[string]int
 
 	readOnly               bool
 	historicalInteractions bool
@@ -115,23 +119,79 @@ func OpenForStartup(ctx context.Context, path string, head MirrorHead, source Ev
 }
 
 func openSchema(ctx context.Context, path string, head *MirrorHead, source EventSource, carry *CarryReport, startup bool) (*Store, error) {
-	if err := compressvfs.Register(); err != nil {
-		return nil, err
-	}
-	if dir := filepath.Dir(path); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0750); err != nil {
+	return openSchemaWithOpener(ctx, path, head, source, carry, startup, func(p string) (*sql.DB, error) {
+		if err := compressvfs.Register(); err != nil {
 			return nil, err
 		}
+		if dir := filepath.Dir(p); dir != "." && dir != "" {
+			if err := os.MkdirAll(dir, 0750); err != nil {
+				return nil, err
+			}
+		}
+		return sql.Open("sqlite", sqliteDSN(p)+"&vfs="+compressvfs.Name)
+	})
+}
+
+func openSchemaWithOpener(ctx context.Context, path string, head *MirrorHead, source EventSource, carry *CarryReport, startup bool, opener func(string) (*sql.DB, error)) (opened *Store, retErr error) {
+	var started time.Time
+	var processed uint64
+	completed := false
+	if startup {
+		started = time.Now()
+		var headSeq uint64
+		if head != nil {
+			headSeq = head.Seq
+		}
+		logsink.Info("store.start", "opening store and replaying verified record (head seq %d)", headSeq)
+		defer func() {
+			elapsed := time.Since(started).Round(time.Millisecond)
+			if completed && retErr == nil {
+				applied := processed
+				if head != nil {
+					applied = head.Seq
+				}
+				logsink.Info("store.end", "store open complete: %d record(s) applied in %s", applied, elapsed)
+				return
+			}
+			var outcome *SchemaFailure
+			if retErr != nil && errors.As(retErr, &outcome) {
+				switch outcome.Outcome {
+				case SchemaCommitted:
+					logsink.Warn("store.end", "store open failed (schema committed; readback verification failed; %d record(s) processed in %s)", processed, elapsed)
+					return
+				case SchemaUnknown:
+					logsink.Warn("store.end", "store open failed (commit outcome unknown; %d record(s) processed in %s)", processed, elapsed)
+					return
+				}
+			}
+			logsink.Warn("store.end", "store open failed (%d record(s) processed in %s)", processed, elapsed)
+		}()
 	}
-	db, err := sql.Open("sqlite", sqliteDSN(path)+"&vfs="+compressvfs.Name)
+	db, err := opener(path)
 	if err != nil {
 		return nil, err
 	}
+
+	defer func() {
+		if opened == nil {
+			_ = db.Close()
+		}
+	}()
 	db.SetMaxIdleConns(storeIdleConnections)
-	return prepareSchemaStore(ctx, db, head, source, carry, startup)
+	s, err := prepareSchemaStoreCount(ctx, db, head, source, carry, startup, &processed)
+	if err != nil {
+		return nil, err
+	}
+	sayIfFullSyncRefused(path)
+	completed = true
+	return s, nil
 }
 
 func prepareSchemaStore(ctx context.Context, db *sql.DB, head *MirrorHead, source EventSource, carry *CarryReport, startup bool) (*Store, error) {
+	return prepareSchemaStoreCount(ctx, db, head, source, carry, startup, nil)
+}
+
+func prepareSchemaStoreCount(ctx context.Context, db *sql.DB, head *MirrorHead, source EventSource, carry *CarryReport, startup bool, processed *uint64) (*Store, error) {
 	s := &Store{db: db, schemaReplay: source != nil, schemaStartup: startup}
 	raw, err := schemaFS.ReadFile("schema.sql")
 	if err != nil {
@@ -175,6 +235,7 @@ func prepareSchemaStore(ctx context.Context, db *sql.DB, head *MirrorHead, sourc
 		if e != nil {
 			return e
 		}
+		s.droppedAtOpen = rep.SuccessorDrops
 		notes = append(notes, rep.Lines()...)
 
 		notes = append(notes, s.ensureSidecars(rep.RebuildSidecars...)...)
@@ -207,7 +268,7 @@ func prepareSchemaStore(ctx context.Context, db *sql.DB, head *MirrorHead, sourc
 			return e
 		}
 		if source != nil {
-			if e := s.replayInTransaction(source, head); e != nil {
+			if e := s.replayInTransaction(source, head, processed); e != nil {
 				return e
 			}
 		}
@@ -261,7 +322,11 @@ func (e *MirrorReadError) Error() string {
 func (e *MirrorReadError) Unwrap() error { return e.Cause }
 
 func openPreparedStore(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", sqliteDSN(path)+"&vfs="+compressvfs.Name)
+	return openPreparedStoreWithDriver(path, "sqlite")
+}
+
+func openPreparedStoreWithDriver(path, driverName string) (*Store, error) {
+	db, err := sql.Open(driverName, sqliteDSN(path)+"&vfs="+compressvfs.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +345,7 @@ func openPreparedStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	sayIfFullSyncRefused(path)
 	return s, nil
 }
 
@@ -387,7 +453,9 @@ func sqliteDSN(path string) string {
 		"&_pragma=recursive_triggers(1)" +
 		"&_pragma=journal_mode(WAL)" +
 
-		"&_pragma=journal_size_limit(8388608)"
+		"&_pragma=journal_size_limit(8388608)" +
+
+		"&_pragma=fullfsync(1)"
 }
 
 func databaseURI(path string) string {
@@ -440,4 +508,8 @@ func (s *Store) MaxLedgerSeq() (uint64, error) {
 	var seq uint64
 	err := s.h().QueryRow("SELECT COALESCE(MAX(seq), 0) FROM ledger").Scan(&seq)
 	return seq, err
+}
+
+func (s *Store) DroppedSuccessors() []SuccessorDrop {
+	return append([]SuccessorDrop(nil), s.droppedAtOpen...)
 }

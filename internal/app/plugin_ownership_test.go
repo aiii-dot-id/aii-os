@@ -9,18 +9,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/sections"
 )
 
-// WHAT AN ACTIVATION REGISTERED IS WHAT IT TAKES BACK (platform review
-// of b7f8a6ad, F1). Every release of a package shares its id, on
-// purpose — so a teardown that names the id instead of the activation
-// reaches whatever answers under that id NOW: the successor of an
-// update, whose predecessor retires after the commit; or the release a
-// failed candidate did not replace. The platform's two probes are
-// adopted beside this file; these are the acceptance cases the finding
-// names: an ordinary update, a failed candidate's cleanup, a late Stop
-// repeated, the same package path, and the final uninstall — which must
-// still take the current owner's registration away. The installed list
-// (step 16b) follows the same owner.
-
 func ownedSection(id string) *sections.Section {
 	return &sections.Section{Decl: sections.Decl{ID: id}}
 }
@@ -43,7 +31,7 @@ func TestASectionRouteBelongsToTheActivationThatRegisteredIt(t *testing.T) {
 			}
 			return
 		}
-		// The installed list says the release that holds the id (step 16b).
+
 		if !listed || installed.version != want.Version {
 			t.Fatalf("%s: installed says %+v (listed %v), not %s", when, installed, listed, want.Version)
 		}
@@ -64,16 +52,12 @@ func TestASectionRouteBelongsToTheActivationThatRegisteredIt(t *testing.T) {
 	}
 	answers("first admission", first)
 
-	// A candidate that never served is stopped; what serves is untouched.
-	// It was built from the SAME PATH — an archive rewritten in place.
 	failed := &pluginhost.Activation{ID: id, Version: "0.2.0", Package: first.Package, Section: ownedSection(id), Asset: asset}
 	if _, err := h.Stop(ctx, failed); err != nil {
 		t.Fatal(err)
 	}
 	answers("after a failed candidate's cleanup", first)
 
-	// An ordinary update; the predecessor retires AFTER the commit, and
-	// is asked to more than once.
 	next := &pluginhost.Activation{ID: id, Version: "0.2.0", Package: "plugins/x/two.aiiospkg", Section: ownedSection(id), Asset: asset}
 	if err := h.Redirect(first, next); err != nil {
 		t.Fatal(err)
@@ -85,15 +69,12 @@ func TestASectionRouteBelongsToTheActivationThatRegisteredIt(t *testing.T) {
 		answers("after the predecessor's retirement", next)
 	}
 
-	// A successor that cannot be registered leaves the one that answers
-	// answering: the predecessor is not removed on the way to a refusal.
 	stale := &pluginhost.Activation{ID: id, Version: "0.3.0", Package: "plugins/x/three.aiiospkg", Section: ownedSection(id), Asset: asset}
 	if err := h.Redirect(first, stale); err == nil {
 		t.Fatal("a redirect from an activation that no longer holds the id was accepted")
 	}
 	answers("after a refused redirect", next)
 
-	// The final uninstall takes the current owner's registration away.
 	if _, err := h.Stop(ctx, next); err != nil {
 		t.Fatal(err)
 	}
@@ -123,12 +104,11 @@ func TestEventDeliveryBelongsToTheActivationThatStartedIt(t *testing.T) {
 	first := &pluginhost.ActivePlugin{ID: id, Subscriptions: subs}
 	next := &pluginhost.ActivePlugin{ID: id, Subscriptions: subs}
 	a.startSubscriber(first)
-	a.startSubscriber(next) // the commit: delivery changes hands
+	a.startSubscriber(next)
 	if owner() != next {
 		t.Fatal("the successor does not hold the id's delivery after the commit")
 	}
-	// The predecessor retires late, twice; a candidate that never served
-	// is stopped. Neither is the one delivering.
+
 	for _, leaving := range []*pluginhost.ActivePlugin{first, first, {ID: id, Subscriptions: subs}} {
 		if _, err := h.Stop(ctx, &pluginhost.Activation{ID: id, Plugin: leaving}); err != nil {
 			t.Fatal(err)
@@ -137,15 +117,14 @@ func TestEventDeliveryBelongsToTheActivationThatStartedIt(t *testing.T) {
 			t.Fatal("an activation that was not delivering took the delivery of the one that was")
 		}
 	}
-	// The final uninstall ends the owner's delivery.
+
 	if _, err := h.Stop(ctx, &pluginhost.Activation{ID: id, Plugin: next}); err != nil {
 		t.Fatal(err)
 	}
 	if owner() != nil {
 		t.Fatal("the uninstall left the delivery running")
 	}
-	// A successor that declares NO subscriptions still ends its
-	// predecessor's: one id names one subscriber, and the id is its now.
+
 	a.startSubscriber(first)
 	a.startSubscriber(&pluginhost.ActivePlugin{ID: id})
 	if owner() != nil {
@@ -159,8 +138,7 @@ func TestEveryPolicyInputMovesTheRevisionAndNothingElseDoes(t *testing.T) {
 	cfg.Plugins.Autoload = "T1"
 	rev := a.pluginPolicy(cfg, 1, false).Revision
 	for i := 0; i < 3; i++ {
-		// A rescan of an unchanged configuration asks nothing new — and
-		// so resets no retry budget.
+
 		if got := a.pluginPolicy(cfg, 1, false).Revision; got != rev {
 			t.Fatalf("reading the same configuration again moved the revision %d -> %d", rev, got)
 		}
@@ -170,6 +148,7 @@ func TestEveryPolicyInputMovesTheRevisionAndNothingElseDoes(t *testing.T) {
 		"the reserve":        func() { cfg.Plugins.Runtime.AdmissionMemoryReserveBytes = 1 << 30 },
 		"the budget":         func() { cfg.Plugins.Runtime.AdmissionMemoryBudgetBytes = 4 << 30 },
 		"the cap on starts":  func() { cfg.Plugins.Runtime.MaxConcurrentStarts = 2 },
+		"the device reserve": func() { cfg.Plugins.Runtime.AdmissionDeviceReserveBytes = map[string]int64{"vulkan": 2 << 30} },
 	} {
 		change()
 		pol := a.pluginPolicy(cfg, 1, false)

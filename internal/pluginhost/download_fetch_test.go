@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
@@ -91,3 +92,41 @@ func TestTheModelFetcherSaysWhoseFailureItIs(t *testing.T) {
 type refusingWriter struct{ err error }
 
 func (f *refusingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+// A RESUMED DOWNLOAD KEEPS ITS OWN RANGE ACROSS A REDIRECT TO ANOTHER ORIGIN
+// (EGRESS.redirect-referer): the shared client keeps none of the caller's
+// headers there, and this fetcher sets again the two it wrote itself.
+func TestAResumedDownloadKeepsItsRangeAcrossARedirect(t *testing.T) {
+	body := bytes.Repeat([]byte("y"), 64)
+	var got http.Header
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 5-%d/%d", len(body)-1, len(body)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(body[5:])
+	}))
+	t.Cleanup(cdn.Close)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, cdn.URL+"/blob?sig=MARK", http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+	allow := func(context.Context, string) error { return nil }
+	client := firewall.GuardedClient(5*time.Second, allow, nil)
+	var out bytes.Buffer
+	n, err := guardedFetchWith(t.Context(), allow, client, origin.URL+"/model?sig=MARK", 5, &out)
+	if err != nil || n != int64(len(body)-5) {
+		t.Fatalf("resumed fetch: %d byte(s), %v; want %d", n, err, len(body)-5)
+	}
+	if r := got.Get("Range"); r != "bytes=5-" {
+		t.Errorf("the other origin received Range %q, want bytes=5-", r)
+	}
+	if ua := got.Get("User-Agent"); ua != "AII-OS/1.0 (model acquisition)" {
+		t.Errorf("the other origin received User-Agent %q", ua)
+	}
+	if ref := got.Get("Referer"); ref != "" {
+		t.Errorf("the other origin received Referer %q", ref)
+	}
+	if client.CheckRedirect == nil {
+		t.Fatal("the shared client has no redirect check")
+	}
+}

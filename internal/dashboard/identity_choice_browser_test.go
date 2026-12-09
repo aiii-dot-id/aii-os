@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -11,9 +9,12 @@ func TestAPersonChoosesTheIdentitysFilesOnThePage(t *testing.T) {
 import { S } from './state.js';
 import { frames } from './ws.js';
 import { backupsHTML, wireBackups, applyBackups as receiveBackups, backupsReconnected } from './views/backups.js';
+import { morphHTML } from './dom.js';
 import { assert, run } from './__harness.js';
 const st = document.getElementById('settings-stack');
-S.renderBackups = () => { st.innerHTML = backupsHTML(); wireBackups(st); };
+// The view's real redraw: Settings draws Backups through dom.js's morph
+// (renderSettings, renderInto), never by its own innerHTML.
+S.renderBackups = () => { morphHTML(st, backupsHTML()); wireBackups(st); };
 const acts = a => frames.filter(f => f.type === 'backups' && f.backups.action === a);
 const applyBackups = reply => receiveBackups(reply, acts(reply.action).at(-1)?.request_id);
 const text = sel => (st.querySelector(sel) || { textContent: '' }).textContent;
@@ -43,10 +44,13 @@ run(async () => {
   document.getElementById('bk-choose').click();
   assert(acts('identity_choose').length === 0 && /Choose one file for the record/.test(text('[data-card="choice"] [data-said]')), 'a choice with no record was sent, or not said: ' + text('[data-card="choice"]'));
 
-  // A pick survives a redraw the page did not ask for.
-  document.getElementById('bk-pick-ledger_path-1').checked = true;
+  // A pick survives a redraw the page did not ask for. The person clicks
+  // the radio, which checks it and fires input and change.
+  const picked = document.getElementById('bk-pick-ledger_path-1');
+  picked.click();
   applyBackups({ action: 'status', view: view({ identity_choice: choice }) });
   assert(document.getElementById('bk-pick-ledger_path-1').checked, 'a redraw cleared the pick');
+  assert(document.getElementById('bk-pick-ledger_path-1') === picked && picked.isConnected, 'a redraw replaced the picked radio instead of keeping it');
   document.getElementById('bk-choose').click();
   assert(acts('identity_choose').length === 1 && JSON.stringify(acts('identity_choose')[0].backups.picked) === JSON.stringify({ ledger_path: '/home/ledger.jsonl', key_path: '/home/identity.sec' }), 'the act carries the picks: ' + JSON.stringify(acts('identity_choose')[0]));
 
@@ -55,7 +59,7 @@ run(async () => {
   assert(/Nothing was written/.test(text('[data-card="choice"] [data-said]')) && st.querySelector('#bk-choose'), 'a refusal is said where the person is looking');
 
   // Written: the restart is said until the socket is back.
-  document.getElementById('bk-pick-ledger_path-0').checked = true;
+  document.getElementById('bk-pick-ledger_path-0').click();
   document.getElementById('bk-choose').click();
   assert(acts('identity_choose').length === 2 && acts('identity_choose')[1].backups.picked.ledger_path === '/home/data/ledger.jsonl', 'the second choice is sent');
   applyBackups({ action: 'identity_choose', restarting: true });
@@ -118,8 +122,6 @@ run(async () => {
 	runPageInEnginesAtSize(t, page, identityChoiceModules(t), 375, 812)
 }
 
-// identityChoiceModules is what the choice card's page imports: the
-// shipped backups view, and the state, socket and helpers it reads.
 func identityChoiceModules(t *testing.T) map[string][]byte {
 	t.Helper()
 	modules := map[string][]byte{}

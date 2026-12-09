@@ -19,12 +19,22 @@ export function dashboardWarnHTML(host, tls) {
 }
 
 const WHO = 'who';
+function pendingBindHTML(c) {
+  const d = c && c.dashboard;
+  if (!d || !d.pending_addr) return '';
+  if (d.pending_error) {
+    return '<p class="settings-access__warn" data-pending-bind>' + esc(fill(W.pendingBindFailed, { addr: d.pending_addr, reason: d.pending_error })) + '</p>';
+  }
+  return '<p class="settings-access__hint" data-pending-bind>' + esc(fill(W.pendingBind, { addr: d.pending_addr })) + '</p>';
+}
+
 function whoHTML(c) {
   const here = isLoopbackHost(c.dashboard.host), busy = configBusy() ? ' disabled' : '';
-  const choice = (value, on, label, hint) => '<label class="settings-access__radio"><input type="radio" name="cfg-who" data-who="' + value + '"' + (on ? ' checked' : '') + busy + '><span class="settings-access__radio-words"><span>' + esc(label) + '</span><span class="settings-access__hint"' + (on ? ' id="who-hint"' : '') + '>' + esc(hint) + '</span></span></label>';
+  const choice = (value, on, label, hint) => '<label class="settings-access__radio"><input type="radio" name="cfg-who" data-who="' + value + '" data-authoritative' + (on ? ' checked' : '') + busy + '><span class="settings-access__radio-words"><span>' + esc(label) + '</span><span class="settings-access__hint"' + (on ? ' id="who-hint"' : '') + '>' + esc(hint) + '</span></span></label>';
   return '<section class="settings-access__part" data-who-part aria-describedby="who-hint"><h3 class="settings-access__h3">' + esc(W.who) + '</h3>' +
     '<fieldset class="settings-access__choices"><legend class="settings-access__legend">' + esc(W.who) + '</legend>' +
     choice('here', here, W.thisComputer, W.thisComputerHint) + choice('devices', !here, W.myDevices, W.myDevicesHint) + '</fieldset>' +
+    pendingBindHTML(c) +
     (here ? '' : '<p class="settings-access__warn" data-who-exposes>' + esc(W.exposesWarning) + '</p>') +
     '<p class="settings-access__said" data-who-said>' + configSaidHTML(WHO) + '</p></section>';
 }
@@ -67,7 +77,7 @@ export function localCodeHTML(secretsOK) {
       '<p class="settings-access__hint">It works once, for ' + esc(codeLifeSaid(localCode.seconds)) + ', and only for a browser on this machine or its own network.</p>';
   }
   if (localSaid) html += '<p class="settings-access__bad" data-local-code-said data-announce>' + esc(localSaid) + '</p>';
-  return html + '<div class="settings-access__acts"><button type="button" class="c-button c-button--quiet" data-local-code-act="make">' + (localCode ? esc(W.newCode) : 'Make a sign-in code for another browser') + '</button>' +
+  return html + '<div class="settings-access__acts"><button type="button" class="c-button c-button--quiet" data-local-code-act="make">' + (localCode ? esc(W.newCode) : 'Make an access code for another browser') + '</button>' +
     (localCode ? '<button type="button" class="c-button c-button--quiet" data-local-code-act="done">' + esc(W.done) + '</button>' : '') + '</div></div>';
 }
 export function forgetLocalCode() { localCode = null; localSaid = ''; }
@@ -129,7 +139,7 @@ export function rejectAccessCode(message, requestID) {
 export function directAddressesHTML(p) {
   const machine = p.machine_addresses || [], set = p.direct_addresses, named = set != null;
   const listed = [...new Set([...(set || []), ...machine])];
-  const pick = a => '<label class="settings-access__check"><input type="checkbox" data-route-addr value="' + esc(a) + '"' + ((set || []).includes(a) ? ' checked' : '') + '> ' +
+  const pick = a => '<label class="settings-access__check" data-key="route-addr-' + esc(a) + '"><input type="checkbox" data-route-addr value="' + esc(a) + '"' + ((set || []).includes(a) ? ' checked' : '') + '> ' +
     esc(a) + (machine.includes(a) ? '' : ' (not an address this machine reports)') + '</label>';
   return '<fieldset class="settings-access__choices" data-route-addresses><legend class="settings-access__h4">' + esc(W.addresses) + '</legend>' +
     '<p class="settings-access__hint">' + esc(W.addressesHint) + '</p>' +
@@ -168,24 +178,35 @@ function addressHTML(p, c) {
   } else if (p.status === 'claiming') {
     state = '<b>' + esc(p.name) + '</b> · ' + esc(fill(W.gettingCertificate, { origin: p.origin || p.name }));
   } else if (p.status === 'issued') {
-    state = bold(p.relay && p.relay_connected ? fill(W.addressLine, { origin: p.origin, relay: p.relay, date: day(p.renew_at) })
-      : p.relay ? fill(W.issued, { origin: p.origin, expires: day(p.not_after), renews: day(p.renew_at) }) + ' ' + fill(W.relayNotCarryingShort, { relay: p.relay, reason: p.relay_error || 'unknown' })
-      : fill(W.addressDirect, { origin: p.origin, date: day(p.renew_at) }));
-    hint = esc(say(W.addressHint, { origin: p.origin })).replace(esc(p.origin), m => '<a class="settings-access__link" href="' + m + '">' + m + '</a>');
+    const pendingAddr = c && c.dashboard && c.dashboard.pending_addr;
+    if (p.relay && p.relay_connected) {
+      state = bold(fill(W.addressLine, { origin: p.origin, relay: p.relay, date: day(p.renew_at) }));
+      hint = esc(say(W.addressHint, { origin: p.origin })).replace(esc(p.origin), m => '<a class="settings-access__link" href="' + m + '">' + m + '</a>');
+    } else if (p.relay) {
+      state = bold(fill(W.issued, { origin: p.origin, expires: day(p.not_after), renews: day(p.renew_at) }) + ' ' + fill(W.relayNotCarryingShort, { relay: p.relay, reason: p.relay_error || 'unknown' }));
+      hint = esc(say(W.addressHint, { origin: p.origin })).replace(esc(p.origin), m => '<a class="settings-access__link" href="' + m + '">' + m + '</a>');
+    } else if (pendingAddr) {
+      state = bold(fill(W.addressDirectPending, { origin: p.origin, addr: pendingAddr, date: day(p.renew_at) }));
+    } else {
+      state = bold(fill(W.addressDirect, { origin: p.origin, date: day(p.renew_at) }));
+      hint = esc(say(W.addressHint, { origin: p.origin })).replace(esc(p.origin), m => '<a class="settings-access__link" href="' + m + '">' + m + '</a>');
+    }
     if (p.can_move) {
       state += ' ' + esc(fill(W.zoneMoved, { zone: p.service_zone, old: p.zone }));
       control = button('move', fill(W.moveTo, { zone: p.service_zone }), false, false);
     }
   } else if (p.status === 'held') {
     state = bold(heldSaid(p));
+    hint = esc(W.publishedNamePublic);
   } else {
     state = bold(certificateFailedSaid(p));
+    hint = esc(W.publishedNamePublic);
     control = button('retry', W.retry, false, false);
   }
   const phone = S.stats && S.stats.hosted_on_phone ? '<p class="settings-access__hint" data-public-name-phone>' + esc(say(W.hostedOnPhone)) + '</p>' : '';
   return '<section class="settings-access__part" data-public-name-part aria-describedby="address-state"><h3 class="settings-access__h3">' + esc(W.address) + '</h3>' +
     '<p class="settings-access__line" id="address-state" data-public-name-state>' + state + '</p>' + phone +
-    (hint ? '<p class="settings-access__hint">' + hint + '</p>' : '') +
+    (hint ? '<p class="settings-access__hint" data-public-name-hint>' + hint + '</p>' : '') +
     (control ? '<div class="settings-access__acts">' + control + '</div>' : '') + '</section>';
 }
 
@@ -196,7 +217,7 @@ function listenHTML(c) {
     field('cfg-dhost', W.host, W.hostHint, c.dashboard.host) + field('cfg-dport', W.port, '', c.dashboard.port) +
     '<label class="settings-access__check"><input type="checkbox" id="cfg-dtls"' + (tls ? ' checked' : '') + '> ' + esc(W.https) + '</label>' +
     '<p class="settings-access__hint">' + esc(W.httpsHint) + '</p>' +
-    dashboardWarnHTML(c.dashboard.host, tls) +
+    '<div data-dwarn-slot>' + dashboardWarnHTML(c.dashboard.host, tls) + '</div>' +
     savebarHTML('dashboard', '', { label: W.saveListen }) + '</div>';
 }
 
@@ -240,7 +261,7 @@ export function wirePublicName(root) {
   const route = root.querySelector('#cfg-route'), move = root.querySelector('[data-route-move]');
   if (route && move) {
     const tell = () => { const o = route.selectedOptions[0]; move.textContent = (o && o.dataset.move) || ''; move.hidden = !move.textContent; };
-    route.addEventListener('change', tell);
+    route.onchange = tell;
     tell();
   }
   root.querySelectorAll('[data-public-name]').forEach(btn => { btn.onclick = () => {

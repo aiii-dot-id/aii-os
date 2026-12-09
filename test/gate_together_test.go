@@ -1,6 +1,7 @@
 package test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,10 +41,8 @@ func TestGateRunsItsReadOnlyStagesTogetherAndRecordsEachOne(t *testing.T) {
 		}
 	}
 	gate := func(evidence string, env ...string) (string, int) {
-		cmd := exec.Command("sh", "test/gate.sh")
-		cmd.Dir = root
-		cmd.Env = append(append(os.Environ(), "EVIDENCE_DIR="+evidence, "GATE_ONLY=selftest-together", "AII_GO="+goBin,
-			"AII_GATE_SELFTEST_DIR="+t.TempDir(), "AII_GATE_SELFTEST_FAILS="), env...)
+		cmd := gateCommand(t, context.Background(), root, gateTmpParent(t), append(append(os.Environ(), "EVIDENCE_DIR="+evidence, "GATE_ONLY=selftest-together", "AII_GO="+goBin,
+			"AII_GATE_SELFTEST_DIR="+t.TempDir(), "AII_GATE_SELFTEST_FAILS="), env...))
 		out, err := cmd.CombinedOutput()
 		code := 0
 		if ee, ok := err.(*exec.ExitError); ok {

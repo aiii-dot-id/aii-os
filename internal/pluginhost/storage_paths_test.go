@@ -303,3 +303,107 @@ func TestPluginStorageConcurrentUpgradeAndCancellation(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckContainedStorageDir(t *testing.T) {
+	const id = "id.example.contained"
+
+	t.Run("normal_root_admits_contained_leaf_and_rejects_linked_or_outside_leaf", func(t *testing.T) {
+		base := t.TempDir()
+		leaf := PluginStorageDir(base, id)
+		storageFixture(t, leaf, "normal-leaf")
+		if err := CheckContainedStorageDir(base, leaf); err != nil {
+			t.Fatalf("contained leaf under normal root rejected: %v", err)
+		}
+		if err := CheckContainedStorageDir(base, PluginStorageDir(base, "id.example.absent")); err != nil {
+			t.Fatalf("absent leaf under normal root rejected: %v", err)
+		}
+
+		external := filepath.Join(t.TempDir(), "external-leaf")
+		storageFixture(t, external, "keep-linked-leaf")
+		linkedLeaf := PluginStorageDir(base, "id.example.linked-leaf")
+		if err := atomicfile.LinkDir(external, linkedLeaf); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckContainedStorageDir(base, linkedLeaf); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("linked leaf under normal root: want ErrPermission, got %v", err)
+		}
+		assertStorage(t, external, "keep-linked-leaf")
+
+		outside := filepath.Join(t.TempDir(), "outside-dir")
+		storageFixture(t, outside, "keep-outside")
+		if err := CheckContainedStorageDir(base, outside); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("outside directory: want ErrPermission, got %v", err)
+		}
+		assertStorage(t, outside, "keep-outside")
+
+		absentOutside := filepath.Join(t.TempDir(), "absent-outside")
+		if err := CheckContainedStorageDir(base, absentOutside); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("absent outside destination under existing root: want ErrPermission, got %v", err)
+		}
+		absentBase := filepath.Join(t.TempDir(), "no-base-yet")
+		if err := CheckContainedStorageDir(absentBase, absentOutside); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("absent outside destination under absent base: want ErrPermission, got %v", err)
+		}
+		if err := CheckContainedStorageDir(absentBase, PluginStorageDir(absentBase, id)); err != nil {
+			t.Fatalf("absent child under absent base should pass: %v", err)
+		}
+		emptyBase := t.TempDir()
+		if err := CheckContainedStorageDir(emptyBase, absentOutside); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("absent outside destination under absent .by-id: want ErrPermission, got %v", err)
+		}
+		if err := CheckContainedStorageDir(emptyBase, PluginStorageDir(emptyBase, id)); err != nil {
+			t.Fatalf("absent child under absent .by-id should pass: %v", err)
+		}
+
+		blocker := filepath.Join(base, ".by-id", "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckContainedStorageDir(base, filepath.Join(blocker, "leaf")); err == nil {
+			t.Fatal("unreadable/ENOTDIR child under .by-id returned nil")
+		}
+	})
+
+	t.Run("linked_by_id_root_fails_closed_and_preserves_external_data", func(t *testing.T) {
+		base := t.TempDir()
+		externalRoot := filepath.Join(t.TempDir(), "external-by-id")
+		externalLeaf := filepath.Join(externalRoot, PluginStorageLeaf(id))
+		storageFixture(t, externalLeaf, "operator-external-data")
+		if err := atomicfile.LinkDir(externalRoot, filepath.Join(base, ".by-id")); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckContainedStorageDir(base, PluginStorageDir(base, id)); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("linked .by-id root with existing leaf: want ErrPermission, got %v", err)
+		}
+		if err := CheckContainedStorageDir(base, PluginStorageDir(base, "id.example.absent")); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("linked .by-id root with absent leaf: want ErrPermission, got %v", err)
+		}
+		assertStorage(t, externalLeaf, "operator-external-data")
+	})
+
+	t.Run("linked_base_and_setaside_root_fail_closed", func(t *testing.T) {
+		externalBase := filepath.Join(t.TempDir(), "external-base")
+		storageFixture(t, PluginStorageDir(externalBase, id), "keep-base-target")
+		linkedBase := filepath.Join(t.TempDir(), "linked-base")
+		if err := atomicfile.LinkDir(externalBase, linkedBase); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckContainedStorageDir(linkedBase, PluginStorageDir(linkedBase, id)); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("linked base: want ErrPermission, got %v", err)
+		}
+		assertStorage(t, PluginStorageDir(externalBase, id), "keep-base-target")
+
+		base := t.TempDir()
+		externalSetAside := filepath.Join(t.TempDir(), "external-setaside")
+		bucket := id + "@setaside-test"
+		externalBucket := filepath.Join(externalSetAside, PluginStorageLeaf(bucket))
+		storageFixture(t, externalBucket, "keep-setaside-target")
+		if err := atomicfile.LinkDir(externalSetAside, filepath.Join(base, ".setaside")); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckContainedNamespaceDir(base, ".setaside", PluginSetAsideDir(base, bucket)); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("linked .setaside root: want ErrPermission, got %v", err)
+		}
+		assertStorage(t, externalBucket, "keep-setaside-target")
+	})
+}

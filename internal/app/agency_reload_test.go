@@ -280,9 +280,10 @@ func TestSafeTakesNoAgencyFromAReload(t *testing.T) {
 	t.Run("live, then SAFE", func(t *testing.T) {
 		a, _ := liveThenSafe(t, t.TempDir(), "https://127.0.0.1:1")
 		defer stopApp(t, a)
+		held := agencyHeld(a)
 		raise(t, a)
-		if got := agencyHeld(a); got.Depth != 5 || got.Parallel != 5 {
-			t.Fatalf("rig: a live identity in SAFE takes a reload's agency, and holds %+v", got)
+		if got := agencyHeld(a); got != held {
+			t.Fatalf("a reload moved runtime SAFE's agency: %+v -> %+v", held, got)
 		}
 		spawn(t, a)
 		var frozen *store.FrozenError

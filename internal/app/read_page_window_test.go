@@ -14,6 +14,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/limits"
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
+	"github.com/aiii-dot-id/aii-os/internal/untrusted"
 )
 
 func TestAReadPageFitsTheWindowItIsShownIn(t *testing.T) {
@@ -55,6 +56,12 @@ func TestAReadPageFitsTheWindowItIsShownIn(t *testing.T) {
 					}
 				}
 				result = strings.TrimPrefix(result, notUTF8Note+"\n")
+
+				open, page, _ := strings.Cut(result, "\n")
+				if !strings.HasPrefix(open, untrusted.Open+" source: file ") {
+					t.Fatalf("the page is not inside a boundary naming its file: %.160q", result)
+				}
+				result = page
 				if strings.HasPrefix(result, "[output truncated") || !strings.HasPrefix(result, "     1\t") {
 					t.Fatalf("THE LOOP CUT THE PAGE'S HEAD: the model was not shown line 1 first: %.160q", result)
 				}

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -12,7 +10,7 @@ func TestAFreshLoadAtTheRecordDrawsAboutsHead(t *testing.T) {
 	s, _, _ := recordBrowserFixture(t)
 	// A born identity, so the page draws About's head; the record is the fixture's.
 	s.currentHandler().GetStats = func() (*StatsResponse, error) {
-		return &StatsResponse{Name: "Mira", LedgerSeq: 11, LifetimeTicks: 24}, nil
+		return &StatsResponse{Born: true, Name: "Mira", LedgerSeq: 11, LifetimeTicks: 24}, nil
 	}
 	// Its mark counts the hours lived together in the pulse a live host answers with.
 	s.currentHandler().GetConfig = func() *ConfigState { return &ConfigState{Cognition: CognitionConfigState{PulseSeconds: 300}} }

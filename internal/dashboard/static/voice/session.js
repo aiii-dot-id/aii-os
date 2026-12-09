@@ -26,6 +26,9 @@ export const playback = new Playback({
   onSound: () => S.renderMarks?.(),
   report: r => { if (sendJSON) sendJSON({ type: 'voice_session', voice: { action: 'playback', playback: r } }); },
   onUnresolved: (stream, reason) => toast('The engine did not accept the playback receipt for this reply' + (reason ? ' (' + reason + ')' : '') + '; its drain cannot be reported as clean.'),
+  onUnheard: (stream, rendered) => toast(rendered > 0
+    ? 'Their spoken reply was cut short: this browser turned the page\'s sound off.'
+    : 'Their spoken reply was not played: this browser kept the page\'s sound off.'),
 });
 if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) playback.resume(); });
@@ -59,6 +62,10 @@ export function sessionState(st) {
   const byHandLane = !!(head && head.gesture);
   if (refusedSpeaker) { V.speakerRefusedAt = Date.now(); V.speakerRefusedWhy = (st.reason || '').trim(); }
   if (st && st.state === 'open' && head && head.mode === 'output') { V.speakerRefusedAt = 0; V.speakerRefusedWhy = ''; }
+  if (st && st.state === 'closed') {
+    if (st.session_id && playback.sessionID && st.session_id !== playback.sessionID) { render(); return; }
+    playback.closed(st.session_id);
+  }
   if (head) head.onState(st || {});
   if (st && st.state === 'open') { inputEndedWhy = ''; playback.reset(st.session_id, head ? head.rate : 0, head ? head.channels : 1); }
   if (st && st.state === 'input_complete') engineClosedInput(st);
@@ -125,6 +132,14 @@ export function voiceEvent(ev) {
     el.classList.add('provisional'); el.classList.remove('failed');
     el.hidden = false;
     renderConverse();
+    return;
+  }
+  if (t === 'host_fault') {
+    const of = ev.session_id ? 'this voice session' : 'the speech engine';
+    el.textContent = 'The host stopped listening to ' + of + (ev.reason ? ': ' + ev.reason : '') + '.';
+    el.classList.remove('provisional');
+    el.classList.add('failed');
+    el.hidden = false;
     return;
   }
   if (t === 'failed' || t === 'failure') {

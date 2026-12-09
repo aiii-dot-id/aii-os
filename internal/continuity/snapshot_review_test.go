@@ -163,40 +163,38 @@ func TestACrashedPassesWorkingSetIsSweptAtANormalBootAndOnlyThere(t *testing.T) 
 	}
 }
 
-// THE SET IS DURABLE BEFORE THE NAME THAT PUBLISHES IT. A sync cannot be
-// seen from outside; when it is asked for can. The snapshot's own
-// directory is synced while it is still the working set — before the
-// rename — and the parent after it.
-func TestThePlaintextSetIsSyncedBeforeItIsPublished(t *testing.T) {
-	a, _, _ := maintApp(t)
+// The encrypted file is synced by escrow.EncryptSnapshot before announcing
+// this step. Then the verified name becomes visible and its parent is synced.
+func TestTheCiphertextIsFinishedBeforeThePublishedDirectoryIsSynced(t *testing.T) {
+	a, _, _ := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
-
 	var order []string
+	a.continuity.SnapshotStep = func(step string) {
+		if path, ok := strings.CutPrefix(step, "encrypted:"); ok {
+			if filepath.Dir(path) != dir || !strings.HasSuffix(path, ".tmp") {
+				t.Fatalf("unexpected ciphertext staging: %s", path)
+			}
+			if kept, _ := keptSnapshots(dir); len(kept) != 0 {
+				t.Fatal("already published")
+			}
+			order = append(order, "ciphertext")
+		}
+	}
 	a.continuity.SyncDir = func(path string) error {
-		switch {
-		case strings.Contains(filepath.Base(path), SnapshotWorkPrefix):
-			published := 0
-			for _, n := range dirNames(t, dir) {
-				if backupSeqRe.MatchString(n) {
-					published++
-				}
+		if path == dir {
+			kept, _ := keptSnapshots(dir)
+			if len(kept) != 1 || !kept[0].Encrypted {
+				t.Fatalf("at sync: %+v", kept)
 			}
-			if published != 0 {
-				t.Errorf("the working set was synced AFTER a snapshot was already published")
-			}
-			order = append(order, "set")
-		case path == dir:
 			order = append(order, "parent")
 		}
 		return atomicfile.SyncDir(path)
 	}
-	defer func() { a.continuity.SyncDir = nil }()
-
 	if _, err := a.continuity.takeSnapshot(t.Context(), cfg, dir, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(order, ","); got != "set,parent" {
-		t.Fatalf("syncs were asked for in the order %q, want the set and then the parent", got)
+	if strings.Join(order, ",") != "ciphertext,parent" {
+		t.Fatalf("publication order: %v", order)
 	}
 }

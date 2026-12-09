@@ -3,10 +3,14 @@
 package tools
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -461,7 +465,7 @@ func TestShellStatusSeamHasNoStrayCR(t *testing.T) {
 // catches a regression that removes the flags.
 func TestShellLaunchHidesConsoleWindow(t *testing.T) {
 	cmd := exec.Command("powershell.exe")
-	prepareTree(cmd)
+	prepareTree(cmd, nil)
 	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow {
 		t.Fatal("shell launch does not hide its console window")
 	}
@@ -658,5 +662,176 @@ func TestTheSettingOffStartsTheShellAsBefore(t *testing.T) {
 	on := &ShellTool{windowsUTF8: func() bool { return true }}
 	if !strings.Contains(on.Description(), shellRelayDescription) || shellRelayDescription == "" {
 		t.Errorf("on, the description does not name the relay's variables: %q", on.Description())
+	}
+}
+
+const shellJobHelperEnv = "AII_TOOLS_WIN_JOB_HELPER"
+
+func TestHelperShellJobSleep(t *testing.T) {
+	if os.Getenv(shellJobHelperEnv) != "1" {
+		return
+	}
+	_, _ = fmt.Fprintln(os.Stdout, "ready")
+	_, _ = io.ReadAll(os.Stdin)
+}
+
+func queryShellJobInfoPinnedForTest[T any](job windows.Handle, class uint32) (T, error) {
+	var out T
+	var retLen uint32
+	var pinner runtime.Pinner
+	pinner.Pin(&out)
+	pinner.Pin(&retLen)
+	defer pinner.Unpin()
+
+	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryInformationJobObject")
+	if err := proc.Find(); err != nil {
+		return out, err
+	}
+	wantLen := uint32(unsafe.Sizeof(out))
+	r1, _, lastErr := proc.Call(
+		uintptr(job),
+		uintptr(class),
+		uintptr(unsafe.Pointer(&out)),
+		uintptr(wantLen),
+		uintptr(unsafe.Pointer(&retLen)),
+	)
+	if r1 == 0 {
+		if lastErr == nil || lastErr == windows.Errno(0) {
+			return out, syscall.EINVAL
+		}
+		return out, lastErr
+	}
+	if retLen != wantLen {
+		return out, fmt.Errorf("QueryInformationJobObject(class=%d) wrote %d bytes, want %d", class, retLen, wantLen)
+	}
+	return out, nil
+}
+
+//go:noinline
+func runAtShellJobStackDepth(depth int, fn func() error) error {
+	var pad [64]byte
+	pad[0] = byte(depth)
+	if depth <= 0 {
+		if pad[0] == 0xff {
+			return nil
+		}
+		return fn()
+	}
+	return runAtShellJobStackDepth(depth-1, fn)
+}
+
+func TestShellTreeJoinSetsKillOnCloseJobLimit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type shellJobAccounting struct {
+		UserTime, KernelTime, PeriodUserTime, PeriodKernelTime           int64
+		PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses uint32
+	}
+	for _, depth := range []int{0, 16, 32, 48, 64} {
+		t.Run(fmt.Sprintf("depth_%d", depth), func(t *testing.T) {
+			cmd := exec.Command(exe, "-test.run=^TestHelperShellJobSleep$", "-test.count=1")
+			cmd.Env = append(os.Environ(), shellJobHelperEnv+"=1")
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				_ = stdin.Close()
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				_ = stdin.Close()
+				t.Fatal(err)
+			}
+			waitDone := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(waitDone)
+			}()
+			t.Cleanup(func() {
+				_ = stdin.Close()
+				select {
+				case <-waitDone:
+					return
+				case <-time.After(5 * time.Second):
+				}
+				_ = cmd.Process.Kill()
+				select {
+				case <-waitDone:
+				case <-time.After(2 * time.Second):
+				}
+			})
+
+			readyCh := make(chan error, 1)
+			go func() {
+				sc := bufio.NewScanner(stdout)
+				for sc.Scan() {
+					if strings.TrimSpace(sc.Text()) == "ready" {
+						readyCh <- nil
+						return
+					}
+				}
+				if err := sc.Err(); err != nil {
+					readyCh <- err
+					return
+				}
+				readyCh <- io.EOF
+			}()
+			select {
+			case err := <-readyCh:
+				if err != nil {
+					t.Fatalf("helper readiness: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for shell job helper")
+			}
+
+			var job windows.Handle
+			joinErrCh := make(chan error, 1)
+			go func() {
+				joinErrCh <- runAtShellJobStackDepth(depth, func() error {
+					h, jerr := (&shellTree{}).join(uint32(cmd.Process.Pid))
+					job = h
+					return jerr
+				})
+			}()
+			if err := <-joinErrCh; err != nil {
+				t.Fatalf("shellTree.join at depth %d: %v", depth, err)
+			}
+			jobClosed := false
+			t.Cleanup(func() {
+				if !jobClosed && job != 0 {
+					_ = windows.CloseHandle(job)
+				}
+			})
+
+			info, err := queryShellJobInfoPinnedForTest[windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION](job, windows.JobObjectExtendedLimitInformation)
+			if err != nil {
+				t.Fatalf("readback extended limits: %v", err)
+			}
+			if info.BasicLimitInformation.LimitFlags&windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0 {
+				t.Fatalf("shell job limits %#x missing JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", info.BasicLimitInformation.LimitFlags)
+			}
+			acct, err := queryShellJobInfoPinnedForTest[shellJobAccounting](job, windows.JobObjectBasicAccountingInformation)
+			if err != nil {
+				t.Fatalf("readback job accounting: %v", err)
+			}
+			if acct.ActiveProcesses != 1 {
+				t.Fatalf("joined live helper ActiveProcesses = %d, want 1", acct.ActiveProcesses)
+			}
+
+			jobClosed = true
+			if err := windows.CloseHandle(job); err != nil {
+				t.Fatalf("close shell job handle: %v", err)
+			}
+			select {
+			case <-waitDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("joined helper survived closing a KILL_ON_JOB_CLOSE job handle")
+			}
+		})
 	}
 }

@@ -134,8 +134,8 @@ func TestBeliefTrailReadsTheRealRecord(t *testing.T) {
 	if trail.Belief.Statement != "the sky is blue" {
 		t.Errorf("statement = %q, want the words the record holds", trail.Belief.Statement)
 	}
-	if trail.Belief.Confidence != 0.82 {
-		t.Errorf("confidence = %v, want 0.82", trail.Belief.Confidence)
+	if c := trail.Belief.Confidence; c == nil || *c != 0.82 {
+		t.Errorf("confidence = %v, want 0.82", c)
 	}
 	if trail.Belief.Archived {
 		t.Error("a live belief was reported archived")

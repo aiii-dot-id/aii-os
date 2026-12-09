@@ -313,6 +313,11 @@ func DetailRead(r ReadRequest, raw []byte) (*ReadResult, error) {
 
 func Served(r Record) Record {
 	r.Details.ExitStatus = nil
+	if p := r.Details.Project; p != nil && p.By != "" {
+		served := *p
+		served.By = ""
+		r.Details.Project = &served
+	}
 	if w := r.Details.Work; w != nil {
 		served := *w
 		served.Promise, served.ResumesOn, served.Under, served.Met = nil, nil, "", ""

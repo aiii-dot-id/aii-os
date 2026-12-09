@@ -31,22 +31,23 @@ func (e *IncompleteInstallError) Error() string {
 
 func (e *IncompleteInstallError) Unwrap() error { return e.Cause }
 
-func noteIncomplete(tgt target, pend updatePending) {
+func noteIncomplete(tgt target, pend updatePending) error {
 	if tgt.incomplete == "" || pend.NewSHA256 == "" || len(pend.Beside) > 0 {
-		return
+		return nil
 	}
 	if platform, _ := hostTarget(); len(installedBeside(platform)) == 0 {
-		return
+		return nil
 	}
 	raw, err := json.Marshal(incompleteInstall{NewSHA256: pend.NewSHA256, At: time.Now().UTC()})
 	if err == nil {
 		err = writeFileAtomic(tgt.incomplete, raw, 0o644)
 	}
 	if err != nil {
-		logsink.Warn("updates.error", "this boot could not note that the update installed aii alone (%v) — the files beside it stay the earlier release's until the next update", err)
-		return
+		logsink.Warn("updates.error", "this boot could not note that the update installed aii alone (%v) — the companion installation was not scheduled", err)
+		return err
 	}
 	logsink.Info("updates.decision", "the update that brought this program installed aii alone — what its release ships beside it is completed at the next check")
+	return nil
 }
 
 func (c *Checker) completeIfIncomplete(ctx context.Context) {
@@ -100,8 +101,8 @@ func (c *Checker) completeInstall(ctx context.Context, exePath string) error {
 	fail := func(format string, args ...any) error {
 		return &IncompleteInstallError{Version: current, Cause: fmt.Errorf(format, args...)}
 	}
-	root := c.platformRoot()
-	if root == nil {
+	list, pinned, ok := c.platformTrust()
+	if !ok {
 		return fail("no platform_release root is pinned, so nothing can be verified")
 	}
 	own := c.ownRelease
@@ -113,11 +114,11 @@ func (c *Checker) completeInstall(ctx context.Context, exePath string) error {
 		return fail("the release %s could not be read: %w", current, err)
 	}
 	name := assetName(current)
-	archiveURL, sigURL, err := findAssets(release, name, SigAssetName(name))
+	archiveURL, sigURL, delegated, err := findReleaseAssets(release, name)
 	if err != nil {
 		return fail("the release %s does not carry this platform's archive: %w", current, err)
 	}
-	archive, _, err := c.verifiedArchive(ctx, tgt, release, archiveURL, sigURL, name, current, root)
+	archive, _, err := c.verifiedArchive(ctx, tgt, release, archiveURL, sigURL, delegated, name, current, list, pinned)
 	if err != nil {
 		return fail("%w", err)
 	}

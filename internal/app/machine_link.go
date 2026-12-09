@@ -59,10 +59,7 @@ func (a *App) startMachineLink(ctx context.Context, cfg Config) {
 
 		opts.Relaunch = accountRelaunch()
 
-		opts.ServerImage = func() string {
-			p, _, _ := install.MachineRegistration()
-			return p
-		}
+		opts.ServerImage = install.RegisteredMachineImage
 	}
 	c := machine.NewClient(opts)
 	a.machine.client.Store(c)
@@ -100,6 +97,8 @@ func (a *App) machineView() *dashboard.MachineView {
 		for _, m := range s.Missing {
 			v.Missing = append(v.Missing, m.Error())
 		}
+		v.FloorNotRead = c.Covers(machine.NeederPlugin("the disk floor"), []string{machine.MsgNeedDiskFloor}) != nil &&
+			diskFloorOf(a.configSnapshot()) != (pluginhost.DiskFloor{Percent: pluginhost.DefaultDiskFloorPercent, CapBytes: pluginhost.DefaultDiskFloorCapBytes})
 	case machine.StateRefused:
 		if s.Refusal != nil {
 			v.Reason, v.Remedy = s.Refusal.Message, s.Refusal.Remedy
@@ -107,6 +106,9 @@ func (a *App) machineView() *dashboard.MachineView {
 	case machine.StateDown:
 		v.Reason, v.Failing = s.Error, s.Failing
 		v.Remedy = a.machineRemedy()
+		if s.Remedy != "" {
+			v.Remedy = s.Remedy
+		}
 		if s.StartError != "" {
 			v.Remedy = "this identity could not start it: " + s.StartError
 		}
@@ -125,15 +127,19 @@ func (a *App) machineRemedy() string {
 	if cfg.Machine.Dir != "" {
 		return "this slot links to a development service; start it with: aii machine -dir " + cfg.Machine.Dir
 	}
+	_, registered, err := install.MachineRegistration()
+	if err != nil {
+		return fmt.Sprintf("its registration on this account could not be read: %v", err)
+	}
 	if machine.RelaunchesService {
 		return "this identity starts it again within seconds; if it does not, register it from the installed program: aii machine register"
+	}
+	if registered {
+		return "its service manager restarts it; to start it now: " + install.MachineStartCommand()
 	}
 	slot := "<slot>"
 	if wd, err := os.Getwd(); err == nil {
 		slot = filepath.Base(wd)
-	}
-	if _, registered, err := install.MachineRegistration(); err == nil && registered {
-		return "its service manager restarts it; to start it now: " + install.MachineStartCommand()
 	}
 	return "it is not registered on this account: run aii register " + slot + " from the installed program, or aii machine register"
 }

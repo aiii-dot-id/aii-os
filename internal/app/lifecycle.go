@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +39,12 @@ func (a *App) runBackground(run func()) bool {
 	a.bgWG.Add(1)
 	go func() {
 		defer a.bgWG.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				logsink.Error("boot.error", "background task panicked: %v\n%s", r, debug.Stack())
+				panic(r)
+			}
+		}()
 		run()
 	}()
 	return true
@@ -77,7 +85,11 @@ func (a *App) StartEmbedded() (err error) {
 }
 
 func (a *App) claimBeforeStart() (release func(), err error) {
-	return a.claimIdentity(filepath.Dir(a.configSnapshot().Identity.LedgerPath))
+	if a.identityClaim != nil {
+		return func() {}, nil
+	}
+	cfg := a.configSnapshot()
+	return a.claimStartup(filepath.Dir(cfg.Identity.LedgerPath), cfg.Identity.DBPath)
 }
 
 func (a *App) prepareStart() (release func(), err error) {
@@ -90,6 +102,8 @@ func (a *App) prepareStart() (release func(), err error) {
 		return nil, took.refusedAfter(err)
 	}
 
+	sayLayout := a.moveOldLayoutAtStart()
+
 	home, herr := filepath.Abs(filepath.Dir(a.cfg.Identity.LedgerPath))
 	if herr != nil {
 		home = filepath.Dir(a.cfg.Identity.LedgerPath)
@@ -100,12 +114,14 @@ func (a *App) prepareStart() (release func(), err error) {
 	}
 
 	if err := a.installLogSink(); err != nil {
+		sayLayout()
 		release()
 		return nil, err
 	}
 	logsink.Info("boot.start", "Identity home: %s (config %s)", home, cfgPath)
 
 	logsink.Info("boot.start", "Boot identity: AII OS v%s (build %s)", VersionString(), BuildIdentity())
+	sayLayout()
 
 	return release, nil
 }
@@ -121,8 +137,16 @@ func (a *App) DashboardURL() string {
 	return local + "/"
 }
 
-func (a *App) SubscribeForegroundNeed(fn func(needed bool, reason string)) {
+func (a *App) SubscribeForegroundNeed(fn func(needed bool, reason string, need uint64)) {
 	a.fg.Subscribe(fn)
+}
+
+func (a *App) ReportForegroundOSState(kind, detail string, need uint64) error {
+	return a.fg.ReportOSState(kind, detail, need)
+}
+
+func (a *App) ForegroundOSState() string {
+	return a.fg.OSState()
 }
 
 func (a *App) TimeWake() {
@@ -182,6 +206,10 @@ func (a *App) seedHomeDocs() {
 
 func (a *App) Run() {
 
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigChan)
+
 	if _, err := a.prepareStart(); err != nil {
 		log.Fatalf("Startup failed: %v", err)
 	}
@@ -211,15 +239,23 @@ func (a *App) Run() {
 		}
 	}
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	select {
-	case <-sigChan:
-	case <-stopCh:
-	case <-a.restartCh:
-	}
+	waitForRunStop(sigChan, stopCh, a.restartCh)
 
 	leaveAfterShutdown(a.Shutdown(context.Background()), a.restarting.Load(), relaunch, os.Exit)
+}
+
+func waitForRunStop(sigChan <-chan os.Signal, stopCh, restartCh <-chan struct{}) os.Signal {
+	select {
+	case sig := <-sigChan:
+		if sig != nil {
+			logsink.Info("boot.end", "stop signal received: %s", sig.String())
+		}
+		return sig
+	case <-stopCh:
+		return nil
+	case <-restartCh:
+		return nil
+	}
 }
 
 func leaveAfterShutdown(teardown error, restart bool, relaunch func(teardownFailed bool), exit func(int)) {
@@ -238,13 +274,31 @@ func leaveAfterShutdown(teardown error, restart bool, relaunch func(teardownFail
 }
 
 func (a *App) Restart() error {
+	a.restartWith(nil)
+	return nil
+}
+
+func (a *App) restartWith(prepare func()) {
 	a.restartOnce.Do(func() {
+		if prepare != nil {
+			prepare()
+		}
 		a.restarting.Store(true)
 		if a.restartCh != nil {
 			close(a.restartCh)
 		}
 	})
-	return nil
+}
+
+func (a *App) restartBySelf(why string, prepare func()) {
+	a.mode.mu.RLock()
+	safe, trigger := a.mode.mode == ModeSafe, a.mode.trigger
+	a.mode.mu.RUnlock()
+	if safe && !safePostures[trigger].degraded && trigger != safeCouldNotStart && trigger != safeKeyMissing {
+		logsink.Error("boot.refusal", "a restart nobody asked for was refused: SAFE holds for a finding that only the operator's restart leaves (%s)", why)
+		return
+	}
+	a.restartWith(prepare)
 }
 
 type ShutdownPending struct{ Cause error }
@@ -299,13 +353,32 @@ func (a *App) endLeftJobs(reg *tools.Registry, category string) {
 	if reg == nil {
 		return
 	}
-	ended, err := reg.EndLeftJobs(a.stopDrain())
-	if ended > 0 {
-		logsink.Info(category, "ended what the shell had left running: %d job(s)", ended)
+	rep, err := reg.EndLeftJobs(a.stopDrain())
+	for _, line := range leftJobsLines(rep, runtime.GOOS) {
+		logsink.Info(category, "%s", line)
 	}
 	if err != nil {
-		logsink.Warn(category, "a job the shell left running could not be ended and runs on: %v", err)
+		logsink.Warn(category, "%d group(s) the shell left running could not be sent KILL and are held: %v", rep.Unended, err)
 	}
+}
+
+func leftJobsLines(rep tools.LeftJobsReport, goos string) []string {
+	var lines []string
+	if sent := rep.ReadEmpty + rep.ShowMember + rep.NotKnown; sent > 0 {
+		lines = append(lines, fmt.Sprintf("sent KILL to the groups the shell had left running: %d read with no live member after, %d still showing a member, %d not known", rep.ReadEmpty, rep.ShowMember, rep.NotKnown))
+	}
+	if rep.RefusedEmpty > 0 {
+		lines = append(lines, fmt.Sprintf("%d group(s) the shell had left refused KILL and were then read with nothing live", rep.RefusedEmpty))
+	}
+	if len(lines) > 0 {
+		switch goos {
+		case "darwin":
+			lines[len(lines)-1] += "; on macOS a process a job started in a session of its own is not among them and may still be running"
+		case "linux":
+			lines[len(lines)-1] += "; on Linux a process a job started in a session of its own is not among these groups; one that ran behind the operating system's wall ends when that sandbox does"
+		}
+	}
+	return lines
 }
 
 func (a *App) WaitForRestart() bool {
@@ -338,6 +411,7 @@ func (a *App) stop() error {
 
 	a.stopSafeBeacon()
 	a.stopStartRetry()
+	a.speechTrouble.stop()
 
 	a.stopRunningTurn()
 	a.bgWG.Wait()
@@ -373,6 +447,7 @@ func (a *App) stop() error {
 	a.releaseTurn()
 
 	a.fg.Subscribe(nil)
+	a.releaseCrashOutput()
 	if a.logSink != nil {
 		a.logSink.Close()
 		a.logSink = nil

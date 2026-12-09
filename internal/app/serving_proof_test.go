@@ -83,7 +83,7 @@ func TestTheStartWaitAndThePortSearchSpanAreSetAtTheDoor(t *testing.T) {
 func TestEverySafePageComesUpWhenItsProofCannotBeWritten(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		mode    string // the strip's mode
+		mode    string
 		prepare func(t *testing.T, cfg *Config, dir string) (start func(*App) error)
 	}{
 		{"a record that does not pass its checks", "safe", func(t *testing.T, cfg *Config, _ string) func(*App) error {
@@ -114,8 +114,7 @@ func TestEverySafePageComesUpWhenItsProofCannotBeWritten(t *testing.T) {
 			buildPriorProjection(t, ledgerPath, dbPath)
 			cfg := safebootConfig(t, dir, "Unkept", keyPath, ledgerPath, dbPath)
 			start := tc.prepare(t, cfg, dir)
-			// The home the proof is written in takes no write; the record's
-			// directory is left as it was.
+
 			home := t.TempDir()
 			cfg.SourcePath = filepath.Join(home, "config.json")
 			if err := os.Chmod(home, 0o555); err != nil {
@@ -138,10 +137,11 @@ func TestEverySafePageComesUpWhenItsProofCannotBeWritten(t *testing.T) {
 			if err != nil || c.Mode != tc.mode {
 				t.Fatalf("the strip: mode=%q err=%v", c.Mode, err)
 			}
-			if !strings.Contains(c.ServingUnkept, "was not kept") || !strings.Contains(c.ServingUnkept, "another program holds") {
+
+			if c.ServingUnkept != unkeptSentence || !strings.Contains(c.ServingUnkept, "another program holds") {
 				t.Fatalf("the page does not say its proof was not kept: %q", c.ServingUnkept)
 			}
-			if !logs.Contains("was not kept") {
+			if !logs.Contains("The dashboard could not save its key in this identity's folder: ") {
 				t.Fatalf("the log does not say the proof was not kept:\n%s", logs.String())
 			}
 			if fileExists(install.ServingKeyPath(home)) {

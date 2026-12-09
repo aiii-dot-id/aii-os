@@ -111,6 +111,7 @@ func TestTheOverlayREADMESaysWhatThePolicyStopsAndAnUntouchedCopyUpgrades(t *tes
 	earlier := overlayREADME
 	scripts := overlayREADME[bytes.Index(overlayREADME, []byte("Restyling is free")):bytes.Index(overlayREADME, []byte("## A copy of a shipped file"))]
 	for _, edit := range [][2]string{
+		{"| `name` | fallback display name while your record holds none (recorded birth or Ring 1 name > file); to record a name in Ring 1, agree with your operator and use `commit` `relationship.upsert` with `identity_name` | the sidebar and the bar update on next stats send (~turn cadence) |\n", "| `name` | resolves your display name (file > ledger birth name) | the sidebar and the bar update on next stats send (~turn cadence) |\n"},
 		{"| `name` | resolves your display name (file > ledger birth name) | the sidebar and the bar update on next stats send (~turn cadence) |\n", "| `name` | resolves your display name (file > ledger birth name) | rail + home greeting update on the next stats send (~turn cadence) |\n"},
 		{"| `custom.js` | serves your bytes for `/custom.js` **once your operator approved this exact file**; until then the shipped (empty) one | draft-safe reload |\n", "| `custom.js` | serves your exact approved file; otherwise the shipped empty file remains | draft-safe reload |\n"},
 		{"| `app.js` | **replaces the frame's app.js**, once approved; until then the shipped one | draft-safe reload |\n", "| `app.js` | replaces the frame's file only after approval; otherwise the shipped file remains | draft-safe reload |\n"},

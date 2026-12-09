@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/plugincatalog"
 	"io"
+	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/app"
+	"github.com/aiii-dot-id/aii-os/internal/jsonschema"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
+	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 )
 
@@ -59,9 +63,12 @@ func runPluginVerify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "reviewer-key: %v\n", err)
 		return 1
 	}
-	if roots.PlatformRelease, err = loadPinnedRoot(*platformPath, packagefmt.KeyTypePlatformRelease); err != nil {
+	if roots.PlatformReleaseList, roots.PlatformRelease, err = packagefmt.LoadPlatformReleaseTrust(*platformPath); err != nil {
 		fmt.Fprintf(stderr, "platform-key: %v\n", err)
 		return 1
+	}
+	if roots.PlatformRelease == nil && roots.PlatformReleaseList != nil {
+		roots.PlatformRelease = roots.PlatformReleaseList.Current()
 	}
 
 	if *trustDir != "" {
@@ -82,6 +89,14 @@ func runPluginVerify(args []string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
+
+	if err := pluginhost.CheckPackageSchemas(fs.Arg(0), result, pluginhost.DefaultMaxInputSchemaBytes); err != nil {
+		fmt.Fprintf(stderr, "NOT VERIFIED: %v\n", err)
+		return 1
+	}
+	patternBytes, repeatExpansion, instructions := jsonschema.PatternBudgets()
+	fmt.Fprintf(stderr, "schemas: checked against AII OS v%s (build %s). Limits: pattern %d bytes, repeat expansion %d, %d instructions, input schema %d bytes (the default).\n",
+		app.VersionString(), app.BuildIdentity(), patternBytes, repeatExpansion, instructions, pluginhost.DefaultMaxInputSchemaBytes)
 	fmt.Fprintf(stdout, "VERIFIED %s\n", result)
 	return 0
 }
@@ -98,12 +113,17 @@ func runPluginCatalog(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: aii plugin catalog -platform-key <root> -catalog-dir <dir> [search <query>]")
 		return 2
 	}
-	root, err := loadPinnedRoot(*platformPath, packagefmt.KeyTypePlatformRelease)
+	list, root, err := packagefmt.LoadPlatformReleaseTrust(*platformPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "platform-key: %v\n", err)
 		return 1
 	}
-	cat, err := plugincatalog.LoadCatalog(*catalogDir, root)
+	var cat *plugincatalog.Index
+	if list != nil {
+		cat, err = plugincatalog.LoadCatalogForLineWithList(*catalogDir, list, plugincatalog.OwnLine(), time.Now())
+	} else {
+		cat, err = plugincatalog.LoadCatalog(*catalogDir, root)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1

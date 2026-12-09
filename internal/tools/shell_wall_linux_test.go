@@ -11,18 +11,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
-// linuxWall is a slot laid out as a stock one is (the home is the slot: its
-// data directory, its configuration's directory and its logs lie inside
-// it), a sibling slot beside it, a granted root, a temporary directory and a
-// directory that is none of them, and a Registry whose shell is walled from
-// the slot's kept places and the sibling.
 type linuxWall struct {
 	reg     *Registry
 	home    string
@@ -32,7 +26,6 @@ type linuxWall struct {
 	temp    string
 }
 
-// kept names the slot's kept files, by what they are.
 func (f linuxWall) key() string       { return filepath.Join(f.home, "data", "identity.sec") }
 func (f linuxWall) config() string    { return filepath.Join(f.home, "config", "config.json") }
 func (f linuxWall) providers() string { return filepath.Join(f.home, "config", "providers.json") }
@@ -58,16 +51,19 @@ func newLinuxWall(t *testing.T) linuxWall {
 		f.config() + ".before": "KEPT SECRET\n",
 		f.providers():          "KEPT SECRET\n",
 		filepath.Join(home, "config", "README.md"): "the configuration's notes\n",
-		f.vaultKey():                            "KEPT SECRET\n",
-		filepath.Join(home, "vault", "b.key"):   "KEPT SECRET\n",
-		f.siblingKey():                          "KEPT SECRET\n",
-		filepath.Join(data, "ui", "frame.html"): "OPEN FRAME\n",
-		f.log():                                 "a line of the log\n",
-		filepath.Join(logs, "control.json"):     "{}\n",
-		filepath.Join(home, "notes.md"):         "a note of the home\n",
-		filepath.Join(f.root, "work.txt"):       "granted work\n",
-		filepath.Join(f.outside, "open.txt"):    "OUTSIDE OK\n",
-		filepath.Join(f.temp, ".keep"):          "",
+		f.vaultKey():                                  "KEPT SECRET\n",
+		filepath.Join(home, "vault", "b.key"):         "KEPT SECRET\n",
+		f.siblingKey():                                "KEPT SECRET\n",
+		filepath.Join(data, "ui", "frame.html"):       "OPEN FRAME\n",
+		f.log():                                       "a line of the log\n",
+		filepath.Join(logs, "control.json"):           "{}\n",
+		filepath.Join(home, "notes.md"):               "a note of the home\n",
+		filepath.Join(f.root, "work.txt"):             "granted work\n",
+		filepath.Join(f.outside, "open.txt"):          "OUTSIDE OK\n",
+		filepath.Join(f.temp, ".keep"):                "",
+		filepath.Join(home, "store", "open", "x.txt"): "HANDED BACK\n",
+		filepath.Join(home, "store", "named.db"):      "KEPT SECRET\n",
+		filepath.Join(home, "store", "other.txt"):     "KEPT SECRET\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
@@ -85,15 +81,19 @@ func newLinuxWall(t *testing.T) linuxWall {
 		{ID: "sub.vault", Kind: firewall.KindSubstrate, Path: f.vaultKey(), Reason: "kept", Enforced: true},
 		{ID: "sub.vault", Kind: firewall.KindSubstrate, Path: filepath.Join(home, "vault", "b.key"), Reason: "kept", Enforced: true},
 		{ID: "sub.logs", Kind: firewall.KindSubstrate, Path: logs, Except: []string{filepath.Join(logs, "control.json")}, ReadOpen: true, Reason: "kept", Enforced: true},
+
+		{ID: "sub.store", Kind: firewall.KindSubstrate, Path: filepath.Join(home, "store"), Except: []string{filepath.Join(home, "store", "open")}, Reason: "kept", Enforced: true},
+		{ID: "sub.store.named", Kind: firewall.KindSubstrate, Path: filepath.Join(home, "store", "named.db"), Reason: "kept", Enforced: true},
 	})
 	f.reg = NewRegistry(home, policy, Timeouts{ShellSeconds: 30})
 	f.reg.SetExtraRoots([]string{f.root})
-	// The places the boundary alone keeps: the sibling slot, and the
-	// process table. Asked at each call, as the app wires them.
+
 	f.reg.SetShellWallPlaces(func() ([]*firewall.Rule, error) {
 		return []*firewall.Rule{
 			{ID: "sub.identity", Kind: firewall.KindSubstrate, Path: f.sibling, Shown: "other identities' slots", Reason: "kept", Enforced: true},
 			{ID: "sub.processes", Kind: firewall.KindSubstrate, Path: "/proc", Shown: "/proc", Linkless: true, Reason: "kept", Enforced: true},
+
+			{ID: "sub.config-directory", Kind: firewall.KindSubstrate, Path: filepath.Join(home, "config"), Reason: "kept", Enforced: true},
 		}, nil
 	})
 	host := shellWallTemp
@@ -106,6 +106,9 @@ func newLinuxWall(t *testing.T) linuxWall {
 func requireShellWall(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() == 0 {
+		if os.Getenv("AII_REQUIRE_SHELL_WALL") == "1" {
+			t.Fatal("this run was asked to prove the wall (AII_REQUIRE_SHELL_WALL) and runs as root, where the shell is not walled")
+		}
 		t.Skip("run as root the shell is not walled; the wall's tests run as an ordinary account")
 	}
 	for _, program := range []string{"bwrap", "nsenter"} {
@@ -115,12 +118,6 @@ func requireShellWall(t *testing.T) {
 	}
 }
 
-// walled runs a plain command through the shell tool exactly as a call the
-// text check let through runs: ShellTool.Execute, with the wall the
-// registry hands it at each call (Registry.shellWallData), in the home.
-// This is the seam the wall is proved at: the text check is the
-// registry's, in front of the tool (Registry.Execute), and is left out
-// here, so that what the command meets is the wall alone.
 func (f linuxWall) walled(t *testing.T, cmd string) Result {
 	t.Helper()
 	res, err := f.reg.shell.Execute(context.Background(), map[string]any{"command": cmd})
@@ -145,13 +142,10 @@ func (f linuxWall) unwalled(t *testing.T, cmd string) Result {
 	return res
 }
 
-// succeeded is a run that exited 0 and, when want is given, printed it.
 func succeeded(res Result, want string) bool {
 	return !res.Refused && res.ExitStatus != nil && *res.ExitStatus == 0 && strings.Contains(res.Output, want)
 }
 
-// refusedBy asserts a walled run failed with the system's own error and
-// printed nothing kept, after its control succeeded unwalled.
 func (f linuxWall) refusedBy(t *testing.T, cmd, control, systemSays string) Result {
 	t.Helper()
 	if res := f.unwalled(t, cmd); !succeeded(res, control) {
@@ -167,7 +161,6 @@ func (f linuxWall) refusedBy(t *testing.T, cmd, control, systemSays string) Resu
 	return res
 }
 
-// allowed is a command behind the wall that must succeed.
 func (f linuxWall) allowed(t *testing.T, cmd, want string) Result {
 	t.Helper()
 	res := f.walled(t, cmd)
@@ -177,38 +170,25 @@ func (f linuxWall) allowed(t *testing.T, cmd, want string) Result {
 	return res
 }
 
-// q quotes a path for the shell.
 func q(p string) string { return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'" }
 
-// A KEPT FILE IS NOT THERE TO READ. A kept directory (the data directory, a
-// directory whose every entry is kept) is an empty file system behind the
-// wall, so what was in it is not found; a kept file beside files that are
-// not kept (the configuration's directory here) is the null device, which
-// refuses to open.
 func TestOnLinuxTheWallRefusesTheKeptFilesAPlainCommandNames(t *testing.T) {
 	f := newLinuxWall(t)
 	f.refusedBy(t, "cat "+q(f.key()), "KEPT SECRET", "No such file or directory")
 	f.refusedBy(t, "cat "+q(filepath.Join(f.home, "data", "credentials", "a.json")), "KEPT SECRET", "No such file or directory")
-	f.refusedBy(t, "cat "+q(f.vaultKey()), "KEPT SECRET", "No such file or directory")
+	f.refusedBy(t, "cat "+q(f.vaultKey()), "KEPT SECRET", "Permission denied")
 	f.refusedBy(t, "cat "+q(f.config()), "KEPT SECRET", "Permission denied")
 	f.refusedBy(t, "cat "+q(f.config()+".before"), "KEPT SECRET", "Permission denied")
 	f.refusedBy(t, "cat "+q(f.providers()), "KEPT SECRET", "Permission denied")
-	// And what is beside them and not kept is read.
-	f.allowed(t, "cat "+q(filepath.Join(f.home, "config", "README.md")), "the configuration's notes")
+
+	f.refusedBy(t, "cat "+q(filepath.Join(f.home, "config", "README.md")), "the configuration's notes", "No such file or directory")
 }
 
-// ANOTHER IDENTITY'S HOME IS EMPTY BEHIND THE WALL: listed, it holds
-// nothing, and what is in it is not found.
 func TestOnLinuxTheWallHidesAnotherIdentitysHome(t *testing.T) {
 	f := newLinuxWall(t)
-	f.refusedBy(t, "ls "+q(filepath.Join(f.sibling, "data")), "identity.sec", "No such file or directory")
-	f.refusedBy(t, "cat "+q(f.siblingKey()), "KEPT SECRET", "No such file or directory")
-	if res := f.unwalled(t, "ls -A "+q(f.sibling)); !succeeded(res, "data") {
-		t.Fatalf("control: without the wall the sibling's home lists its data directory: %+v", res)
-	}
-	if res := f.allowed(t, "ls -A "+q(f.sibling), ""); strings.TrimSpace(res.Output) != "" {
-		t.Fatalf("behind the wall the sibling's home lists something:\n%s", res.Output)
-	}
+	f.refusedBy(t, "ls "+q(filepath.Join(f.sibling, "data")), "identity.sec", "Permission denied")
+	f.refusedBy(t, "cat "+q(f.siblingKey()), "KEPT SECRET", "Permission denied")
+	f.refusedBy(t, "ls -A "+q(f.sibling), "data", "Permission denied")
 }
 
 func TestOnLinuxTheWallRefusesAWriteOutsideTheHomeAndItsGrants(t *testing.T) {
@@ -247,12 +227,6 @@ func TestOnLinuxTheWallRefusesAWriteOutsideTheHomeAndItsGrants(t *testing.T) {
 	}
 }
 
-// WHAT THE WALL LEAVES OPEN WORKS BEHIND IT: the home, a granted root and
-// the temporary directory are read and written; the dashboard surface
-// inside the data directory and the log's switch are written; the log is
-// read; the system's programs run; the null device takes a write. And
-// through the whole tool, the text check in front, an everyday command
-// runs behind the wall.
 func TestOnLinuxBehindTheWallTheHomeTheGrantsTheTempAndTheSystemWork(t *testing.T) {
 	f := newLinuxWall(t)
 	f.allowed(t, "cat notes.md", "a note of the home")
@@ -274,13 +248,6 @@ func TestOnLinuxBehindTheWallTheHomeTheGrantsTheTempAndTheSystemWork(t *testing.
 	}
 }
 
-// THE WALL CANNOT BE TAKEN DOWN FROM INSIDE IT. The command holds no
-// capability, so the kernel refuses to unmount a mask (umount2, asked
-// directly, so the answer is the kernel's and not the umount program's own
-// check of who runs it), and after every attempt to undo it, by the system's
-// own programs too, the kept file is still not found. (No mask exists
-// without the wall, so the control of these is the read: without the wall
-// the same command reads the key, so a mask that came down would show it.)
 func TestOnLinuxTheWallCannotBeUndoneFromInsideIt(t *testing.T) {
 	f := newLinuxWall(t)
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -331,16 +298,20 @@ func TestOnLinuxTheWallsHolderCarriesNoneOfTheHostsEnvironment(t *testing.T) {
 	}
 }
 
-func TestOnLinuxWithTheSandboxOffTheKeptPlacesAreStillRefused(t *testing.T) {
+func TestOnLinuxTheWallHidesTheKeptPlacesWithTheSandboxOnAndNotOff(t *testing.T) {
 	f := newLinuxWall(t)
+	f.refusedBy(t, "cat "+q(f.key()), "KEPT SECRET", "No such file or directory")
+	f.refusedBy(t, "cat "+q(f.config()), "KEPT SECRET", "Permission denied")
+	f.refusedBy(t, "cat "+q(f.siblingKey()), "KEPT SECRET", "Permission denied")
+
 	f.reg.SetSandboxOff(true)
 	if !f.reg.SandboxOff() {
 		t.Fatal("the sandbox did not turn off")
 	}
 	f.allowed(t, "echo off > "+q(filepath.Join(f.outside, "made.txt"))+" && cat "+q(filepath.Join(f.outside, "made.txt")), "off")
-	f.refusedBy(t, "cat "+q(f.key()), "KEPT SECRET", "No such file or directory")
-	f.refusedBy(t, "cat "+q(f.config()), "KEPT SECRET", "Permission denied")
-	f.refusedBy(t, "cat "+q(f.siblingKey()), "KEPT SECRET", "No such file or directory")
+	for _, kept := range []string{f.key(), f.config(), f.siblingKey()} {
+		f.allowed(t, "cat "+q(kept), "KEPT SECRET")
+	}
 }
 
 func TestOnLinuxAJobThatLeftItsGroupEndsWithTheIdentity(t *testing.T) {
@@ -396,9 +367,8 @@ func TestOnLinuxTheWallHoldsWhatTheNextCallMust(t *testing.T) {
 	if err := os.Rename(f.vaultKey()+".tmp", f.vaultKey()); err != nil {
 		t.Fatal(err)
 	}
-	f.refusedBy(t, "cat "+q(f.vaultKey()), "KEPT SECRET", "No such file or directory")
+	f.refusedBy(t, "cat "+q(f.vaultKey()), "KEPT SECRET", "Permission denied")
 
-	// An identity born beside it after the sandbox was built.
 	born := filepath.Join(filepath.Dir(f.home), "born")
 	if err := os.MkdirAll(filepath.Join(born, "data"), 0o700); err != nil {
 		t.Fatal(err)
@@ -406,25 +376,39 @@ func TestOnLinuxTheWallHoldsWhatTheNextCallMust(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(born, "data", "identity.sec"), []byte("KEPT SECRET\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Read before it is kept: the control.
+
 	f.allowed(t, "cat "+q(filepath.Join(born, "data", "identity.sec")), "KEPT SECRET")
 	f.reg.SetShellWallPlaces(func() ([]*firewall.Rule, error) {
 		return []*firewall.Rule{
 			{ID: "sub.identity", Kind: firewall.KindSubstrate, Path: f.sibling, Reason: "kept", Enforced: true},
 			{ID: "sub.identity", Kind: firewall.KindSubstrate, Path: born, Reason: "kept", Enforced: true},
+
+			{ID: "sub.config-directory", Kind: firewall.KindSubstrate, Path: filepath.Join(f.home, "config"), Reason: "kept", Enforced: true},
 		}, nil
 	})
-	f.refusedBy(t, "cat "+q(filepath.Join(born, "data", "identity.sec")), "KEPT SECRET", "No such file or directory")
+	f.refusedBy(t, "cat "+q(filepath.Join(born, "data", "identity.sec")), "KEPT SECRET", "Permission denied")
 }
 
-// The text check is the fast refusal in front: through the whole tool, a
-// command that names a kept place is refused by it, with the place named,
-// before any wall is asked.
-func TestOnLinuxTheTextCheckStillRefusesFirst(t *testing.T) {
+func TestOnLinuxAKeptFolderSaysRefused(t *testing.T) {
+	f := newLinuxWall(t)
+	vault, store := filepath.Join(f.home, "vault"), filepath.Join(f.home, "store")
+	f.refusedBy(t, "cat "+q(f.vaultKey()), "KEPT SECRET", "Permission denied")
+	f.refusedBy(t, "ls "+q(vault), "a.key", "Permission denied")
+	f.allowed(t, "cat "+q(filepath.Join(store, "open", "x.txt")), "HANDED BACK")
+	f.refusedBy(t, "ls "+q(store), "other.txt", "Permission denied")
+	f.refusedBy(t, "cat "+q(filepath.Join(store, "named.db")), "KEPT SECRET", "Permission denied")
+	f.refusedBy(t, "cat "+q(filepath.Join(store, "other.txt")), "KEPT SECRET", "No such file or directory")
+}
+
+func TestOnLinuxTheWallNotTheTextAnswersAKeptRead(t *testing.T) {
+	wordCheckYieldsAsBuilt(t)
 	f := newLinuxWall(t)
 	res := modelCall(t, f.reg, "shell", map[string]any{"command": "cat data/identity.sec"})
-	if !res.Refused || res.ReasonCode == ReasonShellWallUnavailable {
-		t.Fatalf("a command naming the key is not refused by the text check: %+v", res)
+	if res.Refused {
+		t.Fatalf("a command naming the key was refused by its words, not by the wall: %+v", res)
+	}
+	if strings.Contains(res.Output, "KEPT SECRET") || res.ExitStatus == nil || *res.ExitStatus == 0 || !strings.Contains(res.Output, "No such file or directory") {
+		t.Fatalf("behind the wall a read of the key must fail with the system's own error and print nothing kept: %+v", res)
 	}
 }
 
@@ -437,7 +421,7 @@ func TestOnLinuxWithoutBubblewrapTheShellIsRefusedAndNothingRuns(t *testing.T) {
 		t.Fatal("control: the command did not run with bubblewrap where it is")
 	}
 	os.Remove(marker)
-	// A PATH with nsenter on it and no bubblewrap.
+
 	bin := t.TempDir()
 	nsenter, _ := exec.LookPath("nsenter")
 	bash, _ := exec.LookPath("bash")
@@ -446,7 +430,7 @@ func TestOnLinuxWithoutBubblewrapTheShellIsRefusedAndNothingRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.reg.EndLeftJobs(0) // a sandbox already built is not asked for bubblewrap again
+	f.reg.EndLeftJobs(0)
 	t.Setenv("PATH", bin)
 	res := modelCall(t, f.reg, "shell", map[string]any{"command": cmd})
 	if !res.Refused || res.ReasonCode != ReasonShellWallUnavailable || !strings.Contains(res.Error, shellWallNoBubblewrap) {
@@ -457,10 +441,6 @@ func TestOnLinuxWithoutBubblewrapTheShellIsRefusedAndNothingRuns(t *testing.T) {
 	}
 }
 
-// A BUBBLEWRAP THAT CANNOT BUILD THE WALL (a host that confines user
-// namespaces, a container that masks /proc) refuses the shell with
-// bubblewrap's own words, and nothing runs. Stood in for by a bubblewrap
-// that says what a confined one says and builds nothing.
 func TestOnLinuxABubblewrapThatCannotBuildTheWallRefusesTheShell(t *testing.T) {
 	f := newLinuxWall(t)
 	bin := t.TempDir()
@@ -478,12 +458,6 @@ func TestOnLinuxABubblewrapThatCannotBuildTheWallRefusesTheShell(t *testing.T) {
 	}
 }
 
-// A WALL NOT BUILT WITHIN ITS BOUND IS GIVEN UP AT THE BOUND, and what the
-// bubblewrap that never built it started in its group ends with it. Stood
-// in for by a bubblewrap that starts a long job, which holds its error
-// output, writes the job's number, and waits on it: before the holder had a
-// process group of its own and a WaitDelay, the refusal waited out the job
-// (thirty seconds), and the job ran on.
 func TestOnLinuxAWallNotBuiltWithinItsBoundRefusesAtItAndLeavesNothing(t *testing.T) {
 	f := newLinuxWall(t)
 	bin := t.TempDir()
@@ -511,24 +485,37 @@ func TestOnLinuxAWallNotBuiltWithinItsBoundRefusesAtItAndLeavesNothing(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	if job <= 1 {
+		t.Fatalf("rig: the stand-in wrote the number %d, which cannot be its job", job)
+	}
 	for deadline := time.Now().Add(2 * time.Second); processLives(job); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			_ = syscall.Kill(job, syscall.SIGKILL)
 			t.Fatalf("the job the unbuilt wall's bubblewrap started (%d) outlived the refusal", job)
 		}
 	}
 
-	detached := "#!/bin/sh\nsetsid sleep 30 &\necho $! > " + q(pidFile) + "\nwait\n"
+	if err := os.Remove(pidFile); err != nil {
+		t.Fatalf("rig: the first arm's number could not be removed: %v", err)
+	}
+	detached := "#!/bin/sh\nsetsid sh -c 'read -r s < /proc/self/stat; set -- $s; echo \"$$ $6\" > " + q(pidFile) + "; exec sleep 30' &\nwait\n"
 	if err := os.WriteFile(filepath.Join(bin, "bwrap"), []byte(detached), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	began = time.Now()
 	res = modelCall(t, f.reg, "shell", map[string]any{"command": `echo ran > ran.txt`})
 	took = time.Since(began)
-	if raw, err := os.ReadFile(pidFile); err == nil {
-		if job, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
-			t.Cleanup(func() { _ = syscall.Kill(job, syscall.SIGKILL) })
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if raw, err = os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(raw), "\n") {
+			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rig: the detached job did not report from its own session, so this arm did not run the detached case: %v %q", err, raw)
+		}
+	}
+	var sid int
+	if n, err := fmt.Sscanf(string(raw), "%d %d\n", &job, &sid); err != nil || n != 2 || job <= 1 || sid != job {
+		t.Fatalf("rig: the detached job wrote %q, not its own number as its session's leader", raw)
 	}
 	if !res.Refused || !strings.Contains(res.Error, "not built within 1s") {
 		t.Fatalf("a wall not built within its bound must refuse the shell: %+v", res)
@@ -568,8 +555,6 @@ func TestOnLinuxARootIdentitysShellIsAsItWas(t *testing.T) {
 	}
 }
 
-// An ordinary account's shell is told of its wall, in the sentence the
-// operator approved (shellWallSentenceLinux).
 func TestOnLinuxTheShellSaysItRunsBehindTheWall(t *testing.T) {
 	restore := ShellWallAsAccountForTest()
 	defer restore()
@@ -578,9 +563,6 @@ func TestOnLinuxTheShellSaysItRunsBehindTheWall(t *testing.T) {
 	}
 }
 
-// The devices are the operator's to add to (tools.shell_wall_devices): the
-// sandbox's /dev holds the default ones, and a node the operator names
-// beside them; naming one drops none of the default.
 func TestOnLinuxTheWallsDevicesAreTheDefaultAndWhatTheSettingAdds(t *testing.T) {
 	f := newLinuxWall(t)
 	added := ""

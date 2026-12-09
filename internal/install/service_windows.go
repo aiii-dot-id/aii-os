@@ -19,6 +19,12 @@ const Unit = "AII OS "
 
 var runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
+func RunKeyForTest(subkey string) (restore func()) {
+	saved := runKey
+	runKey = subkey
+	return func() { runKey = saved }
+}
+
 func Register(slot string) (started bool, notes []string, err error) {
 	if cap := hostcap.Can(hostcap.Subprocess); !cap.Available {
 		return false, []string{"cannot register a service here: " + cap.Reason}, nil

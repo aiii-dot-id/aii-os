@@ -217,7 +217,7 @@ func linkInto(key, view string, d ModelDecl, blob string) error {
 	if err := os.Link(blob, tmp); err != nil {
 		return fmt.Errorf("the plugin store: link %s into view %s: %w", d.Dest(), key, err)
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := replaceStoreFile(tmp, target); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("the plugin store: link %s into view %s: %w", d.Dest(), key, err)
 	}
@@ -235,7 +235,14 @@ func ensureStoreBlob(ctx context.Context, w *plugstore.Writer, d ModelDecl, fetc
 	}
 	defer release()
 	if fi, err := os.Lstat(blob); err == nil && fi.Mode().IsRegular() && fi.Size() == d.Size {
-		return blob, nil
+		sum, n, herr := hashFileContext(ctx, blob)
+		if herr == nil && n == d.Size && sum == d.SHA256 {
+			return blob, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		sayTo(logf, "plugin store: cached blob %s for model %s does not hash to its declared digest — replacing", d.SHA256, d.Name)
 	}
 	partial := blob + plugstore.PartialSuffix
 	var candidates []string
@@ -260,7 +267,7 @@ func publishFile(partial, final string) error {
 	if err := os.Chmod(partial, 0o400); err != nil {
 		return err
 	}
-	return os.Rename(partial, final)
+	return replaceStoreFile(partial, final)
 }
 
 func adoptInto(ctx context.Context, candidates []string, partial string, size int64, sha, what string, logf func(string, ...any)) bool {
@@ -540,12 +547,17 @@ func replaceBlob(ctx context.Context, w *plugstore.Writer, key, damaged string, 
 		if err != nil {
 			return err
 		}
+
+		held := map[string]bool{}
 		for _, o := range others {
-			h, err := w.HoldExclusive(plugstore.Entry{Kind: plugstore.DirViews, ID: o.view})
-			if err != nil {
-				return repairHeld(err)
+			if !held[o.view] {
+				h, err := w.HoldExclusive(plugstore.Entry{Kind: plugstore.DirViews, ID: o.view})
+				if err != nil {
+					return repairHeld(err)
+				}
+				defer h.Close()
+				held[o.view] = true
 			}
-			defer h.Close()
 			links = append(links, o.path)
 		}
 		if b, err := os.Lstat(blob); err == nil && os.SameFile(b, old) {
@@ -584,12 +596,12 @@ func replaceBlob(ctx context.Context, w *plugstore.Writer, key, damaged string, 
 		if err := os.Link(fresh, tmp); err != nil {
 			return fmt.Errorf("the plugin store: relink %s: %w", path, err)
 		}
-		if err := os.Rename(tmp, path); err != nil {
+		if err := replaceStoreFile(tmp, path); err != nil {
 			_ = os.Remove(tmp)
 			return fmt.Errorf("the plugin store: relink %s: %w", path, plugstore.Busy(err))
 		}
 	}
-	if err := os.Rename(fresh, blob); err != nil {
+	if err := replaceStoreFile(fresh, blob); err != nil {
 		return fmt.Errorf("the plugin store: replace blob %s: %w", d.SHA256, plugstore.Busy(err))
 	}
 	sayTo(logf, "plugin store: model %s was damaged in view %s — fetched again and relinked in %d place(s)", d.Name, key, len(seen))

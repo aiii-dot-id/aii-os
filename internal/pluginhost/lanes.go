@@ -13,6 +13,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
 	"github.com/aiii-dot-id/aii-os/internal/pluginworker"
 	"github.com/aiii-dot-id/aii-os/internal/sections"
+	"github.com/aiii-dot-id/aii-os/internal/supervisor"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
@@ -39,9 +40,9 @@ type RuntimeWires struct {
 }
 
 type Activation struct {
-	ID, Version, Package, Hash string
-	Plugin                     *ActivePlugin
-	Section                    *sections.Section
+	ID, Version, Package, Hash, ArchiveSHA256 string
+	Plugin                                    *ActivePlugin
+	Section                                   *sections.Section
 
 	Asset *AssetFacts
 
@@ -112,7 +113,8 @@ func (h *Runtime) Verify(ctx context.Context, pkg string) (pluginfacility.Eviden
 	m := res.Manifest
 	native, signed := NativeHere(res)
 	return pluginfacility.Evidence{ID: m.ID, Version: m.Version, Package: pkg,
-		PackageHash: res.PackageHash, ManifestHash: res.ManifestHash, Tier: res.Tier.String(), Family: m.PluginFamily,
+		PackageHash: res.PackageHash, ManifestHash: res.ManifestHash, ArchiveSHA256: res.ArchiveSHA256,
+		Tier: res.Tier.String(), Family: m.PluginFamily,
 		Native: native, Capabilities: signed, Handle: res}, nil
 }
 
@@ -242,7 +244,7 @@ func (h *Runtime) acquireStatus(id string) (*pluginfacility.MaterialStatus, bool
 
 func (h *Runtime) Start(ctx context.Context, p pluginfacility.Prepared, lease *pluginfacility.Lease) (pluginfacility.Running, error) {
 	ev := p.Evidence
-	out := &Activation{ID: ev.ID, Version: ev.Version, Package: ev.Package, Hash: ev.PackageHash, ManifestHash: ev.ManifestHash}
+	out := &Activation{ID: ev.ID, Version: ev.Version, Package: ev.Package, Hash: ev.PackageHash, ArchiveSHA256: ev.ArchiveSHA256, ManifestHash: ev.ManifestHash}
 	switch handle := p.Handle.(type) {
 	case assetLane:
 		m := handle.res.Manifest
@@ -262,6 +264,13 @@ func (h *Runtime) Start(ctx context.Context, p pluginfacility.Prepared, lease *p
 	case *Staged:
 		ap, err := handle.Start(ctx, h.w.Tools(), false)
 		if err != nil {
+
+			var cleanup *supervisor.ContainmentCleanupError
+			if errors.As(err, &cleanup) && cleanup.Retry != nil {
+				if herr := lease.Hold("child retirement", cleanup.Retry); herr != nil {
+					return nil, errors.Join(err, herr)
+				}
+			}
 			return nil, err
 		}
 		ap.Authorize(lease.Authorized)

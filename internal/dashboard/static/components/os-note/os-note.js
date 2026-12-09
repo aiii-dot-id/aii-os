@@ -1,4 +1,5 @@
 import { h } from '../../util.js';
+import { patchChildren } from '../../dom.js';
 
 const TONES = ['info', 'warn', 'bad'];
 
@@ -11,7 +12,7 @@ export function render({ tone = 'info', text = '', children = [], actions = [], 
 
 export function update(el, { text = '', children = [], actions = [] } = {}) {
   const lead = text.startsWith('AII OS') ? 'AII OS' : '';
-  el.replaceChildren(...[
+  patchChildren(el, ...[
     h('p', { class: 'c-os-note__text' }, lead ? h('strong', { class: 'c-os-note__lead' }, lead) : null, lead ? text.slice(lead.length) : text),
     children,
     actions.length ? h('div', { class: 'c-os-note__actions' }, actions) : null,

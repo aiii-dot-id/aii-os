@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,8 +36,6 @@ func TestALiveSessionKeepsEachVendorsCacheAndReasoning(t *testing.T) {
 	}
 }
 
-// m3LiveWords are the session's operator turns: the hermetic script's
-// work, asked in words, so the model makes its own tool calls.
 var m3LiveWords = []string{
 	"M3 live turn 01: Good morning. In one sentence, what can you help me with today?",
 	"M3 live turn 02: Read the file plan.md in your working folder and tell me its first step.",
@@ -52,17 +51,14 @@ var m3LiveWords = []string{
 	"M3 live turn 12: That is all for today.",
 }
 
-// m3LiveUsage is what the vendor said of a request: its input, the part of
-// it read from the cache, the part written to it, a Messages response's
-// cache diagnosis, and whether the answer carried reasoning of its own.
 type m3LiveUsage struct {
 	input, cached, written int
 	diagnosis              string
 	reasoned               bool
+
+	completed bool
 }
 
-// m3RunLive drives the session against the vendor of d's entry and reads
-// back what was sent and what the vendor said of each request.
 func m3RunLive(t *testing.T, d m3Dialect) (*m3Session, []m3LiveUsage) {
 	t.Helper()
 	a, dir := dispatchApp(t)
@@ -73,27 +69,28 @@ func m3RunLive(t *testing.T, d m3Dialect) (*m3Session, []m3LiveUsage) {
 	cc := m3LiveClient(t, d)
 	upstream := strings.TrimSuffix(cc.Endpoint, "/")
 
-	// An exchange is kept when its request arrives, so a turn's requests are
-	// counted in the order they were sent, and done when its response has
-	// been passed on whole.
 	type exchange struct {
+		n        int
 		request  []byte
 		response bytes.Buffer
 		done     chan struct{}
 	}
 	var mu sync.Mutex
 	var resident []*exchange
+	var arrivals []m3Arrival
 	others := 0
 	relay := &http.Client{Timeout: 10 * time.Minute}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := m3AttemptOf(r)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		x := &exchange{request: body, done: make(chan struct{})}
+		x := &exchange{n: n, request: body, done: make(chan struct{})}
 		defer close(x.done)
 		mu.Lock()
+		arrivals = append(arrivals, m3Arrival{n: n, digest: sha256.Sum256(body)})
 		if bytes.Contains(body, []byte(conversation.TurnOpen)) {
 			resident = append(resident, x)
 		} else {
@@ -122,8 +119,7 @@ func m3RunLive(t *testing.T, d m3Dialect) (*m3Session, []m3LiveUsage) {
 			}
 		}
 		w.WriteHeader(resp.StatusCode)
-		// Passed on as it arrives, so the client's idle watch reads the
-		// vendor's own pace, and kept whole for its usage.
+
 		flusher, _ := w.(http.Flusher)
 		buf := make([]byte, 32<<10)
 		for {
@@ -142,14 +138,17 @@ func m3RunLive(t *testing.T, d m3Dialect) (*m3Session, []m3LiveUsage) {
 	}))
 	t.Cleanup(srv.Close)
 	cc.Endpoint = srv.URL
+	relayURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := newM3Attempts()
+	cc.Transport = attempts.transport(relayURL)
 	a.llmSwap.Swap(llm.New(&cc))
 
 	s := &m3Session{app: a}
 	var usage []m3LiveUsage
 	for i, words := range m3LiveWords {
-		mu.Lock()
-		before := len(resident)
-		mu.Unlock()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 		ctx = interaction.WithSaid(ctx, interaction.SaidTyped)
 		if err := a.acquireTurn(ctx); err != nil {
@@ -159,41 +158,86 @@ func m3RunLive(t *testing.T, d m3Dialect) (*m3Session, []m3LiveUsage) {
 		reply, err := a.observeChat(ctx, words, func(kind, name, args string) {})
 		cancel()
 		if err != nil {
-			t.Fatalf("live %s: turn %d failed: %v", d.name, i+1, err)
+			t.Fatalf("live %s: operator turn %d failed: %v", d.name, i+1, err)
 		}
 		waitUntil(t, func() bool { return !a.TurnActive() }, "the turn to end")
+		t.Logf("live %s operator turn %02d answered: %.200q", d.name, i+1, reply)
+	}
+
+	quiet, rest := time.Now(), time.Now()
+	for last := -1; ; time.Sleep(time.Second) {
 		mu.Lock()
-		after := append([]*exchange(nil), resident[before:]...)
+		n := len(arrivals)
 		mu.Unlock()
-		if len(after) == 0 {
-			t.Fatalf("live %s: turn %d sent nothing the relay saw", d.name, i+1)
+		if n != last || a.TurnActive() {
+			last, quiet = n, time.Now()
 		}
-		for _, x := range after {
-			select {
-			case <-x.done:
-			case <-time.After(time.Minute):
-				t.Fatalf("live %s: turn %d ended before the relay passed on a response whole", d.name, i+1)
-			}
+		if time.Since(quiet) >= 10*time.Second {
+			break
 		}
-		t.Logf("live %s turn %02d answered: %.200q", d.name, i+1, reply)
-		s.words = append(s.words, words)
-		for round, x := range after {
-			parts, marks := d.read(t, x.request)
-			s.requests = append(s.requests, m3Request{turn: i + 1, round: round + 1, reply: before + round + 1, body: x.request,
-				parts: parts, marks: marks, members: m3Members(t, x.request)})
-			if round == 0 {
-				s.current = append(s.current, len(parts)-1)
-			}
-			u := m3ReadUsage(t, d, x.response.Bytes())
-			usage = append(usage, u)
-			line := fmt.Sprintf("live %s turn %02d round %d: %d bytes; input %d tokens, cached %d (%.1f%%), written %d; reasoning carried in %d block(s)",
-				d.name, i+1, round+1, len(x.request), u.input, u.cached, m3Share(u.cached, u.input), u.written, m3CarriedReasoning(t, d, x.request))
-			if u.diagnosis != "" {
-				line += "; cache diagnosis " + u.diagnosis
-			}
-			t.Log(line)
+		if time.Since(rest) > 5*time.Minute {
+			t.Fatalf("live %s: the session did not come to rest", d.name)
 		}
 	}
+	mu.Lock()
+	all := append([]*exchange(nil), resident...)
+	got := append([]m3Arrival(nil), arrivals...)
+	mu.Unlock()
+	for _, x := range all {
+		select {
+		case <-x.done:
+		case <-time.After(time.Minute):
+			t.Fatalf("live %s: a request's response was not passed on whole", d.name)
+		}
+	}
+
+	sent := attempts.snapshot()
+	canceled, problems := m3Join(sent, got)
+	for _, p := range problems {
+		t.Errorf("live %s: %s", d.name, p)
+	}
+	if len(canceled) > 0 {
+		t.Errorf("live %s: attempts %v were canceled before they arrived, in a session that cancels nothing", d.name, canceled)
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	turnNo := map[string]int{}
+	round := map[string]int{}
+	for k, x := range all {
+		id := sent[x.n-1].turn
+		if id == "" {
+			t.Fatalf("live %s: attempt %d carried no host turn", d.name, x.n)
+		}
+		no, ok := turnNo[id]
+		if !ok {
+			no = len(turnNo) + 1
+			turnNo[id] = no
+		}
+		round[id]++
+		parts, marks := d.read(t, x.request)
+		s.requests = append(s.requests, m3Request{turn: no, round: round[id], reply: k + 1, body: x.request,
+			parts: parts, marks: marks, members: m3Members(t, x.request)})
+		if round[id] == 1 {
+			opening, ok := m3Opening(parts[len(parts)-1].bytes)
+			if !ok {
+				t.Fatalf("live %s: turn %d's first request carries no turn block in %s", d.name, no, parts[len(parts)-1].label)
+			}
+			s.words = append(s.words, opening)
+			s.current = append(s.current, len(parts)-1)
+		} else if c := s.current[no-1]; c >= len(parts) || !bytes.HasPrefix(parts[c].bytes, []byte(s.words[no-1])) {
+			t.Errorf("live %s: turn %d request %d does not open with the turn's own opening message", d.name, no, round[id])
+		}
+		u := m3ReadUsage(t, d, x.response.Bytes())
+		usage = append(usage, u)
+		line := fmt.Sprintf("live %s turn %02d round %d: %d bytes; input %d tokens, cached %d (%.1f%%), written %d; reasoning carried in %d block(s)",
+			d.name, no, round[id], len(x.request), u.input, u.cached, m3Share(u.cached, u.input), u.written, m3CarriedReasoning(t, d, x.request))
+		if u.diagnosis != "" {
+			line += "; cache diagnosis " + u.diagnosis
+		}
+		t.Log(line)
+	}
+	t.Logf("live %s: %d requests in %d host turns, attributed at dispatch", d.name, len(all), len(turnNo))
 	mu.Lock()
 	s.others = others
 	mu.Unlock()
@@ -203,96 +247,6 @@ func m3RunLive(t *testing.T, d m3Dialect) (*m3Session, []m3LiveUsage) {
 	return s, usage
 }
 
-func m3LiveClient(t *testing.T, d m3Dialect) llm.ClientConfig {
-	t.Helper()
-	dir := t.TempDir()
-	model := m3Model(t, d)
-	if m := os.Getenv("AII_PROMPT_LIVE_MODEL"); m != "" {
-		model = m
-	}
-	entry := liveProvider(t, d.entry, model)
-	switch d.name {
-	case "openai-chat":
-		url := os.Getenv("AII_PROMPT_LIVE_LOCAL_URL")
-		local := os.Getenv("AII_PROMPT_LIVE_LOCAL_MODEL")
-		if url == "" || local == "" {
-			t.Fatal("the local row needs AII_PROMPT_LIVE_LOCAL_URL and AII_PROMPT_LIVE_LOCAL_MODEL: the operator's own server and the model it serves")
-		}
-		entry = liveProvider(t, d.entry, local)
-		entry.URL = url
-		entry.APIKey = os.Getenv("AII_PROMPT_LIVE_LOCAL_KEY")
-		entry.ReplayReasoning = true // as the hermetic row: the one way this dialect carries reasoning
-	case "anthropic", "openai-chat-explicit-cache", "gemini", "responses-api-key":
-		if os.Getenv(entry.VendorKeyEnv) == "" {
-			t.Fatalf("the %s row needs %s", d.name, entry.VendorKeyEnv)
-		}
-		entry.APIKeyEnv = entry.VendorKeyEnv
-		if d.name == "responses-api-key" {
-			entry.APIType = "responses" // as the hermetic row: the shape selected on the card
-		}
-	default:
-		m3KeepOriginal(t, entry)
-	}
-	writeTestProviders(t, dir, entry)
-	r := New(&Config{LLM: LLMConfig{Provider: entry.Name, Model: entry.DefaultModel, TimeoutSeconds: 300, Retries: -1}, SourcePath: filepath.Join(dir, "config.json")})
-	t.Cleanup(r.bgCancel)
-	cc, _, err := r.resolveLLM()
-	if err != nil {
-		t.Fatalf("live %s: resolve %q: %v", d.name, d.entry, err)
-	}
-	if got := llm.DialectFor(cc.Provider); got != m3DialectOf(d) {
-		t.Fatalf("live %s: the entry %q resolved to the %q dialect, want %q", d.name, d.entry, got, m3DialectOf(d))
-	}
-	t.Logf("live %s: %s at %s, model %s", d.name, d.entry, cc.Endpoint, cc.Model)
-	return cc
-}
-
-func m3KeepOriginal(t *testing.T, entry providerEntry) {
-	t.Helper()
-	path := entry.CredentialOptions["default_file"]
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		path = filepath.Join(home, path[2:])
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Logf("live: %s is not readable here (%v); the entry reads its credential elsewhere", path, err)
-		return
-	}
-	digest := sha256.Sum256(before)
-	t.Cleanup(func() {
-		after, err := os.ReadFile(path)
-		if err != nil || sha256.Sum256(after) != digest {
-			t.Errorf("the credential original %s changed during the row (%v)", path, err)
-		}
-	})
-}
-
-// m3Objects is a response as it came, one JSON object or a stream of them.
-func m3Objects(raw []byte) []map[string]any {
-	var objects []map[string]any
-	add := func(b []byte) {
-		var v map[string]any
-		if json.Unmarshal(b, &v) == nil {
-			objects = append(objects, v)
-		}
-	}
-	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
-		add(raw)
-		return objects
-	}
-	for _, line := range bytes.Split(raw, []byte("\n")) {
-		if p, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:")); ok {
-			add(bytes.TrimSpace(p))
-		}
-	}
-	return objects
-}
-
-// m3ReadUsage reads the vendor's report of a request from its response.
 func m3ReadUsage(t *testing.T, d m3Dialect, raw []byte) m3LiveUsage {
 	t.Helper()
 	objects := m3Objects(raw)
@@ -308,23 +262,23 @@ func m3ReadUsage(t *testing.T, d m3Dialect, raw []byte) m3LiveUsage {
 		f, _ := v.(float64)
 		return int(f)
 	}
-	// Every usage object the response carries, deepest first found; the
-	// largest count of each kind is the request's (a stream repeats or
-	// completes its counts as it goes).
+
 	var u m3LiveUsage
 	var walk func(v any)
 	walk = func(v any) {
 		switch x := v.(type) {
 		case map[string]any:
-			// The answer's own reasoning, in the dialect's shape: a thinking
-			// block, a reasoning item, a signed part, reasoning_content.
+
 			switch typ, _ := x["type"].(string); {
 			case typ == "thinking" || typ == "redacted_thinking" || typ == "reasoning":
 				u.reasoned = true
+				u.completed = u.completed || m3Completed(x)
+			case typ == "signature_delta" && x["signature"] != nil && x["signature"] != "":
+				u.completed = true
 			case x["thoughtSignature"] != nil && x["thoughtSignature"] != "":
-				u.reasoned = true
+				u.reasoned, u.completed = true, true
 			case x["reasoning_content"] != nil && x["reasoning_content"] != "":
-				u.reasoned = true
+				u.reasoned, u.completed = true, true
 			}
 			if diag, ok := x["diagnostics"]; ok && diag != nil && u.diagnosis == "" {
 				b, _ := json.Marshal(diag)
@@ -365,7 +319,19 @@ func m3ReadUsage(t *testing.T, d m3Dialect, raw []byte) m3LiveUsage {
 	for _, o := range objects {
 		walk(o)
 	}
+	if m3DialectOf(d) == llm.DialectResponses {
+		u.completed = m3ResponsesCarries(objects)
+	}
 	return u
+}
+
+func m3Completed(x map[string]any) bool {
+	for _, k := range []string{"signature", "data", "encrypted_content"} {
+		if v, ok := x[k].(string); ok && v != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func m3Share(part, whole int) float64 {
@@ -426,10 +392,6 @@ func m3CarriedReasoning(t *testing.T, d m3Dialect, body []byte) int {
 	return n
 }
 
-// m3LiveReasoning prints the row in the recorded file's form and holds the
-// ordinary session to no reset: on a row that replays, a request of a turn
-// carries what the request before it carried, and more when the answer to
-// that request reasoned; less is reasoning dropped.
 func m3LiveReasoning(t *testing.T, d m3Dialect, s *m3Session, usage []m3LiveUsage) {
 	t.Helper()
 	carried, resets := 0, 0
@@ -443,10 +405,16 @@ func m3LiveReasoning(t *testing.T, d m3Dialect, s *m3Session, usage []m3LiveUsag
 		}
 		prev := s.requests[i-1]
 		was := m3CarriedReasoning(t, d, prev.body)
-		if n < was || d.replays && usage[i-1].reasoned && n == was {
+		if kind := m3ResetKind(n, was, d.replays, usage[i-1].reasoned); kind != "" {
 			resets++
 			declared := bytes.Count(r.body, []byte(m3ResetNote)) > bytes.Count(prev.body, []byte(m3ResetNote))
-			t.Errorf("live %s: turn %d request %d dropped reasoning its turn was carrying (declared to the identity: %t)", d.name, r.turn, r.round, declared)
+			if kind == "fell" {
+				t.Errorf("live %s: turn %d request %d dropped reasoning its turn was carrying: it carries %d reasoning block(s), the request before it %d (declared to the identity: %t)",
+					d.name, r.turn, r.round, n, was, declared)
+			} else {
+				t.Errorf("live %s: turn %d request %d carries no more reasoning than the request before it (%d block(s)), whose answer reasoned; that answer finished a reasoning item it can carry: %t (declared to the identity: %t)",
+					d.name, r.turn, r.round, n, usage[i-1].completed, declared)
+			}
 		}
 	}
 	t.Logf("live row: %-28s %8d %8d %7d", d.name, len(s.requests), carried, resets)
@@ -455,8 +423,6 @@ func m3LiveReasoning(t *testing.T, d m3Dialect, s *m3Session, usage []m3LiveUsag
 	}
 }
 
-// m3LiveShare prints the row's cached share after its first turn and holds
-// the dialects that declare a cache to some reuse.
 func m3LiveShare(t *testing.T, d m3Dialect, s *m3Session, usage []m3LiveUsage) {
 	t.Helper()
 	input, cached := 0, 0

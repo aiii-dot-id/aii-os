@@ -1,8 +1,13 @@
 package install_test
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/aiii-dot-id/aii-os/internal/app"
@@ -99,4 +104,91 @@ func TestEverySlotConfigLoads(t *testing.T) {
 			t.Fatalf("slot %d resolves no identity paths — birth would refuse it", n)
 		}
 	}
+}
+
+// A non-missing error on config/config.json (or on a pre-move config.json)
+// must stay pointed at the unreadable file so the caller refuses with the
+// read error, rather than falling back to an older config beside the binary
+// or treating an unreadable pre-move config as a fresh install.
+func TestConfigReadErrorDoesNotFallBackToOlderConfig(t *testing.T) {
+	const (
+		slot    = 3
+		oldPort = 9123
+	)
+	older := []byte(`{"dashboard":{"port":9123}}`)
+
+	t.Run("unreadable config/config.json refuses instead of loading older config.json", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, install.ConfigFileName), older, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfgDir := filepath.Join(dir, install.ConfigDirName)
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		inDir := filepath.Join(cfgDir, install.ConfigFileName)
+		if err := os.Symlink(install.ConfigFileName, inDir); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable without privilege on windows: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if got := install.ConfigPathIn(dir); got != inDir {
+			t.Errorf("ConfigPathIn(%q) = %q, want %q (fell back to older config)", dir, got, inDir)
+		}
+		if cfg, err := app.ReadConfig(install.ConfigPathIn(dir)); err == nil {
+			t.Errorf("ReadConfig succeeded by loading older config (port %d), want error", cfg.Dashboard.Port)
+		}
+		if cfg, err := app.LoadConfig(install.ConfigPathIn(dir)); err == nil {
+			t.Errorf("LoadConfig succeeded by loading older config (port %d), want error", cfg.Dashboard.Port)
+		}
+		if got := install.ConfiguredPort(dir, slot); got == oldPort {
+			t.Errorf("ConfiguredPort loaded older config port %d on read error", got)
+		}
+	})
+
+	t.Run("non-directory config/ refuses instead of loading older config.json", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, install.ConfigFileName), older, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, install.ConfigDirName), []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		inDir := filepath.Join(dir, install.ConfigDirName, install.ConfigFileName)
+		if got := install.ConfigPathIn(dir); got != inDir {
+			t.Errorf("ConfigPathIn(%q) = %q, want %q (fell back to older config)", dir, got, inDir)
+		}
+		_, rerr := app.ReadConfig(inDir)
+		cfg, lerr := app.LoadConfig(install.ConfigPathIn(dir))
+		t.Logf("ReadConfig: %v; LoadConfig: %v", rerr, lerr)
+		if lerr == nil {
+			t.Errorf("LoadConfig succeeded by loading older config (port %d), want error", cfg.Dashboard.Port)
+		}
+		// Refused at read time, not taken for a first install that then
+		// could not write its defaults.
+		if errors.Is(rerr, fs.ErrNotExist) || errors.Is(lerr, fs.ErrNotExist) || strings.Contains(fmt.Sprint(lerr), "cannot write default config") {
+			t.Errorf("the config was read as missing, so boot would take it for a first install: read %v, load %v", rerr, lerr)
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, install.ConfigDirName)); err != nil || string(b) != "not a directory" {
+			t.Errorf("the file where the config folder belongs was changed: %q %v", b, err)
+		}
+	})
+
+	t.Run("unreadable pre-move config.json refuses instead of creating firstboot config", func(t *testing.T) {
+		dir := t.TempDir()
+		beside := filepath.Join(dir, install.ConfigFileName)
+		if err := os.Symlink(install.ConfigFileName, beside); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable without privilege on windows: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if got := install.ConfigPathIn(dir); got != beside {
+			t.Errorf("ConfigPathIn(%q) = %q, want %q", dir, got, beside)
+		}
+		if _, err := app.LoadConfig(install.ConfigPathIn(dir)); err == nil {
+			t.Errorf("LoadConfig succeeded by creating firstboot config over unreadable pre-move config, want error")
+		}
+	})
 }

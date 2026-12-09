@@ -133,7 +133,7 @@ func TestEveryOffLoopArmRefusesAlikeWhenTheApplicationIsStopping(t *testing.T) {
 			return nil
 		},
 		SetEffort:      func(string) error { ran("effort_set"); return nil },
-		ClearPluginKey: func(string, string) error { ran("plugin_key_clear"); return nil },
+		ClearPluginKey: func(string, string, string) error { ran("plugin_key_clear"); return nil },
 		SettingChoices: func(string, string) ([]SettingChoice, error) { ran("plugin_setting_choices"); return nil, nil },
 	}
 	s := New("127.0.0.1", 0, h)
@@ -145,7 +145,7 @@ func TestEveryOffLoopArmRefusesAlikeWhenTheApplicationIsStopping(t *testing.T) {
 	conn := dialWS(t, addr)
 	_ = drainUntil(t, conn, "status")
 
-	key := &PluginKeyRequest{Plugin: "p", Key: "k"}
+	key := &PluginKeyRequest{Plugin: "p", Key: "k", ExpectSubject: "pub:test"}
 	for _, m := range []ClientMessage{
 		{Type: "query", Query: "discover", Provider: "x"},
 		{Type: "query", Query: "speech_lists", Provider: "x"},

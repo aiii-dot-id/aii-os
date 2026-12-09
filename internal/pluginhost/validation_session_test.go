@@ -193,7 +193,7 @@ func TestUnderASessionCheckEveryHostCallIsTheChecksAndAnsweredAtOnce(t *testing.
 	pkg, opts := sessionEngine(t, id, "session-check-hostcalls", checksOf(hearsCheck("asks the host", 5000, "cobalt")))
 	// The operator granted it its storage: what refuses below is the
 	// check's mark, never a grant it lacks.
-	h, err := broker.New(broker.Config{Store: newBrokerStore(t), Grants: map[string]broker.Grant{id: {KV: true}}})
+	h, err := broker.New(broker.Config{Store: newBrokerStore(t), Grants: map[string]broker.Grant{id: bindTestGrant(t, pkg, opts.Roots, broker.Grant{KV: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}

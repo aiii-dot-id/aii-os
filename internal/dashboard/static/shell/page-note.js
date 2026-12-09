@@ -26,16 +26,16 @@ function warningIcon() {
 
 export function pageNotes() {
   if (!S.connected) return $('dashboard-signin') ? [] : [{ tone: 'warn', text: S.phoneAsleepNow ? W.asleep : W.offline }];
-  const read = S.pageFrames || {};
-  if (!read.status || !read.continuity) return [];
-  const n = (S.stats && S.stats.name) || '', name = n && n !== 'Unnamed' ? n : W.unnamed;
   const notes = [];
+  const read = S.pageFrames || {};
+  if (!read.status || !read.continuity) return notes;
+  const st = S.stats || {}, n = st.name || '', name = n || W.unnamed;
   const mode = S.cont && S.cont.mode;
   if (mode === 'safe') notes.push({ tone: 'bad', text: fill(W.safeMode, { name, reason: S.cont.safe_reason || '' }) });
   else if (mode === 'degraded_witness') notes.push({ tone: 'warn', text: fill(W.verificationDown, { name, time: clock(S.cont.degraded_since) }) });
   else if (mode === 'degraded_ring5') notes.push({ tone: 'warn', text: fill(W.waitingPrinciples, { name }) });
-  const cw = S.stats && S.stats.credential_warning;
-  if (cw) notes.push({ tone: 'warn', text: fill(W.credentialWarning, { what: cw }) });
+  if (st.credential_warning) notes.push({ tone: 'warn', text: fill(W.credentialWarning, { what: st.credential_warning }) });
+  if (st.rollback_removed) notes.push({ tone: 'warn', text: st.rollback_removed });
   return notes;
 }
 

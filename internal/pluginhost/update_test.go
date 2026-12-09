@@ -204,11 +204,12 @@ func TestHealthRefusesAnOperationlessCandidate(t *testing.T) {
 func TestASupersededReleaseCannotPublishOrWithdraw(t *testing.T) {
 	reg := newRegistry(t)
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{"org.example.up": {Tools: true}}})
+	oldPkg := buildPkg(t, "org.example.up", "0.1.0", []string{"ping"}, "responder.wasm")
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{"org.example.up": bindUnsignedTestGrant(t, oldPkg, broker.Grant{Tools: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldAp, err := Activate(context.Background(), buildPkg(t, "org.example.up", "0.1.0", []string{"ping"}, "responder.wasm"), reg, &Options{Broker: h})
+	oldAp, err := Activate(context.Background(), oldPkg, reg, &Options{Broker: h})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,13 +218,15 @@ func TestASupersededReleaseCannotPublishOrWithdraw(t *testing.T) {
 		t.Fatalf("the running release publishes: %v", err)
 	}
 
-	newAp, err := ActivateShadow(context.Background(), buildPkg(t, "org.example.up", "0.2.0", []string{"ping"}, "responder.wasm"), reg, &Options{Broker: h})
+	newPkg := buildPkg(t, "org.example.up", "0.2.0", []string{"ping"}, "responder.wasm")
+	newAp, err := ActivateShadow(context.Background(), newPkg, reg, &Options{Broker: h})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := newAp.Redirect(oldAp); err != nil {
 		t.Fatalf("redirect: %v", err)
 	}
+	h.ReplacePolicy(map[string]broker.Grant{"org.example.up": bindUnsignedTestGrant(t, newPkg, broker.Grant{Tools: true})}, nil)
 
 	if _, err := oldAp.PublishTool(broker.PublishedTool{Name: "dyn.two", Summary: "s", Effects: "read.internal"}); err == nil {
 		t.Fatal("a superseded release must not admit new work")
@@ -242,11 +245,12 @@ func TestASupersededReleaseCannotPublishOrWithdraw(t *testing.T) {
 func TestAnOverlappingPublishOrWithdrawCannotSlipThroughRetirement(t *testing.T) {
 	reg := newRegistry(t)
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{"org.example.up": {Tools: true}}})
+	oldPkg := buildPkg(t, "org.example.up", "0.1.0", []string{"ping"}, "responder.wasm")
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{"org.example.up": bindUnsignedTestGrant(t, oldPkg, broker.Grant{Tools: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldAp, err := Activate(context.Background(), buildPkg(t, "org.example.up", "0.1.0", []string{"ping"}, "responder.wasm"), reg, &Options{Broker: h})
+	oldAp, err := Activate(context.Background(), oldPkg, reg, &Options{Broker: h})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,10 +15,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/audio"
 )
 
-// Hold the actual read owner inside an existing handler callback until a
-// failed writer has removed its client. Socket scheduling cannot choose which
-// cleanup wins. Cover both an established session and an open returning after
-// the map entry disappeared, including the speaker-only lane.
 func TestFailedPageWriteStillAbortsItsVoiceSession(t *testing.T) {
 	for _, mode := range []string{"meeting", voiceOutputMode} {
 		for _, phase := range []string{"opening", "open"} {
@@ -103,7 +99,7 @@ func testVoiceDisconnect(t *testing.T, mode, phase, failure string) {
 		case <-ctx.Done():
 			t.Error("WebSocket read owner did not exit")
 		}
-		end() // even a rejected mutation must not leave fixture waiters behind
+		end()
 	}()
 	drainUntil(t, conn, "status")
 	sendMsg(t, conn, ClientMessage{Type: "voice_session", Voice: &VoiceRequest{Action: "open", Mode: mode, Rate: 16000, Channels: 1}})
@@ -136,12 +132,9 @@ func testVoiceDisconnect(t *testing.T, mode, phase, failure string) {
 		t.Fatal("fixture has no registered connection")
 	}
 	if failure == "peer-close" {
-		conn.CloseNow() // control: no early server-map deletion
+		conn.CloseNow()
 	} else {
-		// The dead transport deterministically exercises the same production
-		// failure branch as the bounded write deadline, without filling a
-		// machine-dependent TCP buffer or sleeping for writeWait. The read
-		// owner is held, so it cannot clean up before this write removes cl.
+
 		serverConn.CloseNow()
 		var err error
 		if failure == "text" {
@@ -167,7 +160,7 @@ func testVoiceDisconnect(t *testing.T, mode, phase, failure string) {
 	case <-ctx.Done():
 		t.Fatal("read owner did not settle after disconnection")
 	}
-	// This join, not elapsed time, proves the cleanup attempt has finished.
+
 	select {
 	case got := <-ss.closes:
 		if got != "abort" {
@@ -200,15 +193,14 @@ func testVoiceDisconnect(t *testing.T, mode, phase, failure string) {
 		}
 	}
 	end()
-	// Wait only for the existing endpoint-reaper's observable completion.
-	// The failure ordering above is already established by handlerDone.
+
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
 		cl.vmu.Lock()
 		settled := cl.voice == nil
 		cl.vmu.Unlock()
-		if settled {
+		if settled && len(plane.Endpoints()) == 0 {
 			break
 		}
 		select {

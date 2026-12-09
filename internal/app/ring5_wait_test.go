@@ -1,15 +1,12 @@
 package app
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -200,19 +197,14 @@ func TestOnlyARing5ServerThatDoesNotAnswerIsWaitedFor(t *testing.T) {
 // restores the previous program. A page that waited would never be
 // restarted, and the update would never be rolled back.
 func TestAStartNoRing5ServerAnsweredEndsWhileAnUpdatesRollbackIsArmed(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	whereAnEndedStartIsStartedAgain(t)
 	holdRing5AsksOff(t)
 	gate, _, _ := ring5Gate(t)
 	dir, keyPath, ledgerPath, dbPath := recordedBy(t, "UpdatedDark", nil)
-	backup := []byte("the previous binary")
-	sum := sha256.Sum256(backup)
-	if err := os.WriteFile(filepath.Join(dir, "aii.previous"), backup, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"attempts":0,"backup_sha256":"` + hex.EncodeToString(sum[:]) + `","new_sha256":"` + strings.Repeat("0", 64) + `"}`
-	if err := os.WriteFile(filepath.Join(dir, ".update_pending"), []byte(record), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	armedUpdate(t, dir)
 	cfg := safebootConfig(t, dir, "UpdatedDark", keyPath, ledgerPath, dbPath)
 	cfg.Genesis.FirewallURL, cfg.Genesis.FetchAttempts = gate, 1
 	a := New(cfg)

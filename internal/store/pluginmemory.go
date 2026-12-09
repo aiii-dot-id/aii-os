@@ -250,6 +250,26 @@ func (s *Store) PluginsStored() ([]PluginStored, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) PluginReceiptCounts() (map[string]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT plugin_id, COUNT(*) FROM plugin_receipts GROUP BY plugin_id ORDER BY plugin_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) RemovePluginStored(pluginID string) (PluginStored, error) {
 	if pluginID == "" {
 		return PluginStored{}, errors.New("remove a plugin's stored data: a plugin id is required")

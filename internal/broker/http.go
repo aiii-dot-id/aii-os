@@ -136,7 +136,7 @@ func (b *Binding) dispatchHTTP(ctx context.Context, p invokeParams, pol policySn
 		}
 	}
 	host, port := urlHostPort(u)
-	grant := pol.grant(b.pluginID)
+	grant := b.grant(pol)
 	var grantScopes []hostScope
 	for _, g := range grant.Hosts {
 		if sc, ok := parseHostScope(g); ok {
@@ -565,10 +565,10 @@ func (b *Binding) httpAnswer(p invokeParams, target, method string, hold *stream
 	if httpStatus >= 400 {
 		return b.resultReply(p.Operation, p.PluginOperation, target, outcome{
 			status: statusFailed, reason: reasonNetRemoteFailed, transportOK: true, protocolStatus: &httpStatus,
-			operationResult: orRaw, method: method, effect: EffectPerformed, detail: hintDetail})
+			buffered: &bufferedPayload{kind: "http_body", encoding: p.AcceptResultEncoding, fields: or, data: body}, operationResult: orRaw, method: method, effect: EffectPerformed, detail: hintDetail})
 	}
 	return b.resultReply(p.Operation, p.PluginOperation, target, outcome{
-		status: statusSucceeded, transportOK: true, protocolStatus: &httpStatus, operationResult: orRaw, method: method, effect: EffectPerformed})
+		status: statusSucceeded, transportOK: true, protocolStatus: &httpStatus, buffered: &bufferedPayload{kind: "http_body", encoding: p.AcceptResultEncoding, fields: or, data: body}, operationResult: orRaw, method: method, effect: EffectPerformed})
 }
 
 type hopPolicy struct {

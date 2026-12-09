@@ -29,6 +29,7 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
+	"github.com/aiii-dot-id/aii-os/internal/helpertest"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginworker/wasmgen"
@@ -58,6 +59,16 @@ func TestMain(m *testing.M) {
 	if os.Getenv(storageJunctionChild) == "1" || os.Getenv(storeWriterChild) != "" {
 		os.Exit(m.Run())
 	}
+	if sel, prebuilt, err := helpertest.Resolve("aii-plugin-worker", "fakechild", "aii"); err != nil {
+		fmt.Fprintf(os.Stderr, "resolve prebuilt pluginhost helpers: %v\n", err)
+		os.Exit(1)
+	} else if prebuilt {
+		workerBin = sel.Paths["aii-plugin-worker"]
+		fakechildBin = sel.Paths["fakechild"]
+		aiiBin = sel.Paths["aii"]
+		fmt.Fprintln(os.Stderr, helpertest.FormatLog("pluginhost", sel, "aii-plugin-worker", "fakechild", "aii"))
+		os.Exit(m.Run())
+	}
 	started := time.Now()
 	tmp, err := os.MkdirTemp("", "pluginhost-supervised")
 	if err != nil {
@@ -75,7 +86,7 @@ func TestMain(m *testing.M) {
 	code := 0
 	// Go owns the build graph and concurrency. Each process still owns its
 	// helpers; only test-name discovery avoids preparing executables.
-	out, err := exec.Command("go", "build", "-o", tmp+string(os.PathSeparator),
+	out, err := exec.Command("go", "build", "-o", tmp+string(os.PathSeparator), "-buildvcs=false",
 		"../../cmd/aii-plugin-worker", "../supervisor/testdata/fakechild", "../../cmd/aii").CombinedOutput()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build pluginhost helpers: %v\n%s", err, out)
@@ -132,7 +143,7 @@ func TestPluginhostPreparationKeepsDiscoveryCheapAndCleansUp(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, tc.selection, "-test.v")
 			cmd.WaitDelay = 5 * time.Second
-			cmd.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
+			cmd.Env = append(helpertest.WithoutEnv(os.Environ()), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"TMPDIR="+temporary, "AII_PREPARATION_LOG="+log,
 				"AII_PREPARATION_EXIT="+tc.buildExit, "AII_PREPARATION_PROBE="+tc.probe)
 			output, err := cmd.CombinedOutput()
@@ -305,12 +316,12 @@ func TestSupervisedKVForwardedToRealBroker(t *testing.T) {
 		[]byte(`{"operation":"kv.get","target":{"key":"greeting"},"arguments":{}}`),
 	)
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
+	reg := newRegistry(t)
+	pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"roundtrip"}, guest, nil))
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := newRegistry(t)
-	pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"roundtrip"}, guest, nil))
 	ap, err := Activate(context.Background(), pkg, reg, supervisedOpts(Options{Broker: h}))
 	if err != nil {
 		t.Fatal(err)
@@ -364,17 +375,19 @@ func TestSupervisedSignedT1NetFetchE2E(t *testing.T) {
 
 	st := newBrokerStore(t)
 	reg := newRegistry(t)
+	pkg := writePkg(t, spec)
+	roots := signerRoots(t)
 	h, err := broker.New(broker.Config{
 		Store:        st,
-		Grants:       map[string]broker.Grant{id: {Hosts: []string{hostPort}}},
+		Grants:       map[string]broker.Grant{id: bindTestGrant(t, pkg, roots, broker.Grant{Hosts: []string{hostPort}})},
 		Guard:        guardAdmitting(ts),
 		ObserveFetch: reg.NotifyFetch,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ap, err := Activate(context.Background(), writePkg(t, spec), reg,
-		supervisedOpts(Options{Roots: signerRoots(t), Broker: h}))
+	ap, err := Activate(context.Background(), pkg, reg,
+		supervisedOpts(Options{Roots: roots, Broker: h}))
 	if err != nil {
 		t.Fatal(err)
 	}

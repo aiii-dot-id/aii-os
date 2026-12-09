@@ -52,7 +52,7 @@ func newArchiveFixture(t *testing.T, rows ...string) archiveFixture {
 			t.Fatal(err)
 		}
 	}
-	for _, script := range []string{"release.sh", "build-all.sh", "archives.sh", "third-party-licenses.sh"} {
+	for _, script := range []string{"release.sh", "build-all.sh", "archives.sh", "third-party-licenses.sh", "vcs-mode.sh"} {
 		write(filepath.Join(f.root, "packaging", script), readPackaging(t, script), 0o755)
 	}
 	write(filepath.Join(f.root, "VERSION"), "9.9.9\n", 0o644)

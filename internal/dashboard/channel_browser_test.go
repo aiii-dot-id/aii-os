@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -20,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/browsertest"
 	"github.com/coder/websocket"
 	"github.com/pion/turn/v5"
 )
@@ -38,7 +37,7 @@ func routedAddress() bool {
 }
 
 func TestARealBrowserCarriesItsSessionOnAChannel(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -54,7 +53,7 @@ func TestARealBrowserCarriesItsSessionOnAChannel(t *testing.T) {
 }
 
 func TestAPageThatIsLeftEndsItsChannelAtOnce(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -78,9 +77,6 @@ func TestAPageThatIsLeftEndsItsChannelAtOnce(t *testing.T) {
 	}
 }
 
-// turnOnThisMachine is a TURN server on one of this machine's own IPv4
-// addresses outside loopback, and the session servers that name it; false
-// when the machine has no such address.
 func turnOnThisMachine(t *testing.T) ([]ICEServer, bool) {
 	var ip net.IP
 	addrs, _ := net.InterfaceAddrs()
@@ -112,17 +108,22 @@ func turnOnThisMachine(t *testing.T) ([]ICEServer, bool) {
 	return []ICEServer{{URLs: []string{"turn:" + udp.LocalAddr().String() + "?transport=udp"}, Username: user, Credential: pass}}, true
 }
 
-// closedTab opens the rig's page in a new tab of a Chrome-family browser and
-// closes that tab through the browser's DevTools endpoint when the page says
-// it is leaving.
 func closedTab(t *testing.T, engine browserEngine, path string, servers []ICEServer) {
 	root := t.TempDir()
 	profile := filepath.Join(root, "profile")
 	if err := os.Mkdir(profile, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := prepareBrowserHome(engine, root); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(path, append([]string{"--remote-debugging-port=0"}, engine.args(profile, "about:blank")...)...)
 	cmd.Env = append(browserEnv(engine, root, os.Environ()), "DBUS_SESSION_BUS_ADDRESS=disabled:")
+	if engine.singleton {
+		ownTemp, done := chromeLaunchTemp(t)
+		t.Cleanup(done)
+		cmd.Env = append(cmd.Env, "TMPDIR="+ownTemp)
+	}
 	outputPath := filepath.Join(root, "output.log")
 	output, err := os.Create(outputPath)
 	if err != nil {
@@ -139,17 +140,9 @@ func closedTab(t *testing.T, engine browserEngine, path string, servers []ICESer
 			t.Errorf("%s cleanup: %v", engine.name, err)
 		}
 	})
-	// The browser writes the port it chose on the first line of this file.
-	var port string
-	for limit := time.Now().Add(60 * time.Second); port == ""; time.Sleep(50 * time.Millisecond) {
-		if raw, err := os.ReadFile(filepath.Join(profile, "DevToolsActivePort")); err == nil {
-			if first, _, ok := strings.Cut(string(raw), "\n"); ok {
-				port = first
-			}
-		}
-		if time.Now().After(limit) {
-			t.Fatalf("%s served no DevTools endpoint within 60 s; it said:\n%s", engine.name, browserSaid(outputPath))
-		}
+	port, _, err := browsertest.ReadDevToolsActivePort(profile, browser.exited, browser.running, 60*time.Second)
+	if err != nil {
+		t.Fatalf("%s: %v; it said:\n%s", engine.name, err, browserSaid(outputPath))
 	}
 	devtools := "http://127.0.0.1:" + port
 	tab := make(chan string, 1)
@@ -228,12 +221,6 @@ func realBrowserChannel(t *testing.T, engine browserEngine, path string, candida
 	runServerInOneEngine(t, engine, path, address, results, 0, 0, 0)
 }
 
-// channelRig serves the shipped page script, a probe and the identity's own
-// negotiation, with the session servers given, over a real socket, and
-// returns its address and where verdicts arrive. The session echoes what it
-// is sent. A page that says it is leaving (/__leaving) is given a verdict by
-// the identity: whether its channel ended within a second; leaving, when
-// given, is called then.
 func channelRig(t *testing.T, candidateFirst bool, probe string, servers []ICEServer, leaving func() error) (string, <-chan string) {
 	s := New("127.0.0.1", 0, &WSHandler{})
 	modules := wsProbeModules(t, probe)
@@ -244,7 +231,7 @@ func channelRig(t *testing.T, candidateFirst bool, probe string, servers []ICESe
 		default:
 		}
 	}
-	ended := make(chan time.Time, 1) // when the session's carrier ended
+	ended := make(chan time.Time, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	session := func(w http.ResponseWriter, r *http.Request) {
 		socket, err := websocket.Accept(w, r, nil)
@@ -347,7 +334,7 @@ func channelRig(t *testing.T, candidateFirst bool, probe string, servers []ICESe
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Cleanup(cancel) // the sessions end before the server waits for them
+	t.Cleanup(cancel)
 	return server.URL, results
 }
 
@@ -384,9 +371,6 @@ try {
 } catch (e) { report('FAIL: ' + ((e && e.message) || String(e))); }
 `
 
-// leavingProbe holds a session on a channel whose path at the page is only
-// through the TURN server, says it is leaving, and then navigates away or
-// waits to be closed.
 func leavingProbe(navigate bool) string {
 	return strings.Replace(realBrowserLeavingProbe, "NAVIGATE", strconv.FormatBool(navigate), 1)
 }

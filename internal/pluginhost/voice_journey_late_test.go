@@ -14,7 +14,7 @@ package pluginhost
 //     the host's store. When a write of the host's has come to wait for it,
 //     the lock is kept for the time the journey names from then, and let go.
 //     The host records a plugin's durable write in that store before it
-//     answers it (broker.go, resultReply: only settings.get, fs.read and
+//     answers it (invoke.go, resultReply: only settings.get, fs.read and
 //     fs.list are answered first), so that answer waits about the named
 //     time. The file's own syncs are not slowed by this, and nothing here
 //     can make the host answer later than its store's own five seconds for a
@@ -458,7 +458,7 @@ type journeySlowCall struct {
 	Seconds   float64 `json:"seconds"`
 }
 
-// The host's line (internal/broker/broker.go, noteSlowStorage):
+// The host's line (internal/broker/binding.go, noteSlowStorage):
 // "plugin %s: %s took %s on this machine's storage (said from %s: plugins.runtime.slow_storage_call_ms)".
 var journeySlowLine = regexp.MustCompile(`plugin \S+: (\S+) took (\S+) on this machine's storage`)
 

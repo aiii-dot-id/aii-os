@@ -4,6 +4,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -22,10 +23,10 @@ func TestShellOutputIsCappedWithTypedTruncation(t *testing.T) {
 	if len(res.Output) > shellOutputCap+256 {
 		t.Fatalf("output length %d exceeds the cap — retention is not bounded", len(res.Output))
 	}
-	if !strings.Contains(res.Output, "capped") || !strings.Contains(res.Output, "discarded") {
-		t.Fatal("the cap must say what it did and how much it dropped")
-	}
-	if !strings.HasPrefix(res.Output, "xxxxxxxxxx") {
-		t.Fatal("the HEAD of the output must survive — that is where the diagnostic lives")
+	const line = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+	body := strings.Repeat(line, 8000)
+	wantTrailer := fmt.Sprintf("\n[output capped at %d bytes; %d more bytes were produced and discarded]", shellOutputCap, len(body)-shellOutputCap)
+	if res.Trailer != wantTrailer || res.Output != body[:shellOutputCap]+wantTrailer {
+		t.Fatalf("expected exactly %d captured command bytes and trailer %q, got %d output bytes and trailer %q", shellOutputCap, wantTrailer, len(res.Output), res.Trailer)
 	}
 }

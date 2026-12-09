@@ -80,12 +80,13 @@ type terminalRunning interface {
 }
 
 type Evidence struct {
-	ID           string
-	Version      string
-	Package      string
-	PackageHash  string
-	ManifestHash string
-	Tier         string
+	ID            string
+	Version       string
+	Package       string
+	PackageHash   string
+	ManifestHash  string
+	ArchiveSHA256 string
+	Tier          string
 
 	Family string
 

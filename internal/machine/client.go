@@ -44,6 +44,11 @@ const (
 
 var ErrNotLinked = errors.New("this identity is not linked to the machine service")
 
+type serverImageReadError struct{ err error }
+
+func (e serverImageReadError) Error() string { return e.err.Error() }
+func (e serverImageReadError) Unwrap() error { return e.err }
+
 type ClientOptions struct {
 	Dir string
 
@@ -53,7 +58,7 @@ type ClientOptions struct {
 
 	Build Build
 
-	ServerImage func() string
+	ServerImage func() (string, error)
 
 	Relaunch      func() error
 	RelaunchAfter time.Duration
@@ -81,6 +86,8 @@ type Snapshot struct {
 	Error string
 
 	Failing bool
+
+	Remedy string
 
 	StartError string
 	Since      time.Time
@@ -167,6 +174,13 @@ func (c *Client) Need(ctx context.Context, p NeedParams) (NeedResult, error) {
 	return res, nil
 }
 
+func needFor(s Speaks, p NeedParams) NeedParams {
+	if !s.has(MsgNeedDiskFloor) {
+		p.DiskFloor = nil
+	}
+	return p
+}
+
 func (c *Client) Release(ctx context.Context, refs []LinkRef) error {
 	if err := c.Covers(NeederPlugin("references"), []string{MsgRelease}); err != nil {
 		return err
@@ -233,9 +247,14 @@ func (c *Client) Run(ctx context.Context) {
 			c.set(func(s *Snapshot) {
 				*s = Snapshot{State: StateRefused, Identity: s.Identity, Refusal: ref, Since: s.Since}
 			})
+		} else if reason, ok := RuntimeDirRefusal(err); ok {
+
+			down := Snapshot{State: StateDown, Error: reason, Remedy: RuntimeDirRemedy}
+			c.set(func(s *Snapshot) { down.Identity, down.Since = s.Identity, s.Since; *s = down })
 		} else {
 			down := Snapshot{State: StateDown, Error: err.Error()}
-			if c.opts.Relaunch != nil && time.Since(lost) >= c.opts.RelaunchAfter {
+			var imgErr serverImageReadError
+			if c.opts.Relaunch != nil && !errors.As(err, &imgErr) && time.Since(lost) >= c.opts.RelaunchAfter {
 				down = c.relaunch(down)
 			}
 			c.set(func(s *Snapshot) { down.Identity, down.Since = s.Identity, s.Since; *s = down })
@@ -307,7 +326,10 @@ func (c *Client) dial(ctx context.Context) (net.Conn, helloParams, error) {
 		}
 		image := ""
 		if c.opts.ServerImage != nil {
-			image = c.opts.ServerImage()
+			image, err = c.opts.ServerImage()
+			if err != nil {
+				return nil, helloParams{}, serverImageReadError{err: err}
+			}
 		}
 		conn, err = dialLink(ctx, path, image)
 	}
@@ -402,7 +424,12 @@ func (c *Client) serveLink(ctx context.Context, conn net.Conn, hello helloParams
 		case <-t.C:
 		case a := <-c.asks:
 			id++
-			raw, err := call(conn, id, a.method, a.params)
+			params := a.params
+			if p, ok := params.(NeedParams); ok {
+
+				params = needFor(hello.Speaks, p)
+			}
+			raw, err := call(conn, id, a.method, params)
 			a.reply <- answer{raw: raw, err: err}
 			var ref *Refusal
 			if err != nil && !errors.As(err, &ref) {

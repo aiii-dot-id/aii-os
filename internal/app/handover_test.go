@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,12 +30,18 @@ import (
 // The helper is this test, run again with AII_HANDOVER_HELPER_DIR set.
 func TestAHandedOverCopyWaitsForTheProcessItTookOverFrom(t *testing.T) {
 	if dir := os.Getenv("AII_HANDOVER_HELPER_DIR"); dir != "" {
-		if _, err := (&App{}).claimIdentity(dir); err != nil {
+		holder := &App{}
+		release, err := holder.claimIdentity(dir)
+		if err != nil {
 			t.Fatalf("the helper could not take the claim: %v", err)
 		}
+		defer release()
+		runtime.GC()
+		runtime.GC()
 		fmt.Println("claim-held")
 		// Held until the parent says to go; the process's exit lets it go.
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		runtime.KeepAlive(holder)
 		return
 	}
 

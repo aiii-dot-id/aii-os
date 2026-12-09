@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,9 +24,21 @@ const ServingRoute = "/serving"
 
 const ServingKeyName = "serving.key"
 
-func ServingKeyPath(slotDir string) string { return filepath.Join(slotDir, ServingKeyName) }
+const ServingKeyDir = "data"
+
+func ServingKeyPath(slotDir string) string {
+	return filepath.Join(slotDir, ServingKeyDir, ServingKeyName)
+}
+
+func legacyServingKeyPath(slotDir string) string { return filepath.Join(slotDir, ServingKeyName) }
 
 func WriteServingKey(slotDir string) ([]byte, error) {
+	if err := os.Remove(legacyServingKeyPath(slotDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("could not remove the serving key an earlier version of aii kept at %s: %w", legacyServingKeyPath(slotDir), err)
+	}
+	if err := os.MkdirAll(filepath.Join(slotDir, ServingKeyDir), 0o700); err != nil {
+		return nil, fmt.Errorf("could not make the folder for the dashboard's serving key: %w", err)
+	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
@@ -81,12 +96,18 @@ func PortFree(port int) bool {
 }
 
 type NotServingError struct {
-	Port   int
-	Within time.Duration
-	Other  bool
+	Port    int
+	Within  time.Duration
+	Other   bool
+	NoProof bool
 }
 
+const NoProofWords = "port %d answers, but aii could not confirm that it is this identity's dashboard, and something is where an aii from before the update kept its key: if that older aii is still running, restart it to finish the update"
+
 func (e *NotServingError) Error() string {
+	if e.NoProof {
+		return fmt.Sprintf(NoProofWords, e.Port)
+	}
 	if e.Other {
 		return fmt.Sprintf("port %d answers, but not with this identity's proof: another program holds the port", e.Port)
 	}
@@ -100,32 +121,36 @@ func Seconds(d time.Duration) string {
 func WaitServing(port int, dir string, within time.Duration) error {
 	deadline := time.Now().Add(within)
 	for {
-		other := false
+		other, noProof := false, false
 		if Serving(port) {
-			if proved(port, dir) {
+			ok, older := proved(port, dir)
+			if ok {
 				return nil
 			}
-			other = true
+			other, noProof = !older, older
 		}
 		if !time.Now().Before(deadline) {
-			return &NotServingError{Port: port, Within: within, Other: other}
+			return &NotServingError{Port: port, Within: within, Other: other, NoProof: noProof}
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
 }
 
-func proved(port int, dir string) bool {
+func proved(port int, dir string) (ok, older bool) {
 	raw, err := atomicfile.ReadFile(ServingKeyPath(dir))
 	if err != nil {
-		return false
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, false
+		}
+		return false, oldPlaceHolds(dir)
 	}
 	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
 	if err != nil || len(key) == 0 {
-		return false
+		return false, false
 	}
 	challenge := make([]byte, 32)
 	if _, err := rand.Read(challenge); err != nil {
-		return false
+		return false, false
 	}
 	client := &http.Client{
 		Timeout:       2 * time.Second,
@@ -134,10 +159,19 @@ func proved(port int, dir string) bool {
 	}
 	res, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d%s?c=%s", port, ServingRoute, hex.EncodeToString(challenge)))
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 256))
 	got, err := hex.DecodeString(strings.TrimSpace(string(body)))
-	return res.StatusCode == http.StatusOK && err == nil && hmac.Equal(got, ServingProof(key, challenge))
+	if res.StatusCode == http.StatusOK && err == nil && hmac.Equal(got, ServingProof(key, challenge)) {
+		return true, false
+	}
+
+	return false, oldPlaceHolds(dir)
+}
+
+func oldPlaceHolds(dir string) bool {
+	_, err := os.Lstat(legacyServingKeyPath(dir))
+	return err == nil
 }

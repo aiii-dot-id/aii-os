@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 	"github.com/aiii-dot-id/aii-os/internal/genesis"
 	"github.com/aiii-dot-id/aii-os/internal/genesis/genesistest"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
@@ -44,7 +45,14 @@ func maintAppWithDatabaseIn(t *testing.T, sub string) (*testApp, string, string)
 
 func maintAppDatabase(t *testing.T, sub string, compressed bool) (*testApp, string, string) {
 	t.Helper()
-	dir := t.TempDir()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "data")
+	if err := fileperm.MkdirOwnerOnly(dir); err != nil {
+		t.Fatal(err)
+	}
 	keyPath, ledgerPath, dbPath := birthFixture(t, dir, "Maint")
 	if sub != "" {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
@@ -60,7 +68,7 @@ func maintAppDatabase(t *testing.T, sub string, compressed bool) (*testApp, stri
 		}
 		dbPath = converted
 	}
-	a := &testApp{cfg: Settings{Identity: Identity{LedgerPath: ledgerPath, DBPath: dbPath, KeyPath: keyPath}}}
+	a := &testApp{cfg: Settings{PrivateDataDir: dir, Identity: Identity{LedgerPath: ledgerPath, DBPath: dbPath, KeyPath: keyPath}}}
 	st, err := store.NewForTest(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -196,6 +204,18 @@ func (a *testApp) wires() Wires {
 			return a.ledger.LastSeq(), true
 		},
 		BootChain: func() string { return "" }, // no boot walked a chain here
+		// As the app's door does, less its hold: no minter runs here.
+		SetSuccessorAside: func(successorKeyFile []byte) (bool, error) {
+			return SetSuccessorAside(successorKeyFile, a.configSnapshot().Identity.KeyPath, func(commitment string) (bool, error) {
+				recs, err := a.store.SuccessorCommitments()
+				for _, r := range recs {
+					if r.Commitment == commitment {
+						return true, err
+					}
+				}
+				return false, err
+			})
+		},
 	}
 }
 
@@ -310,7 +330,7 @@ func backupFiles(t *testing.T, dir string) []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if e.IsDir() && backupSeqRe.MatchString(e.Name()) {
+		if backupSeqRe.MatchString(e.Name()) && (e.IsDir() || e.Type().IsRegular()) {
 			out = append(out, e.Name())
 		}
 	}
@@ -336,7 +356,7 @@ func snapshotSeq(t *testing.T, name string) uint64 {
 // check with stock tools, and what it published restores — the record
 // and the database together.
 func TestMaintenanceCopiesOnlyWhatVerifies(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 
@@ -345,7 +365,7 @@ func TestMaintenanceCopiesOnlyWhatVerifies(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("first pass: %d backups, want 1 (%v)", len(files), files)
 	}
-	first := filepath.Join(dir, files[0])
+	first := openFixtureSnapshot(t, a, dir, files[0])
 	if got := snapshotSeq(t, files[0]); got != a.ledger.LastSeq() {
 		t.Fatalf("backup seq %d, ledger at %d", got, a.ledger.LastSeq())
 	}
@@ -402,7 +422,8 @@ func TestMaintenanceCopiesOnlyWhatVerifies(t *testing.T) {
 		t.Fatalf("newest backup at seq %d, ledger at %d", snapshotSeq(t, newest), a.ledger.LastSeq())
 	}
 	restoreDB := filepath.Join(t.TempDir(), "aii.db")
-	raw, err := os.ReadFile(filepath.Join(dir, newest, SnapshotDB))
+	opened := openFixtureSnapshot(t, a, dir, newest)
+	raw, err := os.ReadFile(filepath.Join(opened, SnapshotDB))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +435,7 @@ func TestMaintenanceCopiesOnlyWhatVerifies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.ReplayFromFile(filepath.Join(dir, newest, "ledger.jsonl")); err != nil {
+	if err := st.ReplayFromFile(filepath.Join(opened, "ledger.jsonl")); err != nil {
 		t.Fatalf("THE BACKUP DOES NOT RESTORE: %v", err)
 	}
 }
@@ -456,7 +477,7 @@ func TestACorruptLedgerProducesNoCopyAndAnAlert(t *testing.T) {
 // AND AN ALREADY-GOOD COPY IS PROTECTED BY THE REFUSAL. Corruption
 // after a healthy backup must not replace it, age it out, or touch it.
 func TestAnOlderGoodCopySurvivesLaterCorruption(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 
@@ -465,7 +486,7 @@ func TestAnOlderGoodCopySurvivesLaterCorruption(t *testing.T) {
 	if len(good) != 1 {
 		t.Fatalf("fixture: want one good backup, got %v", good)
 	}
-	goodBytes, err := os.ReadFile(filepath.Join(dir, good[0], "ledger.jsonl"))
+	goodBytes, err := os.ReadFile(filepath.Join(dir, good[0]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +494,7 @@ func TestAnOlderGoodCopySurvivesLaterCorruption(t *testing.T) {
 	tamperChain(t, keyPath, cfg.Identity.LedgerPath)
 	a.continuity.runMaintenance(t.Context()) // the capture's own gate refuses; the chain fails loudly
 
-	after, err := os.ReadFile(filepath.Join(dir, good[0], "ledger.jsonl"))
+	after, err := os.ReadFile(filepath.Join(dir, good[0]))
 	if err != nil {
 		t.Fatal("the good backup is gone")
 	}
@@ -502,18 +523,19 @@ func TestSafeModeVerifiesButWritesNothing(t *testing.T) {
 
 func TestMaintenanceBacksUpAndRestoreProvesCompressedStore(t *testing.T) {
 	a, _, _ := maintAppDatabase(t, "", true)
+	qualifyFixtureRecovery(t, a)
 	a.continuity.runMaintenance(t.Context())
 	dir := a.backupsDir(a.configSnapshot())
 	backups := backupFiles(t, dir)
 	if len(backups) != 1 {
 		t.Fatalf("compressed source produced %d proved snapshots", len(backups))
 	}
-	image := filepath.Join(dir, backups[0], "aii.db")
+	image := filepath.Join(openFixtureSnapshot(t, a, dir, backups[0]), "aii.db")
 	b, err := os.ReadFile(image)
 	if err != nil || !bytes.HasPrefix(b, []byte("SQLite format 3\x00")) {
 		t.Fatalf("snapshot is not ordinary SQLite: %v", err)
 	}
-	if _, _, err := store.InspectCopy(t.Context(), image); err != nil {
+	if _, _, err := store.InspectCopy(t.Context(), image, filepath.Join(t.TempDir(), "integrity")); err != nil {
 		t.Fatalf("snapshot inspection: %v", err)
 	}
 }
@@ -525,7 +547,7 @@ func TestMaintenanceBacksUpAndRestoreProvesCompressedStore(t *testing.T) {
 // published over them, the operator is told today rather than at the
 // next append, and the good copy from before stands.
 func TestATornTailIsRefusedNotTrimmed(t *testing.T) {
-	a, _, _ := maintApp(t)
+	a, _, _ := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	a.continuity.runMaintenance(t.Context())

@@ -39,7 +39,7 @@ func TestAFloorAdmitsThisHostAndRefusesEveryOlderOne(t *testing.T) {
 		{floor: "0.1.11", id: "com.aiii.examples.gmail", release: "0.1.0", older: []string{"0.1.10", "0.1.9"}, below: "0.1.10"},
 	} {
 		t.Run(f.floor, func(t *testing.T) {
-			if got := version.Authored(); !packagefmt.ValidHostBound(got) || packagefmt.CompareHostBounds(got, f.floor) < 0 {
+			if got := version.Authored(); func() bool { cmp, ok := packagefmt.CompareHostToBound(got, f.floor); return !ok || cmp < 0 }() {
 				t.Fatalf("this host is authored as %q: a release that needs %s would refuse it", got, f.floor)
 			}
 			m := &packagefmt.Manifest{ID: f.id, Version: f.release, AiiosMinVersion: f.floor}

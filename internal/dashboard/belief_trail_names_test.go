@@ -28,7 +28,7 @@ func TestABeliefTrailNamesEveryBeliefFieldOnTheWire(t *testing.T) {
 			ID:            "b_named",
 			Statement:     "a check is worth nothing until it can say no",
 			Ring:          2,
-			Confidence:    0.88,
+			Confidence:    stated(0.88),
 			EvidenceCount: 3,
 			Archived:      false,
 			HeldSince:     "2026-05-01T00:00:00Z",

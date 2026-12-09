@@ -263,7 +263,7 @@ func (b *Binding) admitSandbox(pol policySnapshot, op, path string) (resolvedRoo
 	if !b.envelopeHas(capFSSandbox) {
 		return resolvedRoot{}, "", &outcome{status: statusDenied, reason: reasonNotInEnvelope, detail: capFSSandbox + " is not in the signed capability envelope"}
 	}
-	if !pol.grant(b.pluginID).Files {
+	if !b.grant(pol).Files {
 		return resolvedRoot{}, "", &outcome{status: statusDenied, reason: reasonPolicyDeny,
 			detail: fmt.Sprintf("the operator has not granted this plugin files (plugins.grants.%s.files)", b.pluginID)}
 	}
@@ -326,15 +326,28 @@ func (b *Binding) heldIn(root resolvedRoot, op, rel string) func(fs.FileInfo, *o
 		if err := gate.Held(file, by); err != nil {
 			return err
 		}
-		_, _, err := gate.Admit(b.pluginID+" "+op, filepath.Join(root.dir, rel))
-		return err
+		if _, _, err := gate.Admit(b.pluginID+" "+op, filepath.Join(root.dir, rel)); err != nil {
+			return err
+		}
+
+		if lg, ok := gate.(interface {
+			LoginHeld(op string, by *os.File) error
+		}); ok && writesFiles(op) {
+			return lg.LoginHeld(b.pluginID+" "+op, by)
+		}
+		return nil
 	}
+}
+
+func writesFiles(op string) bool {
+	return op == opFSWrite || op == opFSPublish || op == opFSDelete
 }
 
 func isHeld(err error) bool {
 	var kept *tools.SubstrateError
 	var unchecked *firewall.UncheckedError
-	return errors.As(err, &kept) || errors.As(err, &unchecked) || errors.Is(err, tools.ErrOutsideSandbox)
+	var login *tools.LoginPlaceError
+	return errors.As(err, &kept) || errors.As(err, &unchecked) || errors.As(err, &login) || errors.Is(err, tools.ErrOutsideSandbox)
 }
 
 func stillAt(osRoot *os.Root, rel string, made fs.FileInfo) bool {
@@ -423,22 +436,58 @@ func noSymlinkOnPath(root *os.Root, rel string) error {
 	return nil
 }
 
-func treeSize(root *os.Root) (bytes int64, entries int, over bool) {
-	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || p == "." {
-			return nil
+var privateAdmitSeam func()
+
+func admitPrivateFiles(root *os.Root, rel string, incoming, capBytes int, staged bool) *outcome {
+	added := 0
+	for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
+		_, err := root.Lstat(parent)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return &outcome{status: statusFailed, reason: reasonFSIOFailed, detail: "cannot inspect destination parent: " + err.Error()}
+		}
+		added++
+	}
+	if privateAdmitSeam != nil {
+		privateAdmitSeam()
+	}
+	if staged && added == 0 {
+		return nil
+	}
+	if !staged {
+		added++
+	}
+	entries := 0
+	var used int64
+	err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == "." {
+			return err
 		}
 		entries++
-		if entries > MaxFileEntries {
-			over = true
+		if entries+added > MaxFileEntries {
 			return fs.SkipAll
 		}
-		if info, ierr := d.Info(); ierr == nil && info.Mode().IsRegular() {
-			bytes += info.Size()
+		if !staged && d.Type().IsRegular() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			used += info.Size()
 		}
 		return nil
 	})
-	return bytes, entries, over
+	if err != nil {
+		return &outcome{status: statusFailed, reason: reasonFSIOFailed, detail: "cannot measure private directory: " + err.Error()}
+	}
+	if entries+added > MaxFileEntries {
+		return &outcome{status: statusFailed, reason: reasonFSQuotaExceeded, transportOK: true, detail: fmt.Sprintf("the destination requires %d additional entries; the private directory would exceed %d", added, MaxFileEntries)}
+	}
+	if !staged && used+int64(incoming) > int64(capBytes) {
+		return &outcome{status: statusFailed, reason: reasonFSQuotaExceeded, transportOK: true, detail: fmt.Sprintf("the private directory holds %d bytes; writing %d would pass the %d-byte ceiling", used, incoming, capBytes)}
+	}
+	return nil
 }
 
 func (b *Binding) dispatchFS(p invokeParams, pol policySnapshot) ([]byte, error) {
@@ -508,9 +557,14 @@ func (b *Binding) dispatchFS(p invokeParams, pol policySnapshot) ([]byte, error)
 		return reply(outcome{status: statusDenied, reason: reasonFSSymlinkRefused, detail: "real paths only: " + err.Error()})
 	}
 
+	if root.private && (p.Operation == opFSWrite || p.Operation == opFSPublish || p.Operation == opFSDelete) {
+		unlock := b.host.publishLock("", root.dir, "")
+		defer unlock()
+	}
+
 	switch p.Operation {
 	case opFSList:
-		return b.fsList(reply, osRoot, root, rel)
+		return b.fsList(reply, p, osRoot, root, rel)
 	case opFSRead:
 		return b.fsRead(reply, p, osRoot, root, rel)
 	case opFSWrite:
@@ -534,7 +588,27 @@ func boundedPath(p string) error {
 
 type replyFn func(outcome) ([]byte, error)
 
-func (b *Binding) fsList(reply replyFn, osRoot *os.Root, root resolvedRoot, rel string) ([]byte, error) {
+func (b *Binding) fsList(reply replyFn, p invokeParams, osRoot *os.Root, root resolvedRoot, rel string) ([]byte, error) {
+	after := ""
+	if len(p.Arguments) > 0 {
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(p.Arguments, &args); err != nil {
+			return reply(outcome{status: statusDenied, reason: reasonArgumentInvalid, detail: "arguments must be an object"})
+		}
+		for name, raw := range args {
+			switch name {
+			case "after":
+
+				var name *string
+				if err := json.Unmarshal(raw, &name); err != nil || name == nil || len(*name) > MaxFilePathBytes || strings.ContainsAny(*name, "/\x00") {
+					return reply(outcome{status: statusDenied, reason: reasonArgumentInvalid, detail: fmt.Sprintf("after must be one entry's name (a string of at most %d bytes, with no / or NUL): the last name of the page before", MaxFilePathBytes)})
+				}
+				after = *name
+			default:
+				return reply(outcome{status: statusDenied, reason: reasonNetUnknownArgument, detail: fmt.Sprintf("argument %q is not supported by fs.list (after)", name)})
+			}
+		}
+	}
 	f, err := osRoot.Open(rel)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -548,6 +622,9 @@ func (b *Binding) fsList(reply replyFn, osRoot *os.Root, root resolvedRoot, rel 
 		return reply(outcome{status: statusFailed, reason: reasonFSIOFailed, detail: "read directory: " + err.Error()})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	if after != "" {
+		entries = entries[sort.Search(len(entries), func(i int) bool { return entries[i].Name() > after }):]
+	}
 	truncated := false
 	if len(entries) > MaxListEntries {
 		entries, truncated = entries[:MaxListEntries], true
@@ -786,6 +863,11 @@ func (b *Binding) fsPublish(reply replyFn, p invokeParams, pol policySnapshot, o
 		return reply(outcome{status: statusFailed, reason: reasonFSGenerationMismatch, transportOK: true, detail: fmt.Sprintf("the published file is sha256 %s, not the expected %s — read it again before replacing it; nothing replaced", current, expected)})
 	}
 
+	if root.private {
+		if refused := admitPrivateFiles(osRoot, rel, len(data), b.filesCapBytes(), !haveData); refused != nil {
+			return reply(*refused)
+		}
+	}
 	parents, err := firewall.MakeParents(osRoot, rel, 0o700)
 	if err != nil {
 		return reply(outcome{status: statusFailed, reason: reasonFSIOFailed, detail: "mkdir: " + err.Error()})
@@ -801,15 +883,7 @@ func (b *Binding) fsPublish(reply replyFn, p invokeParams, pol policySnapshot, o
 	var size int64
 	if haveData {
 		capBytes := b.filesCapBytes()
-		if root.private {
-			used, entries, over := treeSize(osRoot)
-			if over || entries >= MaxFileEntries {
-				return reply(outcome{status: statusFailed, reason: reasonFSQuotaExceeded, transportOK: true, detail: fmt.Sprintf("the private directory holds %d entries; the ceiling is %d — nothing replaced", entries, MaxFileEntries)})
-			}
-			if used+int64(len(data)) > int64(capBytes) {
-				return reply(outcome{status: statusFailed, reason: reasonFSQuotaExceeded, transportOK: true, detail: fmt.Sprintf("the private directory holds %d bytes; publishing %d more would pass the %d-byte ceiling — nothing replaced", used, len(data), capBytes)})
-			}
-		} else {
+		if !root.private {
 			b.filesMu.Lock()
 			budgeted := b.sandboxWritten + len(data)
 			b.filesMu.Unlock()
@@ -867,6 +941,7 @@ func (b *Binding) fsPublish(reply replyFn, p invokeParams, pol policySnapshot, o
 		f.Close()
 		source, digest, size, put = fromRel, sum, fi.Size(), fi
 	}
+	b.host.beforePublishRename(osRoot, rel)
 
 	replaced := exists
 	if err := osRoot.Rename(source, rel); err != nil {
@@ -1038,12 +1113,8 @@ func (b *Binding) fsWrite(reply replyFn, p invokeParams, osRoot *os.Root, root r
 
 	capBytes := b.filesCapBytes()
 	if root.private {
-		used, entries, over := treeSize(osRoot)
-		if over || entries >= MaxFileEntries {
-			return reply(outcome{status: statusFailed, reason: reasonFSQuotaExceeded, transportOK: true, detail: fmt.Sprintf("the private directory holds %d entries; the ceiling is %d", entries, MaxFileEntries)})
-		}
-		if used+int64(len(data)) > int64(capBytes) {
-			return reply(outcome{status: statusFailed, reason: reasonFSQuotaExceeded, transportOK: true, detail: fmt.Sprintf("the private directory holds %d bytes; writing %d would pass the %d-byte ceiling", used, len(data), capBytes)})
+		if refused := admitPrivateFiles(osRoot, rel, len(data), capBytes, false); refused != nil {
+			return reply(*refused)
 		}
 	} else {
 		b.filesMu.Lock()

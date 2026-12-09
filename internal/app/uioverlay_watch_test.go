@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// TestUIOverlayWatchIsSilentWhenAbsent: an absent overlay directory is
-// the normal case — the snapshot stays empty and nothing broadcasts.
-// The silence discipline: a watcher that fires on nothing is noise.
 func TestUIOverlayWatchIsSilentWhenAbsent(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&Config{Identity: IdentityConfig{LedgerPath: filepath.Join(dir, "ledger.jsonl")}})
@@ -19,12 +16,6 @@ func TestUIOverlayWatchIsSilentWhenAbsent(t *testing.T) {
 	}
 }
 
-// TestUIOverlaySnapshotChanges pins the watcher's trigger: every
-// resolver-visible mutation — file added, edited, deleted, or the
-// directory itself appearing — changes the digest. The broadcast the
-// watcher fans is the house idiom (BroadcastTheme/BroadcastLayout);
-// delivery to a live socket is pinned by the dashboard package's
-// round-trip tests. This test owns the trigger.
 func TestUIOverlaySnapshotChanges(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&Config{Identity: IdentityConfig{LedgerPath: filepath.Join(dir, "ledger.jsonl")}})
@@ -34,10 +25,6 @@ func TestUIOverlaySnapshotChanges(t *testing.T) {
 		t.Fatalf("absent dir must snapshot empty, got %q", base)
 	}
 
-	// An empty directory overrides nothing: the resolver cannot
-	// resolve anything differently, so the digest must not change.
-	// (Negative-control twin of the old assertion: the first
-	// SERVABLE FILE is the event, not the directory.)
 	if err := os.MkdirAll(filepath.Join(dir, "ui"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +32,6 @@ func TestUIOverlaySnapshotChanges(t *testing.T) {
 		t.Fatal("empty dir appearing must NOT change the digest")
 	}
 
-	// A servable file added is a change.
 	css := filepath.Join(dir, "ui", "custom.css")
 	if err := os.WriteFile(css, []byte("body{}"), 0o644); err != nil {
 		t.Fatal(err)
@@ -55,7 +41,6 @@ func TestUIOverlaySnapshotChanges(t *testing.T) {
 		t.Fatalf("added file must appear in digest, got %q", withFile)
 	}
 
-	// A non-servable file is not a change the resolver can see.
 	if err := os.WriteFile(filepath.Join(dir, "ui", "logo.png"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +48,6 @@ func TestUIOverlaySnapshotChanges(t *testing.T) {
 		t.Fatal("non-servable drop must not change the digest")
 	}
 
-	// Nested servable (views/x.js) is a change.
 	if err := os.MkdirAll(filepath.Join(dir, "ui", "views"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +58,6 @@ func TestUIOverlaySnapshotChanges(t *testing.T) {
 		t.Fatal("nested servable must appear in digest")
 	}
 
-	// Deletion is a change.
 	if err := os.Remove(css); err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +66,6 @@ func TestUIOverlaySnapshotChanges(t *testing.T) {
 	}
 }
 
-// TestUIOverlayWatcherLoopUpdatesScreenState is the loop proof at the
-// watchEvery seam: a real watcher running at test cadence against a
-// live dir, a real edit, and dash.overlayLast — "what the screen last
-// saw" — must move. No live server needed: the socket half is pinned
-// end to end by TestOverlayE2EHotReloadPath, this
-// test owns the loop's decide-and-broadcast link. Cutting the loop's
-// digest comparison must fail this test via the deadline.
 func TestUIOverlayWatcherLoopUpdatesScreenState(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&Config{Identity: IdentityConfig{LedgerPath: filepath.Join(dir, "id-ledger.jsonl")}})
@@ -97,10 +73,11 @@ func TestUIOverlayWatcherLoopUpdatesScreenState(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "ui"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	go a.watchUIOverlay()
-	defer a.bgCancel()
+	if !a.runBackground(a.watchUIOverlay) {
+		t.Fatal("app refused to start UI overlay watcher")
+	}
+	defer stopAppBackground(t, a)
 
-	// Wait for the watcher's initial snapshot to be stored.
 	deadline := time.Now().Add(5 * time.Second)
 	for a.dash.overlayLast.Load() == nil && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -109,7 +86,6 @@ func TestUIOverlayWatcherLoopUpdatesScreenState(t *testing.T) {
 		t.Fatal("watcher never stored an initial snapshot")
 	}
 
-	// The edit that must reach the screen.
 	css := filepath.Join(dir, "ui", "custom.css")
 	if err := os.WriteFile(css, []byte("body{background:#101820}"), 0o644); err != nil {
 		t.Fatal(err)
@@ -117,7 +93,7 @@ func TestUIOverlayWatcherLoopUpdatesScreenState(t *testing.T) {
 	deadline = time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if s := a.dash.overlayLast.Load(); s != nil && strings.Contains(*s, "custom.css") {
-			return // green: the loop saw the edit
+			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -127,7 +103,7 @@ func TestUIOverlayWatcherLoopUpdatesScreenState(t *testing.T) {
 func TestOverlayDiffDetectsDeletion(t *testing.T) {
 	one := "/custom.css 100 10"
 	two := "/views/panel.js 200 20"
-	// Deletion: custom.css gone, panel.js added.
+
 	got := overlayDiff(one, two)
 	if len(got) != 2 {
 		t.Fatalf("deletion must surface: want 2 paths (deleted + added), got %v", got)
@@ -135,17 +111,17 @@ func TestOverlayDiffDetectsDeletion(t *testing.T) {
 	if got[0] != "/custom.css" || got[1] != "/views/panel.js" {
 		t.Fatalf("want [/custom.css /views/panel.js], got %v", got)
 	}
-	// Pure deletion: empty new snapshot, one gone path.
+
 	got = overlayDiff(one, "")
 	if len(got) != 1 || got[0] != "/custom.css" {
 		t.Fatalf("pure deletion must surface the path, got %v", got)
 	}
-	// Edit still works: same path, changed line.
+
 	got = overlayDiff(one, "/custom.css 999 10")
 	if len(got) != 1 || got[0] != "/custom.css" {
 		t.Fatalf("edit must surface the path, got %v", got)
 	}
-	// No change: identical snapshots.
+
 	if got := overlayDiff(one, one); got != nil {
 		t.Fatalf("identical snapshots must produce no paths, got %v", got)
 	}

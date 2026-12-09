@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -33,7 +31,7 @@ const frame = sp => say({ type: 'config', config: { llm: { provider: 'OpenAI', m
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 6 } });
   say({ type: 'providers', providers: [{ name: 'OpenAI', chat: true, models: ['m'], default_model: 'm', has_key: true }] });
   frame(speech());

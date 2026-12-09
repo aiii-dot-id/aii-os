@@ -27,7 +27,7 @@ func TestTheFacilitiesBudgetIsTheWindowsAndTheConversationsCeilingDoesNotNarrowI
 
 	a.llmSwap = newSwappableLLM(llm.New(&llm.ClientConfig{Provider: "openai", Model: "m", MaxInputTokens: conversation}))
 	door := facilityLLM{a.llmSwap, a}
-	big := strings.Repeat("an experience worth consolidating. ", 3500) // ~40,000 tokens
+	big := strings.Repeat("an experience worth consolidating. ", 3500)
 	var over *llm.ContextLimitError
 	if err := a.llmSwap.CheckSimple(context.Background(), "system", big); !errors.As(err, &over) {
 		t.Fatalf("rig: the conversation's client refuses a request over its ceiling: %v", err)
@@ -39,10 +39,30 @@ func TestTheFacilitiesBudgetIsTheWindowsAndTheConversationsCeilingDoesNotNarrowI
 		t.Fatalf("the facility door's tool check holds the conversation's ceiling: %v", err)
 	}
 
-	// No window known: the conversation's number is the only one there is.
 	unknown, src := facilityBudgetFor(providerEntry{Name: "dark"}, 32_000, budgetFallback)
 	if unknown != 32_000 || src != budgetFallback {
 		t.Fatalf("with no window known the facilities take the conversation's number and its source: %d (%s)", unknown, src)
+	}
+}
+
+func TestReflectionIsToldTheBudgetsSourceForAKnownWindow(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		entry  providerEntry
+		budget int
+		source budgetSource
+	}{
+		{"a usable window under a lower conversation ceiling", providerEntry{Name: "wide", ContextLength: 200_000, MaxOutputTokens: 8192}, 200_000 - 8192 - promptSafetyTokens, budgetDerived},
+		{"a known window too small for its reserves", providerEntry{Name: "small", ContextLength: 9000, MaxOutputTokens: 8192}, 20_000, budgetDeclared},
+	} {
+		cfg := defaultConfig()
+		cfg.SourcePath = filepath.Join(t.TempDir(), "config.json")
+		a := New(cfg)
+		a.rememberPromptBudget(c.entry, 20_000)
+		cog := a.configState().Cognition
+		if cog.InputBudget != c.budget || cog.InputBudgetSource != string(c.source) {
+			t.Errorf("%s: Reflection is told %d (%s), want %d (%s)", c.name, cog.InputBudget, cog.InputBudgetSource, c.budget, c.source)
+		}
 	}
 }
 

@@ -273,7 +273,7 @@ func quarantineUnreadableConfig(configPath string, cause error) (*app.Config, er
 }
 
 type ForegroundNeedListener interface {
-	Need(active bool, reason string)
+	Need(active bool, reason string, need int64)
 }
 
 func (r *Runtime) SetForegroundNeedListener(l ForegroundNeedListener) {
@@ -281,5 +281,16 @@ func (r *Runtime) SetForegroundNeedListener(l ForegroundNeedListener) {
 		r.a.SubscribeForegroundNeed(nil)
 		return
 	}
-	r.a.SubscribeForegroundNeed(func(need bool, reason string) { l.Need(need, reason) })
+	r.a.SubscribeForegroundNeed(func(active bool, reason string, need uint64) { l.Need(active, reason, int64(need)) })
+}
+
+func (r *Runtime) ReportForegroundState(kind, detail string, need int64) error {
+	if need <= 0 {
+		return fmt.Errorf("mobile: a foreground state for need %d, which was never issued", need)
+	}
+	return r.a.ReportForegroundOSState(kind, detail, uint64(need))
+}
+
+func (r *Runtime) ForegroundOSState() string {
+	return r.a.ForegroundOSState()
 }

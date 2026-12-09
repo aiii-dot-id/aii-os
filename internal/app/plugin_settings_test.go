@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,7 @@ func TestPluginSettingsFromTheViewToTheGuest(t *testing.T) {
 	if len(app.plugins) != 1 {
 		t.Fatalf("the configured plugin must be active: %+v", app.plugins)
 	}
+	bindTestActiveGrants(t, app)
 	tool := app.plugins[0].ToolNames[0]
 
 	// The view: the declaration, the release, the handles a secret may name.
@@ -183,6 +185,25 @@ func TestStoredSettingsSurviveRestartAndAreNamedWhenAReleaseRetiresThem(t *testi
 	})
 	result.Ledger.Close()
 
+	keys := testUninstallKeys(t)
+	certRootRaw, err := json.Marshal(keys.signer.Certifier.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certRootPath := filepath.Join(dir, "certifier-root.json")
+	if err := os.WriteFile(certRootPath, certRootRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trustDir := filepath.Join(dir, "trust")
+	if err := os.MkdirAll(trustDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range keys.trustStatus {
+		if err := os.WriteFile(filepath.Join(trustDir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	const id = "org.example.voiced"
 	build := func(version, settings string) string {
 		files := map[string][]byte{
@@ -198,8 +219,12 @@ func TestStoredSettingsSurviveRestartAndAreNamedWhenAReleaseRetiresThem(t *testi
 				Entrypoint: "variants/linux-x86_64-wasm/plugin.wasm",
 			}},
 			files, nil)
+		spec := packagetest.PackageSpec{Root: id + "-" + version, Manifest: manifest, InstallFiles: files}
+		if err := keys.signer.SignT1(&spec); err != nil {
+			t.Fatal(err)
+		}
 		pkg := filepath.Join(dir, id+"-"+version+".aiiospkg")
-		if err := os.WriteFile(pkg, packagetest.Build(packagetest.PackageSpec{Root: id + "-" + version, Manifest: manifest, InstallFiles: files}), 0o644); err != nil {
+		if err := os.WriteFile(pkg, packagetest.Build(spec), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return pkg
@@ -217,7 +242,7 @@ func TestStoredSettingsSurviveRestartAndAreNamedWhenAReleaseRetiresThem(t *testi
 			SourcePath: filepath.Join(dir, "config.json"),
 			Dashboard:  DashboardConfig{Port: 0},
 			Tools:      ToolsConfig{CWD: dir},
-			Plugins:    PluginsConfig{Autoload: "T0"},
+			Plugins:    PluginsConfig{Autoload: "T1", CertifierRoot: certRootPath},
 			Agency:     defaultConfig().Agency,
 		}
 	}

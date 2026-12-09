@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -192,7 +190,7 @@ func TestABuiltInSectionRunsTheWholeChainInARealBrowser(t *testing.T) {
 			var mu sync.Mutex
 			var asked []string
 			h := &WSHandler{
-				GetStats:    func() (*StatsResponse, error) { return &StatsResponse{Name: "Mira"}, nil },
+				GetStats:    func() (*StatsResponse, error) { return &StatsResponse{Born: true, Name: "Mira"}, nil },
 				GetProjects: func() ([]ProjectState, error) { return []ProjectState{{ID: "p-one", Name: "One", State: "open"}}, nil },
 				ProjectAct: func(req ProjectRequest) error {
 					mu.Lock()

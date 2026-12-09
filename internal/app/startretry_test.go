@@ -1,8 +1,6 @@
 package app
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -360,17 +358,12 @@ func TestAShortageOfOpenFilesIsTriedAgainWithTheBackoff(t *testing.T) {
 // previous program. It ended, and the identity was down until the next
 // sign-in. Elsewhere a service manager starts it again, and it still ends.
 func TestWhereNothingStartsAnEndedStartAgainItHoldsThePage(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	armUpdate := func(t *testing.T, dir string) {
 		t.Helper()
-		backup := []byte("the previous binary")
-		sum := sha256.Sum256(backup)
-		if err := os.WriteFile(filepath.Join(dir, "aii.previous"), backup, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		record := `{"attempts":0,"backup_sha256":"` + hex.EncodeToString(sum[:]) + `","new_sha256":"` + strings.Repeat("0", 64) + `"}`
-		if err := os.WriteFile(filepath.Join(dir, ".update_pending"), []byte(record), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		armedUpdate(t, dir)
 	}
 	prev := endedStartsRestart
 	t.Cleanup(func() { endedStartsRestart = prev })
@@ -431,5 +424,119 @@ func TestEveryStartTakesWhichRetryItIsOutOfTheEnvironment(t *testing.T) {
 	defer release()
 	if _, set := os.LookupEnv(startRetryEnv); set || a.startAttempt != 3 {
 		t.Fatalf("A START BEFORE ITS CHOICE LEFT WHICH RETRY IT IS IN THE ENVIRONMENT, or did not take it: set=%v attempt=%d", set, a.startAttempt)
+	}
+}
+
+// A FINDING ABOUT THE KEY OR THE RECORD OUTRANKS A FAILED READ BESIDE IT. The key's page is tried again by itself only when
+// nothing read was found wrong: a record that read and names no key, and a
+// key that read and is not a key, are about what was read, and the page
+// waits for a person even when a read that may pass failed beside them.
+func TestTheKeysPageIsTriedAgainOnlyForAPureFailedRead(t *testing.T) {
+	eio := func(path string) error { return &os.PathError{Op: "read", Path: path, Err: syscall.EIO} }
+	for _, tc := range []struct {
+		name    string
+		key     func(path string) error
+		record  func(path string) error
+		trigger safeTrigger
+		retry   bool
+	}{
+		{"the key's read failed, the record names it", eio, nil, safeKeyMissing, true},
+		{"a key that is not there, the record's read failed", func(path string) error {
+			return &os.PathError{Op: "open", Path: path, Err: syscall.ENOENT}
+		}, eio, safeKeyMissing, true},
+		{"the key's read failed, the record read and names no key", eio, func(string) error {
+			return errors.New("the birth carries no public key")
+		}, safeKeyUnnamed, false},
+		{"the key read and is not a key, the record's read failed", func(path string) error {
+			return fmt.Errorf("the key at %s is not a key this program reads", path)
+		}, eio, safeKeyMissing, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caught := catchRetries(t)
+			prevKey, prevNamed := loadKeyPair, namedKey
+			t.Cleanup(func() { loadKeyPair, namedKey = prevKey, prevNamed })
+			loadKeyPair = func(path string) (*crypto.KeyPair, error) { return nil, tc.key(path) }
+			if tc.record != nil {
+				namedKey = func(path string) ([]byte, string, error) { return nil, "", tc.record(path) }
+			}
+			dir, keyPath, ledgerPath, dbPath := recordedBy(t, "KeyFinding", nil)
+			a, reason := safeAt(t, safebootConfig(t, dir, "KeyFinding", keyPath, ledgerPath, dbPath), "the rig must stop at the key's page")
+			defer stopApp(t, a)
+			if !strings.HasPrefix(reason, safePostures[tc.trigger].what) {
+				t.Fatalf("rig: not the page it should be: %s", reason)
+			}
+			if tc.retry && len(caught.delays) != 1 {
+				t.Fatalf("a pure failed read held the page for a person: armed %v, said %s", caught.delays, reason)
+			}
+			if !tc.retry && (len(caught.delays) != 0 || strings.Contains(reason, "tried again")) {
+				t.Fatalf("A FINDING ABOUT WHAT WAS READ WAS TRIED AGAIN BY ITSELF: armed %v, said %s", caught.delays, reason)
+			}
+		})
+	}
+}
+
+// THE GUARD: in SAFE, a restart nobody pressed for goes
+// through only from a start that waits or from the two pages a retry is
+// armed from. A page about the record or the keys is left by the operator's
+// restart alone.
+func TestARestartNobodyPressedForLeavesOnlyThePagesThatMayRetry(t *testing.T) {
+	leaves := map[safeTrigger]bool{safeRing5Unreached: true, safeCouldNotStart: true, safeKeyMissing: true}
+	for trigger := safeRecord; trigger <= lastSafeTrigger; trigger++ {
+		a := &App{}
+		a.mode.mode, a.mode.trigger = ModeSafe, trigger
+		a.restartBySelf("the guard's control", nil)
+		if want := leaves[trigger]; a.restarting.Load() != want {
+			t.Errorf("SAFE for %q: a self-restart went through %v, want %v", safePostures[trigger].what, a.restarting.Load(), want)
+		}
+	}
+	a := &App{}
+	a.restartBySelf("not SAFE", nil)
+	if !a.restarting.Load() {
+		t.Error("a self-restart outside SAFE was refused")
+	}
+}
+
+// A REFUSED SELF-RESTART LEAVES NO BOOKKEEPING: the
+// retry's count and log line are prepared only once the restart is admitted.
+func TestARefusedSelfRestartPreparesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		trigger safeTrigger
+		admit   bool
+	}{{safeRecord, false}, {safeKeyMissing, true}} {
+		a := &App{}
+		a.mode.mode, a.mode.trigger = ModeSafe, tc.trigger
+		prepared := false
+		a.restartBySelf("the bookkeeping's control", func() { prepared = true })
+		if prepared != tc.admit || a.restarting.Load() != tc.admit {
+			t.Errorf("SAFE for %q: prepared %v, restarted %v, want both %v", safePostures[tc.trigger].what, prepared, a.restarting.Load(), tc.admit)
+		}
+	}
+}
+
+// THE OPERATOR'S RESTART FIRST, THEN THE RETRY'S TIMER: the retry charges
+// nothing. The timer that fires after the operator
+// has asked for the restart prepares nothing, so the next start inherits no
+// extra attempt. And the other order: the timer first prepares once, and the
+// operator's restart after it is the same restart.
+func TestARetryAfterTheOperatorsRestartChargesNothing(t *testing.T) {
+	for _, operatorFirst := range []bool{true, false} {
+		a := &App{}
+		a.mode.mode, a.mode.trigger = ModeSafe, safeKeyMissing
+		prepared := 0
+		timer := func() { a.restartBySelf("the retry's timer", func() { prepared++ }) }
+		if operatorFirst {
+			_ = a.Restart()
+			timer()
+		} else {
+			timer()
+			_ = a.Restart()
+		}
+		want := 1
+		if operatorFirst {
+			want = 0
+		}
+		if prepared != want || !a.restarting.Load() {
+			t.Errorf("operator first=%v: the retry prepared %d time(s), want %d; restarting %v", operatorFirst, prepared, want, a.restarting.Load())
+		}
 	}
 }

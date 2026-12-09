@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
+	"github.com/aiii-dot-id/aii-os/internal/hold"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
@@ -83,6 +84,9 @@ type ActivePlugin struct {
 
 	material Material
 
+	verifiedModelsMu sync.Mutex
+	verifiedModels   map[string]verifiedModel
+
 	pins heldEntries
 
 	Tier packagefmt.Tier
@@ -129,6 +133,9 @@ type ActivePlugin struct {
 	voicePublished func(*VoiceSession)
 
 	Contained bool
+
+	safeStop atomic.Pointer[hold.Hold]
+	slotCall atomic.Pointer[slotCall]
 }
 
 type Options struct {
@@ -175,6 +182,8 @@ type Options struct {
 
 	PluginDataDir string
 
+	PreparePublisherStorage func(ctx context.Context, id string, tier packagefmt.Tier, publisherID, packageHash string) error
+
 	FilesMax map[string]int
 
 	StoreDir string
@@ -186,7 +195,9 @@ type Options struct {
 
 	RuntimeLimits packagefmt.TreeLimits
 
-	FreeDisk func(dir string) (int64, error)
+	FreeDisk func(dir string) (free, total int64, err error)
+
+	DiskFloor DiskFloor
 
 	PathLimit int
 
@@ -202,6 +213,10 @@ type Options struct {
 type opGate struct {
 	once sync.Once
 	ch   chan struct{}
+
+	mu      sync.Mutex
+	waiting int
+	clear   chan struct{}
 }
 
 func (g *opGate) slot() chan struct{} {
@@ -210,12 +225,68 @@ func (g *opGate) slot() chan struct{} {
 }
 
 func (g *opGate) acquire(ctx context.Context) error {
+	g.mu.Lock()
+	g.waiting++
+	if g.waiting == 1 {
+		g.clear = make(chan struct{})
+	}
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.waiting--
+		if g.waiting == 0 {
+			close(g.clear)
+		}
+		g.mu.Unlock()
+	}()
 	select {
 	case g.slot() <- struct{}{}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (g *opGate) acquireAfterOthers(ctx context.Context) error {
+	for {
+		g.mu.Lock()
+		var wait chan struct{}
+		if g.waiting > 0 {
+			wait = g.clear
+		}
+		g.mu.Unlock()
+		if wait != nil {
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
+		select {
+		case g.slot() <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		g.mu.Lock()
+		others := g.waiting > 0
+		g.mu.Unlock()
+		if !others {
+			return nil
+		}
+		g.release()
+	}
+}
+
+func Scheduled(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scheduledCallKey{}, true)
+}
+
+type scheduledCallKey struct{}
+
+func isScheduled(ctx context.Context) bool {
+	v, _ := ctx.Value(scheduledCallKey{}).(bool)
+	return v
 }
 
 func (g *opGate) release() { <-g.slot() }
@@ -680,14 +751,22 @@ func interfaceNames(set *packagefmt.InterfaceSet) []string {
 type ActProposal struct {
 	Plugin, Tool, Operation, Summary, Effects string
 	Args                                      map[string]any
+	Subject                                   StandingSubject
+	Owner                                     any
 }
 
 type ActProposer interface {
 	Propose(ctx context.Context, p ActProposal) (id string, err error)
 }
 
+type StandingSubject struct {
+	Tier        packagefmt.Tier
+	PublisherID string
+	PackageHash string
+}
+
 type StandingConfirmer interface {
-	StandingConfirmation(plugin, operation string) (OperatorAct, bool)
+	StandingConfirmation(plugin, operation string, subject StandingSubject) (OperatorAct, bool)
 }
 
 type OperationGate interface {

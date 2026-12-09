@@ -26,6 +26,18 @@ func TestReferenceAllowsPermissionProbesWithoutExposingItsLog(t *testing.T) {
 	driver := filepath.Join(state, "go")
 	const script = `#!/bin/bash
 if [ "$*" = version ]; then echo 'go version permission-fixture'; exit 0; fi
+if [ "$*" = 'test -race -tags acceptance -list ^(Test|Example|Fuzz) ./test/acceptance' ]; then
+ printf 'TestAcceptance\nok  fixture/test/acceptance 0s\n'
+ exit 0
+fi
+if [ "$*" = 'list -race -tags acceptance -f {{.ImportPath}} ./test/acceptance' ]; then
+ echo fixture/test/acceptance
+ exit 0
+fi
+if [ "$*" = 'test -json -race -count=1 -timeout 30m -tags acceptance -run ^(TestAcceptance)$ ./test/acceptance' ]; then
+ printf '{"Action":"start","Package":"fixture/test/acceptance"}\n{"Action":"run","Package":"fixture/test/acceptance","Test":"TestAcceptance"}\n{"Action":"output","Package":"fixture/test/acceptance","Test":"TestAcceptance","Output":"--- PASS: TestAcceptance (0.00s)\\n"}\n{"Action":"pass","Package":"fixture/test/acceptance","Test":"TestAcceptance"}\n{"Action":"output","Package":"fixture/test/acceptance","Output":"ok  \\tfixture/test/acceptance\\t0.01s\\n"}\n{"Action":"pass","Package":"fixture/test/acceptance","Elapsed":0.01}\n'
+ exit 0
+fi
 [ "$*" = 'test -v -race -count=1 -timeout 90m ./...' ] || exit 81
 set -eu
 printf '%s' "$TMPDIR" > "$FIXTURE_STATE/tmpdir"
@@ -33,7 +45,10 @@ touch "$TMPDIR/probe"
 echo 'private test output'
 touch "$FIXTURE_STATE/ready"
 for ((i=0; i<1000; i++)); do
-  test ! -f "$FIXTURE_STATE/done" || exit 0
+  # The suite stand-in removes the probe it made, as a test leaves its
+  # scratch folder: after a run that succeeded the runner removes run_dir
+  # only once run_dir/tmp goes by rmdir.
+  if [ -f "$FIXTURE_STATE/done" ]; then rm -f "$TMPDIR/probe"; exit 0; fi
   sleep 0.01
 done
 exit 82

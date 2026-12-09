@@ -1,40 +1,5 @@
 package test
 
-// layering_test.go — the layers point down, and the semantic core's
-// closure holds no engine.
-//
-// Every package in the module has a level, and a package imports only
-// packages at its own level or below. The levels are the ones the
-// structure plan names (primitives; the record; values; the projection;
-// semantics; runtime; features; the composition root; surfaces). On the
-// day this guard landed the graph was acyclic and exactly two edges
-// pointed up, both cognitive's (to llm and to memory); both closed the
-// same day, when what cognitive named moved to leaves under llm and
-// memory. An edge that points up must be listed in upwardToday with what
-// it carries and what closes it, and the list only shrinks: an entry no
-// platform row shows any more is stale and is refused, so a fixed edge
-// cannot quietly re-open. The list is empty and stays, so that a new
-// upward edge is refused rather than listed.
-//
-// The second rule is an EXCLUSION, and it claims nothing more: for each
-// package named in excludesEngines, on every platform row the gate
-// builds, the transitive import closure contains none of database/sql,
-// modernc.org/sqlite, net/http or os/exec — a database engine, an HTTP
-// client, a subprocess. It does not say "no I/O": os is in every core
-// package's closure (through logsink and crypto), and so is file I/O.
-// It proves nothing about authority, purity of behaviour, failure
-// semantics or lifecycle; those are the behavioural tests' job. A
-// package joins excludesEngines the day its prerequisite lands, not
-// before.
-//
-// Both rules run on six rows because the graph differs by platform
-// (darwin adds oauth -> hostcap, windows adds app -> consolewin, mobile
-// drops install -> hostcap). A go list failure is a test failure. And a
-// guard that cannot fail is indistinguishable from one that passed, so
-// TestTheLayeringGuardRefusesWhatItIsFor shows both rules a violation on
-// every row, through go list overlays that add a synthetic import and
-// synthetic packages without writing a byte into the checkout.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -51,37 +16,33 @@ const modulePrefix = "github.com/aiii-dot-id/aii-os/"
 
 var levelNames = []string{"primitive", "record", "values", "projection", "semantics", "runtime", "feature", "composition", "surface"}
 
-// layers is the level of every package in the module. A new package is
-// declared here the day it lands; an undeclared one is refused.
 var layers = map[string]int{
-	// 0 primitives — no domain, importable by anyone.
+
 	"internal/atomicfile": 0, "internal/canonicaljson": 0, "internal/crypto": 0, "internal/sigenvelope": 0,
-	"internal/rootlist": 0, // the pinned roots of one authority, oldest first: the grammar's, no policy
+	"internal/rootlist": 0,
 	"internal/fileperm": 0, "internal/filelock": 0, "internal/logsink": 0, "internal/hostcap": 0, "internal/untrusted": 0,
-	"internal/vulkancap": 0, "internal/vulkancap/driver": 0, // isolated OS/driver facts; no identity or plugin policy
-	"internal/quiesce": 0, "internal/tokenestimate": 0, "internal/version": 0, "internal/jsonschema": 0, "internal/browsertest": 0,
+	"internal/vulkancap": 0, "internal/vulkancap/driver": 0,
+	"internal/quiesce": 0, "internal/tokenestimate": 0, "internal/version": 0, "internal/jsonschema": 0, "internal/browsertest": 0, "internal/testnet": 0, "internal/helpertest": 0,
 	"internal/bbb": 0, "internal/consolewin": 0, "internal/fsdir": 0, "internal/foreground": 0, "internal/retryafter": 0,
 	"internal/store/compressvfs": 0, "internal/memory/actr": 0, "internal/memory/carrd": 0,
 	"internal/memory/fuse": 0, "internal/memory/trigram": 0, "internal/memory/vec": 0,
 	"internal/pluginworker/wasmgen": 0, "internal/genesis/genesislive": 0, "config": 0, "packaging/icon": 0,
-	"internal/tlsfault": 0, "internal/tlsfault/tlsfaulttest": 0, "internal/crypto/devicekeytest": 0,
-	"internal/limits": 0, // a limit the operator may lift, and the code defaults of a run's limits (one owner)
-	"internal/hold":   0, // what a refusal calls the read-only posture: SAFE, or a start that waits (one owner: the app's mode)
-	// 1 the record.
+	"internal/tlsfault": 0, "internal/tlsfault/tlsfaulttest": 0, "internal/crypto/devicekeytest": 0, "internal/genesis/sourceaddr": 0,
+	"internal/limits":    0,
+	"internal/hold":      0,
+	"internal/privterms": 0,
+
 	"internal/ledger": 1,
-	// 2 values shared by record owners — and every leaf carved out of an
-	// owner to close an edge (store/rows, store/cursor, llm/wire,
-	// memory/salience, memory/attention): it sits here with the values it
-	// serves, whatever it imports, because it carries its owner's shapes
-	// or policy, not a primitive.
+
 	"internal/interaction": 2, "internal/store/cursor": 2, "internal/store/rows": 2, "internal/llm/wire": 2,
 	"internal/memory/salience": 2, "internal/memory/attention": 2,
-	// 3 the projection.
+	"internal/secretscreen": 2,
+
 	"internal/store": 3,
-	// 4 semantics — what the identity is and reads.
+
 	"internal/ring": 4, "internal/prompt": 4, "internal/cognitive": 4, "internal/cognitive/landing": 4,
 	"internal/genesis": 4,
-	// 5 runtime — the organs that act, fetch, supervise and speak.
+
 	"internal/identity": 5, "internal/conversation": 5, "internal/memory": 5, "internal/llm": 5,
 	"internal/tools": 5, "internal/firewall": 5, "internal/broker": 5, "internal/pluginhost": 5,
 	"internal/pluginworker": 5, "internal/workercmd": 5, "internal/supervisor": 5, "internal/witness": 5,
@@ -90,31 +51,41 @@ var layers = map[string]int{
 	"internal/oauth": 5, "internal/escrow": 5, "internal/project": 5, "internal/sections": 5,
 	"internal/packagefmt": 5, "internal/packagefmt/packagetest": 5,
 	"internal/pluginfacility": 5, "internal/googleoidc": 5, "internal/install": 5, "internal/genesis/genesistest": 5,
-	"internal/machine":     5,
-	"internal/plugstore":   5,
-	"internal/oswall":      5,
-	"internal/workrecord":  5,
+	"internal/machine":    5,
+	"internal/plugstore":  5,
+	"internal/oswall":     5,
+	"internal/workrecord": 5,
+
 	"internal/agentmemory": 5,
-	// 6 features the composition root wires.
+
 	"internal/dashboard": 6, "internal/plugincatalog": 6,
 	"internal/publicname": 6, "internal/publicname/publicnametest": 6,
-	"internal/continuity": 6, "internal/continuity/continuitytest": 6, // continuity: the pass, snapshots, restore, escrow gate (T23, Wave 4)
+	"internal/continuity": 6, "internal/continuity/continuitytest": 6,
 
 	"internal/uninstall": 6,
-	// 7 the composition root.
+
 	"internal/app": 7,
-	// 8 surfaces.
+
 	"cmd/aii": 8, "cmd/aii-app": 8, "cmd/aii-devsign": 8, "cmd/aii-plugin-worker": 8, "cmd/aii-release": 8,
 	"cmd/aii-setup": 8, "cmd/aii-speech-eval": 8, "cmd/aii-vulkan-probe": 8, "cmd/rewrap": 8, "cmd/verify": 8, "export": 8, "mobile": 8, "test": 8,
+
+	"test/scopedecide": 8, "test/scopedecide/endline": 8, "test/scopedecide/plan": 8, "test/scopedecide/execution": 8, "test/scopedecide/weights": 8, "test/scopedecide/engines": 8, "test/scopedecide/opener": 8, "test/scopedecide/opener/openertest": 8, "test/scopedecide/shardlist": 8,
 	"test/mobilehandoffprobe": 8,
 	"test/promptsuite":        8,
-	"test/decls":              8, // the pure-move proof tool: it reads Go source and imports nothing of the module
-	"test/skipreport":         8, // reads what go test printed (skips, release-critical tests): the standard library only
+	"test/decls":              8,
+	"test/fnsize":             8,
+	"test/skipreport":         8,
+	"test/browserscope":       8,
+	"test/testselect":         8,
+	"test/nativeprebuilt":     8,
+	"test/genesiscache":       8,
+	"test/gatetmp":            8,
+	"test/handover":           8,
+	"test/privterms":          8,
 }
 
 var upwardToday = map[[2]string]string{}
 
-// engines are what the semantic core's closure must not contain.
 var engines = []string{"database/sql", "modernc.org/sqlite", "net/http", "os/exec"}
 
 var excludesEngines = []string{"internal/ring", "internal/prompt", "internal/cognitive", "internal/cognitive/landing"}
@@ -124,11 +95,6 @@ type platformRow struct {
 	patterns     []string
 }
 
-// The rows the repo ships for, and the one row var of package test: the
-// scripts' ROWS (test/toolchain.sh) plus ios. ios lists what the matrix
-// builds there: the cmd mains need cgo linking on ios and are shipped
-// through gomobile, so go list reports a link-mode error on them that is
-// not a graph error.
 var platformRows = []platformRow{
 	{"linux", "amd64", []string{"./..."}},
 	{"linux", "arm64", []string{"./..."}},
@@ -140,9 +106,6 @@ var platformRows = []platformRow{
 
 func (r platformRow) String() string { return r.goos + "/" + r.goarch }
 
-// The scripts and the tests read the tree as the same rows: the scripts'
-// ROWS are platformRows less ios, which they cannot link (toolchain.sh
-// says why). The rows had drifted once already, three ways.
 func TestTheScriptsReadTheTreeAsTheTestsRows(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "toolchain.sh"))
 	if err != nil {
@@ -165,8 +128,6 @@ func TestTheScriptsReadTheTreeAsTheTestsRows(t *testing.T) {
 	}
 }
 
-// importGraph maps an import path to its non-test imports, for every
-// package in the listed closure (standard library and modules included).
 type importGraph map[string][]string
 
 func listImportGraph(t *testing.T, root string, row platformRow, overlay string, patterns []string) importGraph {
@@ -227,8 +188,6 @@ func (f finding) String() string {
 	return "unknown finding"
 }
 
-// observe collects, from one row's graph, the module packages it lists
-// and every upward or undeclared edge among them.
 func observe(g importGraph, packages map[string]bool, up map[[2]string]bool, undeclared map[string]bool) {
 	for p, imports := range g {
 		from, ok := strings.CutPrefix(p, modulePrefix)
@@ -253,7 +212,6 @@ func observe(g importGraph, packages map[string]bool, up map[[2]string]bool, und
 	}
 }
 
-// judge turns what the rows showed into findings, sorted.
 func judge(packages map[string]bool, up map[[2]string]bool, undeclared map[string]bool, known map[[2]string]string) []finding {
 	var out []finding
 	for p := range undeclared {
@@ -278,8 +236,6 @@ func judge(packages map[string]bool, up map[[2]string]bool, undeclared map[strin
 	return out
 }
 
-// engineChains returns, for each engine in pkg's closure, one import
-// chain that reaches it — the chain is the finding's evidence.
 func engineChains(g importGraph, pkg string) map[string][]string {
 	parent := map[string]string{pkg: ""}
 	queue := []string{pkg}
@@ -307,7 +263,6 @@ func engineChains(g importGraph, pkg string) map[string][]string {
 	return found
 }
 
-// guard:tree
 func TestTheLayersPointDown(t *testing.T) {
 	root := repoRoot(t)
 	packages, up, undeclared := map[string]bool{}, map[[2]string]bool{}, map[string]bool{}
@@ -319,7 +274,6 @@ func TestTheLayersPointDown(t *testing.T) {
 	}
 }
 
-// guard:tree
 func TestTheSemanticCoreExcludesTheEngines(t *testing.T) {
 	root := repoRoot(t)
 	for _, row := range platformRows {
@@ -336,7 +290,6 @@ func TestTheSemanticCoreExcludesTheEngines(t *testing.T) {
 	}
 }
 
-// guard:tree
 func TestTheLayeringGuardRefusesWhatItIsFor(t *testing.T) {
 	root := repoRoot(t)
 	dir := t.TempDir()
@@ -347,14 +300,12 @@ func TestTheLayeringGuardRefusesWhatItIsFor(t *testing.T) {
 		}
 		return p
 	}
-	// One synthetic upward import into a real package (values -> semantics),
-	// one synthetic package per engine imported directly, and one that
-	// reaches the engines only through a real package.
+
 	replace := map[string]string{
 		filepath.Join(root, "internal", "interaction", "zz_layering_probe.go"): write("up.go",
 			"package interaction\n\nimport _ \""+modulePrefix+"internal/ring\"\n"),
 	}
-	probes := map[string][]string{} // synthetic package -> engines it must be refused for
+	probes := map[string][]string{}
 	for i, e := range engines {
 		name := fmt.Sprintf("zzlayeringprobe%d", i)
 		replace[filepath.Join(root, "internal", "ring", name, "p.go")] = write(name+".go", "package "+name+"\n\nimport _ \""+e+"\"\n")
@@ -401,7 +352,6 @@ func TestTheLayeringGuardRefusesWhatItIsFor(t *testing.T) {
 		}
 	}
 
-	// The allowlist only shrinks: an entry no row shows is refused.
 	gone := [2]string{"internal/cognitive", "internal/llm"}
 	stale := judge(map[string]bool{}, map[[2]string]bool{}, map[string]bool{}, map[[2]string]string{gone: "closed"})
 	found := false
@@ -417,9 +367,6 @@ func TestTheLayeringGuardRefusesWhatItIsFor(t *testing.T) {
 
 var appMustNotImport = []string{"internal/certs", "internal/relay", "internal/relay/relaytest", "internal/escrow", "internal/supervisor"}
 
-// appMustNotImportOwner is the package that owns each entry, for the
-// refusal's words; its test kit is that path plus its last element and
-// "test" (internal/publicname/publicnametest).
 var appMustNotImportOwner = map[string]string{
 	"internal/certs":           "internal/publicname",
 	"internal/relay":           "internal/publicname",
@@ -428,8 +375,6 @@ var appMustNotImportOwner = map[string]string{
 	"internal/supervisor":      "internal/pluginhost",
 }
 
-// listAppImports is every import of internal/app's own files on one row:
-// the package's, its in-package tests' and its external tests'.
 func listAppImports(t *testing.T, root string, row platformRow, overlay string) []string {
 	t.Helper()
 	args := []string{"list", "-e", "-f", "{{if .Error}}ERROR {{.Error}}{{else}}{{join .Imports \" \"}} {{join .TestImports \" \"}} {{join .XTestImports \" \"}}{{end}}"}
@@ -452,8 +397,6 @@ func listAppImports(t *testing.T, root string, row platformRow, overlay string) 
 	return strings.Fields(line)
 }
 
-// forbiddenAppImports is the appMustNotImport entries among imports,
-// sorted and once each.
 func forbiddenAppImports(imports []string) []string {
 	have := map[string]bool{}
 	for _, imp := range imports {
@@ -469,7 +412,6 @@ func forbiddenAppImports(imports []string) []string {
 	return out
 }
 
-// guard:tree
 func TestTheAppImportsNoFeatureInternals(t *testing.T) {
 	root := repoRoot(t)
 	for _, row := range platformRows {
@@ -484,7 +426,6 @@ func TestTheAppImportsNoFeatureInternals(t *testing.T) {
 	}
 }
 
-// guard:tree
 func TestTheAppImportGuardRefusesWhatItIsFor(t *testing.T) {
 	root := repoRoot(t)
 	dir := t.TempDir()
@@ -495,8 +436,7 @@ func TestTheAppImportGuardRefusesWhatItIsFor(t *testing.T) {
 		}
 		return p
 	}
-	// One forbidden import in each kind of file the package has: its own
-	// code, an in-package test and an external test.
+
 	app := filepath.Join(root, "internal", "app")
 	replace := map[string]string{
 		filepath.Join(app, "zz_import_probe.go"): write("probe.go",

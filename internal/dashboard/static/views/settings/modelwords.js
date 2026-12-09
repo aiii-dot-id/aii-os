@@ -16,12 +16,15 @@ export const STATUS_DOT = {
 
 export const statusWords = status => (STATUS_DOT[status] || [null, 'not probed yet'])[1];
 
-export const nameOf = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+export const nameOf = () => (S.stats && S.stats.name) || '';
+
+export const providerForField = (providers, name) =>
+  (name ? providers.find(p => p.name === name) : providers.find(p => p.default)) || null;
 
 function modelNamed(kind, changes) {
   if (changes['llm.model']) return changes['llm.model'];
   if (kind === 'adopted' && S.config && S.config.llm && S.config.llm.resolved_model) return S.config.llm.resolved_model;
-  const p = (S.providers || []).find(x => x.name === changes['llm.provider']) || (S.providers || []).find(x => x.default);
+  const p = providerForField(S.providers || [], changes['llm.provider']);
   return (p && (p.default_model || p.name)) || changes['llm.provider'] || '';
 }
 export function savesAModel(changes) {

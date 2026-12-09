@@ -102,7 +102,7 @@ func TestGrepIncludeMatchesNamesOrPathsUnderTheRoot(t *testing.T) {
 	// A glob that let nothing through says so: that, not the pattern, is
 	// the likelier reason for the negative.
 	res = grepCall(t, r, map[string]any{"pattern": "needle", "include": "*.rs"})
-	if !strings.Contains(res.Output, "in 0 files matching include=*.rs") {
+	if !strings.Contains(res.Output, "in 0 files matching the include filter") {
 		t.Errorf("a negative under an include did not say what the glob admitted: %q", res.Output)
 	}
 	if res := grepCall(t, r, map[string]any{"pattern": "needle", "include": "[a-"}); !strings.Contains(res.Error, "not a valid glob") {

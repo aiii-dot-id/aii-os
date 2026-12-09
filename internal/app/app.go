@@ -16,7 +16,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 	"github.com/aiii-dot-id/aii-os/internal/foreground"
-	"github.com/aiii-dot-id/aii-os/internal/genesis"
 	"github.com/aiii-dot-id/aii-os/internal/googleoidc"
 	"github.com/aiii-dot-id/aii-os/internal/identity"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
@@ -62,19 +61,20 @@ type App struct {
 
 	birthMu sync.Mutex
 
-	ring0Content  string
-	ring0Bundle   []byte
-	ring5Content  string
-	bootstrapText string
+	foundingState
 
-	ring0Why, ring5Why, bootstrapWhy string
-	genesisClient                    *genesis.GenesisClient
+	identityClaim    *os.File
+	identityClaimDir string
+	dbClaim          *os.File
+	dbClaimPath      string
 
-	identityClaim *os.File
+	keyPair *crypto.KeyPair
+	ledger  *ledger.Ledger
+	store   *store.Store
 
-	keyPair      *crypto.KeyPair
-	ledger       *ledger.Ledger
-	store        *store.Store
+	birth birthRead
+
+	walkVerified bool
 	databaseView atomic.Pointer[databaseView]
 	rings        *ring.Manager
 	engine       *identity.Engine
@@ -90,7 +90,9 @@ type App struct {
 	voiceSeq      atomic.Uint64
 	voiceModes    sync.Map
 	voiceSessions sync.Map
-	voiceOpens    openTurn
+
+	speechMarks voiceSpeechMarks
+	voiceOpens  openTurn
 
 	voiceModePub atomic.Pointer[VoiceModeConfig]
 
@@ -108,13 +110,17 @@ type App struct {
 
 	voiceSafeDropped atomic.Uint64
 
-	voiceEventSink  func(dashboard.VoiceEvent)
-	voiceFanDropped atomic.Uint64
+	voiceEventSink func(dashboard.VoiceEvent)
+
+	voiceRetiredSink func(id string)
+	voiceFanDropped  atomic.Uint64
 
 	voiceControlSink  func(dashboard.VoiceEvent) error
 	voiceStaleReplies atomic.Uint64
 	voiceReplySink    func(dashboard.VoiceReplyRef, string)
 	voiceHushSink     func(dashboard.VoiceHush)
+
+	voicePageLive func(string) (string, []string)
 
 	speakerWithheldFinals   atomic.Uint64
 	speakerWithheldPartials atomic.Uint64
@@ -123,6 +129,7 @@ type App struct {
 	speechReserveMu         sync.Mutex
 	speechReservedChars     int
 	speechReservedHeard     time.Duration
+	speechOwed              []store.SpeechUse
 	voiceObs                map[*pluginhost.VoiceSession]bool
 	voiceObsMu              sync.Mutex
 	sweepPoke               chan struct{}
@@ -141,6 +148,14 @@ type App struct {
 	listFetch func(ctx context.Context, name string, max int64) ([]byte, error)
 
 	storeMaterialize func(context.Context, pluginhost.Material, pluginhost.ModelFetcher) error
+
+	beforePastedKeyStep func(step string)
+
+	writeKeyFile         func(kind, path string, data []byte) error
+	removeKeyOwnerMarker func(path string) error
+	removePluginData     func(ctx context.Context, base, id string) (pluginhost.PluginDataRemoval, error)
+	syncPluginDataDir    func(base string) error
+	onPluginsChanged     func()
 
 	lateModels *pluginhost.Acquirer
 
@@ -164,6 +179,13 @@ type App struct {
 
 	bootKept []store.WorkSession
 
+	bootDropped        []store.SuccessorDrop
+	droppedTold        bool
+	composedDropped    string
+	verifiedName       birthRead
+	composedUINameKey  string
+	composedUINameText string
+
 	continuity *continuity.Runtime
 
 	bootChain string
@@ -172,6 +194,9 @@ type App struct {
 	bootAttestedHash string
 
 	cfgMu sync.RWMutex
+
+	failoverPubSeq   uint64
+	failoverResetSeq uint64
 
 	credentialPathRead func()
 
@@ -212,11 +237,19 @@ type App struct {
 	scheduleFirst time.Duration
 	scheduleEvery func(pluginhost.ScheduleDecl) time.Duration
 
+	scheduleGap time.Duration
+
+	scheduleRows scheduleRows
+
 	wakeParticipantFn func(ctx context.Context, fact string) (string, error)
 
 	recordInboundFn func(rowID, channel, from, body string) (bool, error)
 
 	googleOIDC oidcVerifier
+
+	webhookRefusals webhookRefusalCoalescer
+
+	webhookNow func() time.Time
 
 	turnMu          sync.Mutex
 	interactionTurn string
@@ -238,6 +271,8 @@ type App struct {
 
 	turnAfterHandoff func()
 
+	beforePublicNameWire func()
+
 	turnFgRelease func()
 
 	fg *foreground.Holds
@@ -247,6 +282,12 @@ type App struct {
 	safeTools *safeToolRecord
 
 	llmSwap *swappableLLM
+
+	providerChangeDecided func(persisted bool)
+
+	failover failoverState
+
+	failoverStep func(step string)
 
 	toolRefusals *llm.ToolRefusals
 
@@ -258,11 +299,21 @@ type App struct {
 
 	voiceOpened map[string]*pluginhost.VoiceSession
 
+	voiceEndedModes map[string]bool
+
+	voiceOutcomes map[string]*pluginhost.InstanceOutcome
+
+	voiceNotices map[string]*voiceNotice
+
 	specMu   sync.Mutex
 	specSaid map[string][]speechItem
 
 	anchorer     *witness.Anchorer
 	witnessProbe *witness.Client
+
+	successor *successorDoor
+
+	restoreAsk restoreAskState
 
 	door *ledgerAdapter
 

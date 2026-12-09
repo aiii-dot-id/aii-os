@@ -13,10 +13,13 @@ import (
 )
 
 func (l *Ledger) RecoverSeal(pubKey []byte, heads HeadVerifier) (retErr error) {
+	if err := l.frozenErr("seal recovery"); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.frozenReason != "" {
-		return fmt.Errorf("seal recovery refused — %w (%s): %s", ErrFrozen, l.frozenName(), l.frozenReason)
+	if err := l.frozenErr("seal recovery"); err != nil {
+		return err
 	}
 	if l.dirLock == nil {
 		return os.ErrClosed
@@ -119,6 +122,6 @@ func (l *Ledger) RecoverSeal(pubKey []byte, heads HeadVerifier) (retErr error) {
 
 func (l *Ledger) refuseSealIntegrity(cause error) error {
 	err := fmt.Errorf("%w: seal recovery: %w", ErrTailIntegrity, cause)
-	l.frozenReason = err.Error()
+	l.SetFrozen(err.Error())
 	return err
 }

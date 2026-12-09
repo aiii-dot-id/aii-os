@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -48,7 +51,12 @@ func grepQueryOf(args map[string]any) (grepQuery, error) {
 		expr = "(?i)" + expr
 	}
 	if q.re, err = regexp.Compile(expr); err != nil {
-		return q, fmt.Errorf("invalid pattern: %w", err)
+
+		var se *syntax.Error
+		if errors.As(err, &se) {
+			return q, fmt.Errorf("invalid pattern: %s", se.Code)
+		}
+		return q, errors.New("invalid pattern")
 	}
 	if q.include, err = stringArg(args, "include"); err != nil {
 		return q, err
@@ -72,7 +80,7 @@ func grepQueryOf(args map[string]any) (grepQuery, error) {
 		q.output = "content"
 	case "content", "files", "count":
 	default:
-		return q, fmt.Errorf("output must be content, files or count, got %q", q.output)
+		return q, errors.New("output must be content, files or count")
 	}
 	q.offset, q.limit, err = pageArgs(args)
 	return q, err
@@ -112,46 +120,115 @@ type grepLine struct {
 	clipped bool
 }
 
-func grepWalk(ctx context.Context, q grepQuery, root string, deny func(string) bool) grepScan {
+func grepWalk(ctx context.Context, q grepQuery, root string, deny func(string) bool,
+	held func(context.Context, string, os.FileInfo, *os.File) error,
+	walkDir func(context.Context, *os.File, os.FileInfo) error,
+	window func(at, path string),
+) (grepScan, error) {
 	var s grepScan
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			s.skipped++
-			return nil
+	if window != nil {
+		window("root", root)
+	}
+	rootF, rootSt, err := openRoot(root)
+	if err != nil {
+		s.skipped++
+		return s, nil
+	}
+	if held != nil {
+		if kept := held(ctx, root, rootSt, rootF); kept != nil {
+			_ = rootF.Close()
+			return s, kept
 		}
-		if d.IsDir() {
-			if skipTree(path, root, d) {
-
-				s.excluded++
-				return filepath.SkipDir
+	}
+	if !rootSt.IsDir() {
+		defer rootF.Close()
+		if q.include != "" {
+			if !globMatch(q.include, walkRel(root, root)) {
+				return s, nil
 			}
-			return nil
+			s.included++
 		}
+		if deny != nil && deny(root) {
+			s.denied++
+			return s, nil
+		}
+		s.scanOpened(q, root, rootF)
+		return s, nil
+	}
+	s.walkOpenedDir(ctx, q, root, root, rootF, rootSt, deny, held, walkDir, window)
+	return s, nil
+}
+
+func (s *grepScan) walkOpenedDir(ctx context.Context, q grepQuery, root, dirPath string, dirF *os.File, dirSt os.FileInfo,
+	deny func(string) bool,
+	held func(context.Context, string, os.FileInfo, *os.File) error,
+	walkDir func(context.Context, *os.File, os.FileInfo) error,
+	window func(at, path string),
+) {
+	entries, err := dirF.ReadDir(-1)
+	_ = dirF.Close()
+	if err != nil {
+		s.skipped++
+		return
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	for _, d := range entries {
 		select {
 		case <-ctx.Done():
 
 			s.cancelled = true
-			return filepath.SkipAll
+			return
 		default:
 		}
+		path := filepath.Join(dirPath, d.Name())
+		if d.IsDir() {
+			if skipTree(path, root, d) {
+
+				s.excluded++
+				continue
+			}
+			if window != nil {
+				window("dir", path)
+			}
+			subF, subSt, err := openDirNoFollow(path)
+			if err != nil {
+				s.skipped++
+				continue
+			}
+			if walkDir != nil {
+				if err := walkDir(ctx, subF, dirSt); err != nil {
+					_ = subF.Close()
+					s.denied++
+					continue
+				}
+			}
+			s.walkOpenedDir(ctx, q, root, path, subF, subSt, deny, held, walkDir, window)
+			if s.cancelled {
+				return
+			}
+			continue
+		}
 		if !d.Type().IsRegular() {
-			return nil
+			continue
 		}
 		if q.include != "" {
 			if !globMatch(q.include, walkRel(root, path)) {
-				return nil
+				continue
 			}
 			s.included++
 		}
 		if deny != nil && deny(path) {
 
 			s.denied++
-			return nil
+			continue
 		}
-		s.file(q, path)
-		return nil
-	})
-	return s
+		if window != nil {
+			window("file", path)
+		}
+		s.file(ctx, q, path, held)
+	}
 }
 
 func skipTree(path, root string, d fs.DirEntry) bool {
@@ -167,13 +244,25 @@ func walkRel(root, path string) string {
 	return rel
 }
 
-func (s *grepScan) file(q grepQuery, path string) {
-	f, err := os.Open(path)
+func (s *grepScan) file(ctx context.Context, q grepQuery, path string,
+	held func(context.Context, string, os.FileInfo, *os.File) error,
+) {
+	f, st, err := openRegular(path)
 	if err != nil {
 		s.skipped++
 		return
 	}
 	defer f.Close()
+	if held != nil {
+		if kept := held(ctx, path, st, f); kept != nil {
+			s.denied++
+			return
+		}
+	}
+	s.scanOpened(q, path, f)
+}
+
+func (s *grepScan) scanOpened(q grepQuery, path string, f *os.File) {
 
 	probe := make([]byte, 1024)
 	n, _ := f.Read(probe)
@@ -355,14 +444,17 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) (Result, er
 	if t.deny != nil {
 		deny = func(p string) bool { return t.deny(ctx, p) }
 	}
-	scan := grepWalk(ctx, q, path, deny)
+	scan, rootKept := grepWalk(ctx, q, path, deny, t.held, t.walkDir, t.window)
+	if rootKept != nil {
+		return Refusal(ReasonPathRefused, "access denied: "+rootKept.Error()), nil
+	}
 	trouble := scan.partial || scan.cancelled || scan.skipped > 0
 	if scan.matches == 0 {
 
-		out := "no matches for " + pattern + " under " + path
+		out := "no matches for the pattern under the path"
 		if q.include != "" {
 
-			out += " in " + counted(scan.included, "file", "files") + " matching include=" + q.include
+			out += " in " + counted(scan.included, "file", "files") + " matching the include filter"
 		}
 		if n := scan.skipped; n > 0 {
 			out += fmt.Sprintf(" (%d path(s) could not be read)", n)
@@ -374,7 +466,8 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) (Result, er
 		if !q.literal {
 			hint = dialectHint(pattern)
 		}
-		return Result{Output: out + coverageNote(scan.walkCoverage, "searched") + hint, Truncated: trouble}, nil
+		text := out + coverageNote(scan.walkCoverage, "searched") + hint
+		return Result{Output: text, Trailer: text, Truncated: trouble}, nil
 	}
 
 	count := scan.matches
@@ -385,19 +478,28 @@ func (t *GrepTool) Execute(ctx context.Context, args map[string]any) (Result, er
 			total += " (" + counted(scan.matches, "match", "matches") + ")"
 		}
 	}
-	out := scan.page.out.String() + pageNote(q.offset, scan.page.shown, count, total, scan.cancelled, scan.page.full)
+	out := scan.page.out.String()
+	bodyLen := len(out)
+	var trailer strings.Builder
+	trailer.WriteString(pageNote(q.offset, scan.page.shown, count, total, scan.cancelled, scan.page.full))
 	if scan.skipped > 0 {
-		out += fmt.Sprintf("…[%d path(s) could not be read]\n", scan.skipped)
+		fmt.Fprintf(&trailer, "…[%d path(s) could not be read]\n", scan.skipped)
 	}
 	if scan.partial {
-		out += "…[a file could not be scanned to the end]\n"
+		trailer.WriteString("…[a file could not be scanned to the end]\n")
 	}
 	if scan.cancelled {
-		out += "…[the search was cancelled before the tree was fully walked]\n"
+		trailer.WriteString("…[the search was cancelled before the tree was fully walked]\n")
+	}
+	trailer.WriteString(coverageNote(scan.walkCoverage, "searched"))
+	tStr := trailer.String()
+	out += tStr
+	if bodyLen > 0 && len(tStr) > 0 && out[bodyLen-1] == '\n' {
+		tStr = out[bodyLen-1:]
 	}
 
 	more := q.offset+scan.page.shown < count
-	return Result{Output: out + coverageNote(scan.walkCoverage, "searched"),
+	return Result{Output: out, Trailer: tStr,
 		Truncated: more || scan.page.full || scan.page.clipped || trouble}, nil
 }
 
@@ -416,7 +518,7 @@ func coverageNote(c walkCoverage, verb string) string {
 		why = append(why, fmt.Sprintf("%d path(s) could not be read", c.skipped))
 	}
 	if c.denied > 0 {
-		why = append(why, fmt.Sprintf("%d path(s) protected by the substrate floor were not %s", c.denied, verb))
+		why = append(why, fmt.Sprintf("%d path(s) kept by the host (on the substrate floor, or among the places the shell's wall keeps) were not %s", c.denied, verb))
 	}
 	if c.cut > 0 {
 		why = append(why, fmt.Sprintf("%d directory(ies) at depth %d not entered; a larger depth lists what they hold", c.cut, c.depth))

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -9,7 +7,7 @@ import "testing"
 // its margins, where it was a narrow column over the reply box; and a toast that
 // is a note wears a plain edge, where every toast wore an error's red one. An
 // error's toast keeps its edge. Both stand above the places' bar along the
-// bottom, never over it (the lead's strips, 2026-11-03: they covered 6 px).
+// bottom, never over it.
 const phoneNoticesJS = `import { report, until } from '/__harness.js';
 const sockets = window.__sockets;
 const problems = [];
@@ -17,7 +15,7 @@ const check = (ok, what) => { if (!ok) problems.push(what); };
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   const overlay = await import('/overlay.js');
   overlay.holdReloadWhile(() => true);
   overlay.onOverlayChanged(Date.now(), ['views/home.js']);
@@ -58,7 +56,7 @@ const round = r => [r.left, r.top, r.right, r.bottom].map(Math.round).join(',');
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   const overlay = await import('/overlay.js');
   overlay.holdReloadWhile(() => true);
   const { toast } = await import('/app.js');
@@ -94,7 +92,7 @@ const shown = el => !!el && el.getClientRects().length > 0;
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   const overlay = await import('/overlay.js');
   overlay.holdReloadWhile(() => true);
   overlay.onOverlayChanged(Date.now(), ['views/home.js']);
@@ -143,7 +141,7 @@ async function run() {
   if (sessionStorage.getItem('notice-asked')) return report('FAIL: the page reloaded over an unsaved Settings edit');
   await until(() => sockets.length > 0);
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, credential_warning: 'your key expires soon' } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, credential_warning: 'your key expires soon' } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 9 } });
   say({ type: 'config', config: { llm: { provider: 'OpenAI', model: 'm', resolved_provider: 'OpenAI', resolved_model: 'm', timeout_seconds: 120 }, speech: { stt: {}, tts: {}, services: [] }, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, updates: {}, restart_required: [], dashboard: {} } });
   await until(() => $('page-note').querySelector('.c-os-note__link'), 5000);

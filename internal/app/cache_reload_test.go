@@ -60,7 +60,7 @@ func pass5New(t *testing.T) *pass5Fixture {
 		t.Fatal(err)
 	}
 	f.a = New(normalized)
-	t.Cleanup(f.a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, f.a) })
 	f.a.live.Store(true)
 	f.a.composer = prompt.New(ring.NewManager(), 32000)
 	cc, e, err := f.a.resolveLLM()

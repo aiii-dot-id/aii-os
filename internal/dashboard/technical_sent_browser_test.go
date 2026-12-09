@@ -1,5 +1,3 @@
-//go:build !windows
-
 // Runs through the unix browser-engine rig (browserengine_test.go, same tag).
 package dashboard
 
@@ -59,7 +57,7 @@ run(async () => {
   const current = document.querySelector('.c-side-nav [aria-current="page"]');
   assert(current && current.textContent === W.seesNoName && current.getAttribute('href') === '#/settings/technical/sent', 'the open panel is not What the model is sent: ' + (current && current.textContent));
   // An identity with no name yet is not called Unnamed.
-  S.identityExists = true; S.stats = { name: 'Unnamed' };
+  S.identityExists = true; S.stats = { name: '' };
   renderTechnical();
   assert(document.querySelector('.c-side-nav [aria-current="page"]').textContent === W.seesNoName, 'the rail calls them: ' + document.querySelector('.c-side-nav [aria-current="page"]').textContent);
   S.identityExists = false; S.stats = null;

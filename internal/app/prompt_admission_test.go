@@ -131,7 +131,7 @@ func TestTheContractIsComposedIntoTheSystemText(t *testing.T) {
 	if !strings.HasSuffix(app.gatedSystem(p).Content, closing) {
 		t.Fatalf("the turn's system text does not end with the contract: %.120q", app.gatedSystem(p).Content[len(app.gatedSystem(p).Content)-120:])
 	}
-	sub, err := app.composer.ComposeFolded(workState, 0)
+	sub, err := app.composeLeg(app.readSafe(), app.composer.MaxTokens(), 0, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

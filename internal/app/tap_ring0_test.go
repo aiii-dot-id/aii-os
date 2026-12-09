@@ -16,13 +16,8 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-// A TAPPED CALL WRITES NO BYTE OF RING 0 UNDER THE IDENTITY'S HOME. With the
-// prompt tap on and captures written where the host writes them (the home's
-// log/llm), a call through a client the app builds writes its capture, and a
-// walk of the home afterwards finds the sentinel that stands for Ring 0 in no
-// file: Ring 0 is fetched live and never stored.
 func TestATappedCallWritesNoByteOfRing0UnderTheHome(t *testing.T) {
-	a, dir, _ := maintApp(t)
+	a, _, _ := maintApp(t)
 	const sentinel = "RING-ZERO-SENTINEL-c41d the constitution"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -44,7 +39,7 @@ func TestATappedCallWritesNoByteOfRing0UnderTheHome(t *testing.T) {
 	}
 	logsink.CloseCaptures()
 	captured := false
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}

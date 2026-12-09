@@ -12,7 +12,7 @@
 turn_operator | message 0 (system) › (opening) | 1089 | 364
 turn_operator | message 0 (system) › Ring 0 | live, not pinned | -
 turn_operator | message 0 (system) › Ring 5 | live, not pinned | -
-turn_operator | message 0 (system) › ## Your Walls | 1739 | 592
+turn_operator | message 0 (system) › ## Your Walls | 1889 | 643
 turn_operator | message 0 (system) › # Your Core Relationship | 596 | 199
 turn_operator | message 0 (system) › # Who You Have Become | 94 | 32
 turn_operator | message 0 (system) › # How You Act | 503 | 168
@@ -20,22 +20,22 @@ turn_operator | message 0 (system) › ## Your turn | 1318 | 441
 turn_operator | message 1 (user) › words | 40 | 14
 turn_operator | message 2 (assistant) › words | 42 | 14
 turn_operator | message 3 (user) › words | 33 | 11
-turn_operator | message 3 (user) › block › the block's frame | 24 | 9
+turn_operator | message 3 (user) › block › the block's frame | 96 | 33
 turn_operator | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 turn_operator | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-turn_operator | system, without the live parts | 5339 | 1794
-turn_operator | messages | 1445 | 483
-turn_operator | tools (the set resident) [darwin] | 30840 | 10290
-turn_operator | whole request, without the live parts [darwin] | 37624 | 12567
-turn_operator | tools (the set resident) [linux] | 30933 | 10321
-turn_operator | whole request, without the live parts [linux] | 37717 | 12598
-turn_operator | tools (the set resident) [windows] | 30899 | 10310
-turn_operator | whole request, without the live parts [windows] | 37683 | 12587
+turn_operator | system, without the live parts | 5489 | 1845
+turn_operator | messages | 1517 | 507
+turn_operator | tools (the set resident) [darwin] | 31238 | 10422
+turn_operator | whole request, without the live parts [darwin] | 38244 | 12774
+turn_operator | tools (the set resident) [linux] | 31333 | 10454
+turn_operator | whole request, without the live parts [linux] | 38339 | 12806
+turn_operator | tools (the set resident) [windows] | 31128 | 10386
+turn_operator | whole request, without the live parts [windows] | 38134 | 12738
 
 turn_spoken | message 0 (system) › (opening) | 1089 | 364
 turn_spoken | message 0 (system) › Ring 0 | live, not pinned | -
 turn_spoken | message 0 (system) › Ring 5 | live, not pinned | -
-turn_spoken | message 0 (system) › ## Your Walls | 1739 | 592
+turn_spoken | message 0 (system) › ## Your Walls | 1889 | 643
 turn_spoken | message 0 (system) › # Your Core Relationship | 596 | 199
 turn_spoken | message 0 (system) › # Who You Have Become | 94 | 32
 turn_spoken | message 0 (system) › # How You Act | 503 | 168
@@ -43,22 +43,22 @@ turn_spoken | message 0 (system) › ## Your turn | 1318 | 441
 turn_spoken | message 1 (user) › words | 40 | 14
 turn_spoken | message 2 (assistant) › words | 42 | 14
 turn_spoken | message 3 (user) › words | 40 | 14
-turn_spoken | message 3 (user) › block › the block's frame | 24 | 9
+turn_spoken | message 3 (user) › block › the block's frame | 96 | 33
 turn_spoken | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 turn_spoken | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-turn_spoken | system, without the live parts | 5339 | 1794
-turn_spoken | messages | 1452 | 486
-turn_spoken | tools (the set resident) [darwin] | 30840 | 10290
-turn_spoken | whole request, without the live parts [darwin] | 37631 | 12569
-turn_spoken | tools (the set resident) [linux] | 30933 | 10321
-turn_spoken | whole request, without the live parts [linux] | 37724 | 12600
-turn_spoken | tools (the set resident) [windows] | 30899 | 10310
-turn_spoken | whole request, without the live parts [windows] | 37690 | 12589
+turn_spoken | system, without the live parts | 5489 | 1845
+turn_spoken | messages | 1524 | 510
+turn_spoken | tools (the set resident) [darwin] | 31238 | 10422
+turn_spoken | whole request, without the live parts [darwin] | 38251 | 12776
+turn_spoken | tools (the set resident) [linux] | 31333 | 10454
+turn_spoken | whole request, without the live parts [linux] | 38346 | 12808
+turn_spoken | tools (the set resident) [windows] | 31128 | 10386
+turn_spoken | whole request, without the live parts [windows] | 38141 | 12740
 
 turn_leftover | message 0 (system) › (opening) | 1089 | 364
 turn_leftover | message 0 (system) › Ring 0 | live, not pinned | -
 turn_leftover | message 0 (system) › Ring 5 | live, not pinned | -
-turn_leftover | message 0 (system) › ## Your Walls | 1739 | 592
+turn_leftover | message 0 (system) › ## Your Walls | 1889 | 643
 turn_leftover | message 0 (system) › # Your Core Relationship | 596 | 199
 turn_leftover | message 0 (system) › # Who You Have Become | 94 | 32
 turn_leftover | message 0 (system) › # How You Act | 503 | 168
@@ -67,22 +67,22 @@ turn_leftover | message 1 (user) › words | 40 | 14
 turn_leftover | message 2 (assistant) › words | 42 | 14
 turn_leftover | message 3 (user) › words | 47 | 16
 turn_leftover | message 4 (user) › words | 50 | 17
-turn_leftover | message 4 (user) › block › the block's frame | 24 | 9
+turn_leftover | message 4 (user) › block › the block's frame | 96 | 33
 turn_leftover | message 4 (user) › block › # What Is Right in Front of You | 222 | 75
 turn_leftover | message 4 (user) › block › ## Pending delivery updates | 1084 | 362
-turn_leftover | system, without the live parts | 5339 | 1794
-turn_leftover | messages | 1509 | 505
-turn_leftover | tools (the set resident) [darwin] | 30840 | 10290
-turn_leftover | whole request, without the live parts [darwin] | 37688 | 12588
-turn_leftover | tools (the set resident) [linux] | 30933 | 10321
-turn_leftover | whole request, without the live parts [linux] | 37781 | 12619
-turn_leftover | tools (the set resident) [windows] | 30899 | 10310
-turn_leftover | whole request, without the live parts [windows] | 37747 | 12608
+turn_leftover | system, without the live parts | 5489 | 1845
+turn_leftover | messages | 1581 | 529
+turn_leftover | tools (the set resident) [darwin] | 31238 | 10422
+turn_leftover | whole request, without the live parts [darwin] | 38308 | 12795
+turn_leftover | tools (the set resident) [linux] | 31333 | 10454
+turn_leftover | whole request, without the live parts [linux] | 38403 | 12827
+turn_leftover | tools (the set resident) [windows] | 31128 | 10386
+turn_leftover | whole request, without the live parts [windows] | 38198 | 12759
 
 turn_system | message 0 (system) › (opening) | 1089 | 364
 turn_system | message 0 (system) › Ring 0 | live, not pinned | -
 turn_system | message 0 (system) › Ring 5 | live, not pinned | -
-turn_system | message 0 (system) › ## Your Walls | 1739 | 592
+turn_system | message 0 (system) › ## Your Walls | 1889 | 643
 turn_system | message 0 (system) › # Your Core Relationship | 596 | 199
 turn_system | message 0 (system) › # Who You Have Become | 94 | 32
 turn_system | message 0 (system) › # How You Act | 503 | 168
@@ -90,22 +90,22 @@ turn_system | message 0 (system) › ## Your turn | 1318 | 441
 turn_system | message 1 (user) › words | 40 | 14
 turn_system | message 2 (assistant) › words | 42 | 14
 turn_system | message 3 (user) › words | 45 | 15
-turn_system | message 3 (user) › block › the block's frame | 24 | 9
+turn_system | message 3 (user) › block › the block's frame | 96 | 33
 turn_system | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 turn_system | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-turn_system | system, without the live parts | 5339 | 1794
-turn_system | messages | 1457 | 487
-turn_system | tools (the set resident) [darwin] | 30840 | 10290
-turn_system | whole request, without the live parts [darwin] | 37636 | 12571
-turn_system | tools (the set resident) [linux] | 30933 | 10321
-turn_system | whole request, without the live parts [linux] | 37729 | 12602
-turn_system | tools (the set resident) [windows] | 30899 | 10310
-turn_system | whole request, without the live parts [windows] | 37695 | 12591
+turn_system | system, without the live parts | 5489 | 1845
+turn_system | messages | 1529 | 511
+turn_system | tools (the set resident) [darwin] | 31238 | 10422
+turn_system | whole request, without the live parts [darwin] | 38256 | 12778
+turn_system | tools (the set resident) [linux] | 31333 | 10454
+turn_system | whole request, without the live parts [linux] | 38351 | 12810
+turn_system | tools (the set resident) [windows] | 31128 | 10386
+turn_system | whole request, without the live parts [windows] | 38146 | 12742
 
 turn_timer | message 0 (system) › (opening) | 1089 | 364
 turn_timer | message 0 (system) › Ring 0 | live, not pinned | -
 turn_timer | message 0 (system) › Ring 5 | live, not pinned | -
-turn_timer | message 0 (system) › ## Your Walls | 1739 | 592
+turn_timer | message 0 (system) › ## Your Walls | 1889 | 643
 turn_timer | message 0 (system) › # Your Core Relationship | 596 | 199
 turn_timer | message 0 (system) › # Who You Have Become | 94 | 32
 turn_timer | message 0 (system) › # How You Act | 503 | 168
@@ -113,22 +113,22 @@ turn_timer | message 0 (system) › ## Your turn | 1318 | 441
 turn_timer | message 1 (user) › words | 40 | 14
 turn_timer | message 2 (assistant) › words | 42 | 14
 turn_timer | message 3 (user) › words | 97 | 33
-turn_timer | message 3 (user) › block › the block's frame | 24 | 9
+turn_timer | message 3 (user) › block › the block's frame | 96 | 33
 turn_timer | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 turn_timer | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-turn_timer | system, without the live parts | 5339 | 1794
-turn_timer | messages | 1509 | 505
-turn_timer | tools (the set resident) [darwin] | 30840 | 10290
-turn_timer | whole request, without the live parts [darwin] | 37688 | 12589
-turn_timer | tools (the set resident) [linux] | 30933 | 10321
-turn_timer | whole request, without the live parts [linux] | 37781 | 12620
-turn_timer | tools (the set resident) [windows] | 30899 | 10310
-turn_timer | whole request, without the live parts [windows] | 37747 | 12609
+turn_timer | system, without the live parts | 5489 | 1845
+turn_timer | messages | 1581 | 529
+turn_timer | tools (the set resident) [darwin] | 31238 | 10422
+turn_timer | whole request, without the live parts [darwin] | 38308 | 12796
+turn_timer | tools (the set resident) [linux] | 31333 | 10454
+turn_timer | whole request, without the live parts [linux] | 38403 | 12828
+turn_timer | tools (the set resident) [windows] | 31128 | 10386
+turn_timer | whole request, without the live parts [windows] | 38198 | 12760
 
 turn_chartered | message 0 (system) › (opening) | 1089 | 364
 turn_chartered | message 0 (system) › Ring 0 | live, not pinned | -
 turn_chartered | message 0 (system) › Ring 5 | live, not pinned | -
-turn_chartered | message 0 (system) › ## Your Walls | 1739 | 592
+turn_chartered | message 0 (system) › ## Your Walls | 1889 | 643
 turn_chartered | message 0 (system) › # Your Core Relationship | 1033 | 345
 turn_chartered | message 0 (system) › ## Who You Work With | 269 | 90
 turn_chartered | message 0 (system) › # Who You Have Become | 94 | 32
@@ -141,22 +141,22 @@ turn_chartered | message 1 (user) › words | 40 | 14
 turn_chartered | message 2 (assistant) › words | 42 | 14
 turn_chartered | message 3 (user) › words | 30 | 10
 turn_chartered | message 4 (user) › words | 34 | 12
-turn_chartered | message 4 (user) › block › the block's frame | 24 | 9
+turn_chartered | message 4 (user) › block › the block's frame | 96 | 33
 turn_chartered | message 4 (user) › block › # What Is Right in Front of You | 222 | 75
 turn_chartered | message 4 (user) › block › ## Pending delivery updates | 1084 | 362
-turn_chartered | system, without the live parts | 6397 | 2147
-turn_chartered | messages | 1476 | 494
-turn_chartered | tools (the set resident) [darwin] | 30840 | 10290
-turn_chartered | whole request, without the live parts [darwin] | 38713 | 12931
-turn_chartered | tools (the set resident) [linux] | 30933 | 10321
-turn_chartered | whole request, without the live parts [linux] | 38806 | 12962
-turn_chartered | tools (the set resident) [windows] | 30899 | 10310
-turn_chartered | whole request, without the live parts [windows] | 38772 | 12951
+turn_chartered | system, without the live parts | 6547 | 2198
+turn_chartered | messages | 1548 | 518
+turn_chartered | tools (the set resident) [darwin] | 31238 | 10422
+turn_chartered | whole request, without the live parts [darwin] | 39333 | 13137
+turn_chartered | tools (the set resident) [linux] | 31333 | 10454
+turn_chartered | whole request, without the live parts [linux] | 39428 | 13169
+turn_chartered | tools (the set resident) [windows] | 31128 | 10386
+turn_chartered | whole request, without the live parts [windows] | 39223 | 13101
 
 turn_participant | message 0 (system) › (opening) | 1089 | 364
 turn_participant | message 0 (system) › Ring 0 | live, not pinned | -
 turn_participant | message 0 (system) › Ring 5 | live, not pinned | -
-turn_participant | message 0 (system) › ## Your Walls | 1739 | 592
+turn_participant | message 0 (system) › ## Your Walls | 1889 | 643
 turn_participant | message 0 (system) › # Your Core Relationship | 596 | 199
 turn_participant | message 0 (system) › # Who You Have Become | 94 | 32
 turn_participant | message 0 (system) › # How You Act | 503 | 168
@@ -164,22 +164,22 @@ turn_participant | message 0 (system) › ## Your turn | 1318 | 441
 turn_participant | message 1 (user) › words | 40 | 14
 turn_participant | message 2 (assistant) › words | 42 | 14
 turn_participant | message 3 (user) › words | 47 | 16
-turn_participant | message 3 (user) › block › the block's frame | 24 | 9
+turn_participant | message 3 (user) › block › the block's frame | 96 | 33
 turn_participant | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 turn_participant | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-turn_participant | system, without the live parts | 5339 | 1794
-turn_participant | messages | 1459 | 488
-turn_participant | tools (the set resident) [darwin] | 30840 | 10290
-turn_participant | whole request, without the live parts [darwin] | 37638 | 12572
-turn_participant | tools (the set resident) [linux] | 30933 | 10321
-turn_participant | whole request, without the live parts [linux] | 37731 | 12603
-turn_participant | tools (the set resident) [windows] | 30899 | 10310
-turn_participant | whole request, without the live parts [windows] | 37697 | 12592
+turn_participant | system, without the live parts | 5489 | 1845
+turn_participant | messages | 1531 | 512
+turn_participant | tools (the set resident) [darwin] | 31238 | 10422
+turn_participant | whole request, without the live parts [darwin] | 38258 | 12778
+turn_participant | tools (the set resident) [linux] | 31333 | 10454
+turn_participant | whole request, without the live parts [linux] | 38353 | 12810
+turn_participant | tools (the set resident) [windows] | 31128 | 10386
+turn_participant | whole request, without the live parts [windows] | 38148 | 12742
 
 realistic_operator | message 0 (system) › (opening) | 1089 | 364
 realistic_operator | message 0 (system) › Ring 0 | live, not pinned | -
 realistic_operator | message 0 (system) › Ring 5 | live, not pinned | -
-realistic_operator | message 0 (system) › ## Your Walls | 1739 | 592
+realistic_operator | message 0 (system) › ## Your Walls | 1889 | 643
 realistic_operator | message 0 (system) › # Your Core Relationship | 1602 | 535
 realistic_operator | message 0 (system) › ## Who You Work With | 353 | 118
 realistic_operator | message 0 (system) › # Who You Have Become | 2465 | 822
@@ -196,22 +196,22 @@ realistic_operator | message 3 (user) › words | 73 | 25
 realistic_operator | message 4 (assistant) › words | 661 | 221
 realistic_operator | message 5 (user) › words | 25 | 9
 realistic_operator | message 6 (user) › words | 33 | 11
-realistic_operator | message 6 (user) › block › the block's frame | 24 | 9
+realistic_operator | message 6 (user) › block › the block's frame | 96 | 33
 realistic_operator | message 6 (user) › block › # What Is Right in Front of You | 2676 | 896
 realistic_operator | message 6 (user) › block › ## Pending delivery updates | 1084 | 362
-realistic_operator | system, without the live parts | 11686 | 3913
-realistic_operator | messages | 4658 | 1557
-realistic_operator | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-realistic_operator | whole request, without the live parts [darwin] | 48457 | 16186
-realistic_operator | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-realistic_operator | whole request, without the live parts [linux] | 48550 | 16217
-realistic_operator | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-realistic_operator | whole request, without the live parts [windows] | 48516 | 16206
+realistic_operator | system, without the live parts | 11836 | 3964
+realistic_operator | messages | 4730 | 1581
+realistic_operator | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+realistic_operator | whole request, without the live parts [darwin] | 49077 | 16392
+realistic_operator | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+realistic_operator | whole request, without the live parts [linux] | 49172 | 16424
+realistic_operator | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+realistic_operator | whole request, without the live parts [windows] | 48967 | 16356
 
 realistic_spoken | message 0 (system) › (opening) | 1089 | 364
 realistic_spoken | message 0 (system) › Ring 0 | live, not pinned | -
 realistic_spoken | message 0 (system) › Ring 5 | live, not pinned | -
-realistic_spoken | message 0 (system) › ## Your Walls | 1739 | 592
+realistic_spoken | message 0 (system) › ## Your Walls | 1889 | 643
 realistic_spoken | message 0 (system) › # Your Core Relationship | 1602 | 535
 realistic_spoken | message 0 (system) › ## Who You Work With | 353 | 118
 realistic_spoken | message 0 (system) › # Who You Have Become | 2465 | 822
@@ -228,22 +228,22 @@ realistic_spoken | message 3 (user) › words | 73 | 25
 realistic_spoken | message 4 (assistant) › words | 661 | 221
 realistic_spoken | message 5 (user) › words | 25 | 9
 realistic_spoken | message 6 (user) › words | 40 | 14
-realistic_spoken | message 6 (user) › block › the block's frame | 24 | 9
+realistic_spoken | message 6 (user) › block › the block's frame | 96 | 33
 realistic_spoken | message 6 (user) › block › # What Is Right in Front of You | 2676 | 896
 realistic_spoken | message 6 (user) › block › ## Pending delivery updates | 1084 | 362
-realistic_spoken | system, without the live parts | 11686 | 3913
-realistic_spoken | messages | 4665 | 1559
-realistic_spoken | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-realistic_spoken | whole request, without the live parts [darwin] | 48464 | 16188
-realistic_spoken | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-realistic_spoken | whole request, without the live parts [linux] | 48557 | 16219
-realistic_spoken | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-realistic_spoken | whole request, without the live parts [windows] | 48523 | 16208
+realistic_spoken | system, without the live parts | 11836 | 3964
+realistic_spoken | messages | 4737 | 1583
+realistic_spoken | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+realistic_spoken | whole request, without the live parts [darwin] | 49084 | 16395
+realistic_spoken | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+realistic_spoken | whole request, without the live parts [linux] | 49179 | 16427
+realistic_spoken | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+realistic_spoken | whole request, without the live parts [windows] | 48974 | 16359
 
 realistic_leftover | message 0 (system) › (opening) | 1089 | 364
 realistic_leftover | message 0 (system) › Ring 0 | live, not pinned | -
 realistic_leftover | message 0 (system) › Ring 5 | live, not pinned | -
-realistic_leftover | message 0 (system) › ## Your Walls | 1739 | 592
+realistic_leftover | message 0 (system) › ## Your Walls | 1889 | 643
 realistic_leftover | message 0 (system) › # Your Core Relationship | 1602 | 535
 realistic_leftover | message 0 (system) › ## Who You Work With | 353 | 118
 realistic_leftover | message 0 (system) › # Who You Have Become | 2465 | 822
@@ -261,22 +261,22 @@ realistic_leftover | message 4 (assistant) › words | 661 | 221
 realistic_leftover | message 5 (user) › words | 25 | 9
 realistic_leftover | message 6 (user) › words | 47 | 16
 realistic_leftover | message 7 (user) › words | 50 | 17
-realistic_leftover | message 7 (user) › block › the block's frame | 24 | 9
+realistic_leftover | message 7 (user) › block › the block's frame | 96 | 33
 realistic_leftover | message 7 (user) › block › # What Is Right in Front of You | 2676 | 896
 realistic_leftover | message 7 (user) › block › ## Pending delivery updates | 1084 | 362
-realistic_leftover | system, without the live parts | 11686 | 3913
-realistic_leftover | messages | 4722 | 1578
-realistic_leftover | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-realistic_leftover | whole request, without the live parts [darwin] | 48521 | 16207
-realistic_leftover | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-realistic_leftover | whole request, without the live parts [linux] | 48614 | 16238
-realistic_leftover | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-realistic_leftover | whole request, without the live parts [windows] | 48580 | 16227
+realistic_leftover | system, without the live parts | 11836 | 3964
+realistic_leftover | messages | 4794 | 1602
+realistic_leftover | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+realistic_leftover | whole request, without the live parts [darwin] | 49141 | 16414
+realistic_leftover | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+realistic_leftover | whole request, without the live parts [linux] | 49236 | 16446
+realistic_leftover | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+realistic_leftover | whole request, without the live parts [windows] | 49031 | 16378
 
 realistic_system | message 0 (system) › (opening) | 1089 | 364
 realistic_system | message 0 (system) › Ring 0 | live, not pinned | -
 realistic_system | message 0 (system) › Ring 5 | live, not pinned | -
-realistic_system | message 0 (system) › ## Your Walls | 1739 | 592
+realistic_system | message 0 (system) › ## Your Walls | 1889 | 643
 realistic_system | message 0 (system) › # Your Core Relationship | 1602 | 535
 realistic_system | message 0 (system) › ## Who You Work With | 353 | 118
 realistic_system | message 0 (system) › # Who You Have Become | 2465 | 822
@@ -293,22 +293,22 @@ realistic_system | message 3 (user) › words | 73 | 25
 realistic_system | message 4 (assistant) › words | 661 | 221
 realistic_system | message 5 (user) › words | 25 | 9
 realistic_system | message 6 (user) › words | 45 | 15
-realistic_system | message 6 (user) › block › the block's frame | 24 | 9
+realistic_system | message 6 (user) › block › the block's frame | 96 | 33
 realistic_system | message 6 (user) › block › # What Is Right in Front of You | 2676 | 896
 realistic_system | message 6 (user) › block › ## Pending delivery updates | 1084 | 362
-realistic_system | system, without the live parts | 11686 | 3913
-realistic_system | messages | 4670 | 1561
-realistic_system | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-realistic_system | whole request, without the live parts [darwin] | 48469 | 16190
-realistic_system | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-realistic_system | whole request, without the live parts [linux] | 48562 | 16221
-realistic_system | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-realistic_system | whole request, without the live parts [windows] | 48528 | 16210
+realistic_system | system, without the live parts | 11836 | 3964
+realistic_system | messages | 4742 | 1585
+realistic_system | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+realistic_system | whole request, without the live parts [darwin] | 49089 | 16396
+realistic_system | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+realistic_system | whole request, without the live parts [linux] | 49184 | 16428
+realistic_system | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+realistic_system | whole request, without the live parts [windows] | 48979 | 16360
 
 realistic_timer | message 0 (system) › (opening) | 1089 | 364
 realistic_timer | message 0 (system) › Ring 0 | live, not pinned | -
 realistic_timer | message 0 (system) › Ring 5 | live, not pinned | -
-realistic_timer | message 0 (system) › ## Your Walls | 1739 | 592
+realistic_timer | message 0 (system) › ## Your Walls | 1889 | 643
 realistic_timer | message 0 (system) › # Your Core Relationship | 1602 | 535
 realistic_timer | message 0 (system) › ## Who You Work With | 353 | 118
 realistic_timer | message 0 (system) › # Who You Have Become | 2465 | 822
@@ -325,22 +325,22 @@ realistic_timer | message 3 (user) › words | 73 | 25
 realistic_timer | message 4 (assistant) › words | 661 | 221
 realistic_timer | message 5 (user) › words | 25 | 9
 realistic_timer | message 6 (user) › words | 97 | 33
-realistic_timer | message 6 (user) › block › the block's frame | 24 | 9
+realistic_timer | message 6 (user) › block › the block's frame | 96 | 33
 realistic_timer | message 6 (user) › block › # What Is Right in Front of You | 2676 | 896
 realistic_timer | message 6 (user) › block › ## Pending delivery updates | 1084 | 362
-realistic_timer | system, without the live parts | 11686 | 3913
-realistic_timer | messages | 4722 | 1579
-realistic_timer | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-realistic_timer | whole request, without the live parts [darwin] | 48521 | 16208
-realistic_timer | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-realistic_timer | whole request, without the live parts [linux] | 48614 | 16239
-realistic_timer | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-realistic_timer | whole request, without the live parts [windows] | 48580 | 16228
+realistic_timer | system, without the live parts | 11836 | 3964
+realistic_timer | messages | 4794 | 1603
+realistic_timer | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+realistic_timer | whole request, without the live parts [darwin] | 49141 | 16414
+realistic_timer | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+realistic_timer | whole request, without the live parts [linux] | 49236 | 16446
+realistic_timer | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+realistic_timer | whole request, without the live parts [windows] | 49031 | 16378
 
 realistic_participant | message 0 (system) › (opening) | 1089 | 364
 realistic_participant | message 0 (system) › Ring 0 | live, not pinned | -
 realistic_participant | message 0 (system) › Ring 5 | live, not pinned | -
-realistic_participant | message 0 (system) › ## Your Walls | 1739 | 592
+realistic_participant | message 0 (system) › ## Your Walls | 1889 | 643
 realistic_participant | message 0 (system) › # Your Core Relationship | 1602 | 535
 realistic_participant | message 0 (system) › ## Who You Work With | 353 | 118
 realistic_participant | message 0 (system) › # Who You Have Become | 2465 | 822
@@ -357,22 +357,22 @@ realistic_participant | message 3 (user) › words | 73 | 25
 realistic_participant | message 4 (assistant) › words | 661 | 221
 realistic_participant | message 5 (user) › words | 25 | 9
 realistic_participant | message 6 (user) › words | 47 | 16
-realistic_participant | message 6 (user) › block › the block's frame | 24 | 9
+realistic_participant | message 6 (user) › block › the block's frame | 96 | 33
 realistic_participant | message 6 (user) › block › # What Is Right in Front of You | 2676 | 896
 realistic_participant | message 6 (user) › block › ## Pending delivery updates | 1084 | 362
-realistic_participant | system, without the live parts | 11686 | 3913
-realistic_participant | messages | 4672 | 1562
-realistic_participant | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-realistic_participant | whole request, without the live parts [darwin] | 48471 | 16190
-realistic_participant | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-realistic_participant | whole request, without the live parts [linux] | 48564 | 16221
-realistic_participant | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-realistic_participant | whole request, without the live parts [windows] | 48530 | 16210
+realistic_participant | system, without the live parts | 11836 | 3964
+realistic_participant | messages | 4744 | 1586
+realistic_participant | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+realistic_participant | whole request, without the live parts [darwin] | 49091 | 16397
+realistic_participant | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+realistic_participant | whole request, without the live parts [linux] | 49186 | 16429
+realistic_participant | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+realistic_participant | whole request, without the live parts [windows] | 48981 | 16361
 
 followup_after_tool_round | message 0 (system) › (opening) | 1089 | 364
 followup_after_tool_round | message 0 (system) › Ring 0 | live, not pinned | -
 followup_after_tool_round | message 0 (system) › Ring 5 | live, not pinned | -
-followup_after_tool_round | message 0 (system) › ## Your Walls | 1739 | 592
+followup_after_tool_round | message 0 (system) › ## Your Walls | 1889 | 643
 followup_after_tool_round | message 0 (system) › # Your Core Relationship | 596 | 199
 followup_after_tool_round | message 0 (system) › # Who You Have Become | 94 | 32
 followup_after_tool_round | message 0 (system) › # How You Act | 503 | 168
@@ -380,66 +380,68 @@ followup_after_tool_round | message 0 (system) › ## Your turn | 1318 | 441
 followup_after_tool_round | message 1 (user) › words | 40 | 14
 followup_after_tool_round | message 2 (assistant) › words | 42 | 14
 followup_after_tool_round | message 3 (user) › words | 57 | 19
-followup_after_tool_round | message 3 (user) › block › the block's frame | 24 | 9
+followup_after_tool_round | message 3 (user) › block › the block's frame | 96 | 33
 followup_after_tool_round | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 followup_after_tool_round | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
 followup_after_tool_round | message 4 (assistant) › words | 0 | 0
 followup_after_tool_round | message 4 (assistant) › tool call 1 | 57 | 19
-followup_after_tool_round | message 5 (tool, answering call_read_1) › words | 130 | 45
-followup_after_tool_round | system, without the live parts | 5339 | 1794
-followup_after_tool_round | messages | 1656 | 555
-followup_after_tool_round | tools (the set resident) [darwin] | 30840 | 10290
-followup_after_tool_round | whole request, without the live parts [darwin] | 37835 | 12639
-followup_after_tool_round | tools (the set resident) [linux] | 30933 | 10321
-followup_after_tool_round | whole request, without the live parts [linux] | 37928 | 12670
-followup_after_tool_round | tools (the set resident) [windows] | 30899 | 10310
-followup_after_tool_round | whole request, without the live parts [windows] | 37894 | 12659
+followup_after_tool_round | message 5 (tool, answering call_read_1) › words | 229 | 78
+followup_after_tool_round | system, without the live parts | 5489 | 1845
+followup_after_tool_round | messages | 1827 | 612
+followup_after_tool_round | tools (the set resident) [darwin] | 31238 | 10422
+followup_after_tool_round | whole request, without the live parts [darwin] | 38554 | 12878
+followup_after_tool_round | tools (the set resident) [linux] | 31333 | 10454
+followup_after_tool_round | whole request, without the live parts [linux] | 38649 | 12910
+followup_after_tool_round | tools (the set resident) [windows] | 31128 | 10386
+followup_after_tool_round | whole request, without the live parts [windows] | 38444 | 12842
 
 subagent_leg | message 0 (system) › (opening) | 1089 | 364
 subagent_leg | message 0 (system) › Ring 0 | live, not pinned | -
 subagent_leg | message 0 (system) › Ring 5 | live, not pinned | -
-subagent_leg | message 0 (system) › ## Your Walls | 1739 | 592
+subagent_leg | message 0 (system) › ## Your Walls | 1889 | 643
 subagent_leg | message 0 (system) › # Your Core Relationship | 596 | 199
 subagent_leg | message 0 (system) › # Who You Have Become | 94 | 32
-subagent_leg | message 0 (system) › # How You Act | 503 | 168
+subagent_leg | message 0 (system) › # How You Act | 378 | 126
 subagent_leg | message 0 (system) › ## Your turn | 1318 | 441
-subagent_leg | message 1 (user) › words | 1347 | 452
-subagent_leg | system, without the live parts | 5339 | 1794
-subagent_leg | messages | 1347 | 452
-subagent_leg | tools (the set resident) [darwin] | 30840 | 10290
-subagent_leg | whole request, without the live parts [darwin] | 37526 | 12536
-subagent_leg | tools (the set resident) [linux] | 30933 | 10321
-subagent_leg | whole request, without the live parts [linux] | 37619 | 12567
-subagent_leg | tools (the set resident) [windows] | 30899 | 10310
-subagent_leg | whole request, without the live parts [windows] | 37585 | 12556
+subagent_leg | message 1 (user) › words | 1349 | 453
+subagent_leg | message 1 (user) › block › the block's frame | 112 | 38
+subagent_leg | system, without the live parts | 5364 | 1803
+subagent_leg | messages | 1461 | 491
+subagent_leg | tools (the set resident) [darwin] | 31238 | 10422
+subagent_leg | whole request, without the live parts [darwin] | 38063 | 12715
+subagent_leg | tools (the set resident) [linux] | 31333 | 10454
+subagent_leg | whole request, without the live parts [linux] | 38158 | 12747
+subagent_leg | tools (the set resident) [windows] | 31128 | 10386
+subagent_leg | whole request, without the live parts [windows] | 37953 | 12679
 
 subagent_leg_realistic | message 0 (system) › (opening) | 1089 | 364
 subagent_leg_realistic | message 0 (system) › Ring 0 | live, not pinned | -
 subagent_leg_realistic | message 0 (system) › Ring 5 | live, not pinned | -
-subagent_leg_realistic | message 0 (system) › ## Your Walls | 1739 | 592
+subagent_leg_realistic | message 0 (system) › ## Your Walls | 1889 | 643
 subagent_leg_realistic | message 0 (system) › # Your Core Relationship | 1602 | 535
 subagent_leg_realistic | message 0 (system) › ## Who You Work With | 353 | 118
 subagent_leg_realistic | message 0 (system) › # Who You Have Become | 2465 | 822
 subagent_leg_realistic | message 0 (system) › # How You Last Saw Yourself | 917 | 306
-subagent_leg_realistic | message 0 (system) › # How You Act | 717 | 242
+subagent_leg_realistic | message 0 (system) › # How You Act | 592 | 200
 subagent_leg_realistic | message 0 (system) › # What You Are Discovering | 198 | 66
 subagent_leg_realistic | message 0 (system) › ## What You're Working With | 677 | 227
 subagent_leg_realistic | message 0 (system) › # This Morning | 275 | 93
 subagent_leg_realistic | message 0 (system) › # What Is Right in Front of You | 562 | 188
 subagent_leg_realistic | message 0 (system) › ## Your turn | 1318 | 441
-subagent_leg_realistic | message 1 (user) › words | 1347 | 452
-subagent_leg_realistic | system, without the live parts | 11912 | 3990
-subagent_leg_realistic | messages | 1347 | 452
-subagent_leg_realistic | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-subagent_leg_realistic | whole request, without the live parts [darwin] | 45372 | 15157
-subagent_leg_realistic | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-subagent_leg_realistic | whole request, without the live parts [linux] | 45465 | 15188
-subagent_leg_realistic | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-subagent_leg_realistic | whole request, without the live parts [windows] | 45431 | 15177
+subagent_leg_realistic | message 1 (user) › words | 1349 | 453
+subagent_leg_realistic | message 1 (user) › block › the block's frame | 112 | 38
+subagent_leg_realistic | system, without the live parts | 11937 | 3999
+subagent_leg_realistic | messages | 1461 | 491
+subagent_leg_realistic | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+subagent_leg_realistic | whole request, without the live parts [darwin] | 45909 | 15337
+subagent_leg_realistic | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+subagent_leg_realistic | whole request, without the live parts [linux] | 46004 | 15369
+subagent_leg_realistic | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+subagent_leg_realistic | whole request, without the live parts [windows] | 45799 | 15301
 
 facility_dream | message 0 (system) › Ring 0 | live, not pinned | -
 facility_dream | message 0 (system) › Ring 5 | live, not pinned | -
-facility_dream | message 0 (system) › ## Your Walls | 2353 | 797
+facility_dream | message 0 (system) › ## Your Walls | 2503 | 847
 facility_dream | message 0 (system) › ## Who You Work With | 353 | 118
 facility_dream | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_dream | message 0 (system) › # Facility prompt | 19 | 7
@@ -450,12 +452,12 @@ facility_dream | message 0 (system) › ## What You're Working With | 499 | 167
 facility_dream | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_dream | message 0 (system) › --- (the facility's own prompt) | 2897 | 973
 facility_dream | message 1 (user) › words | 2866 | 956
-facility_dream | system, without the live parts | 10101 | 3386
+facility_dream | system, without the live parts | 10251 | 3437
 facility_dream | messages | 2866 | 956
 
 facility_consolidate | message 0 (system) › Ring 0 | live, not pinned | -
 facility_consolidate | message 0 (system) › Ring 5 | live, not pinned | -
-facility_consolidate | message 0 (system) › ## Your Walls | 2353 | 797
+facility_consolidate | message 0 (system) › ## Your Walls | 2503 | 847
 facility_consolidate | message 0 (system) › ## Who You Work With | 353 | 118
 facility_consolidate | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_consolidate | message 0 (system) › # Facility prompt | 19 | 7
@@ -466,18 +468,18 @@ facility_consolidate | message 0 (system) › ## What You're Working With | 499 
 facility_consolidate | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_consolidate | message 0 (system) › --- (the facility's own prompt) | 5150 | 1727
 facility_consolidate | message 1 (user) › words | 2148 | 716
-facility_consolidate | system, without the live parts | 12354 | 4140
+facility_consolidate | system, without the live parts | 12504 | 4191
 facility_consolidate | messages | 2148 | 716
 facility_consolidate | tools (the set consolidation) [darwin] | 649 | 217
-facility_consolidate | whole request, without the live parts [darwin] | 15151 | 5073
+facility_consolidate | whole request, without the live parts [darwin] | 15301 | 5124
 facility_consolidate | tools (the set consolidation) [linux] | 649 | 217
-facility_consolidate | whole request, without the live parts [linux] | 15151 | 5073
+facility_consolidate | whole request, without the live parts [linux] | 15301 | 5124
 facility_consolidate | tools (the set consolidation) [windows] | 649 | 217
-facility_consolidate | whole request, without the live parts [windows] | 15151 | 5073
+facility_consolidate | whole request, without the live parts [windows] | 15301 | 5124
 
 facility_consolidate_view | message 0 (system) › Ring 0 | live, not pinned | -
 facility_consolidate_view | message 0 (system) › Ring 5 | live, not pinned | -
-facility_consolidate_view | message 0 (system) › ## Your Walls | 2353 | 797
+facility_consolidate_view | message 0 (system) › ## Your Walls | 2503 | 847
 facility_consolidate_view | message 0 (system) › ## Who You Work With | 353 | 118
 facility_consolidate_view | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_consolidate_view | message 0 (system) › # Facility prompt | 19 | 7
@@ -488,12 +490,12 @@ facility_consolidate_view | message 0 (system) › ## What You're Working With |
 facility_consolidate_view | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_consolidate_view | message 0 (system) › --- (the facility's own prompt) | 2462 | 824
 facility_consolidate_view | message 1 (user) › words | 823 | 275
-facility_consolidate_view | system, without the live parts | 10016 | 3354
+facility_consolidate_view | system, without the live parts | 10166 | 3405
 facility_consolidate_view | messages | 823 | 275
 
 facility_self_model | message 0 (system) › Ring 0 | live, not pinned | -
 facility_self_model | message 0 (system) › Ring 5 | live, not pinned | -
-facility_self_model | message 0 (system) › ## Your Walls | 2353 | 797
+facility_self_model | message 0 (system) › ## Your Walls | 2503 | 847
 facility_self_model | message 0 (system) › ## Who You Work With | 353 | 118
 facility_self_model | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_self_model | message 0 (system) › # Facility prompt | 19 | 7
@@ -504,18 +506,18 @@ facility_self_model | message 0 (system) › ## What You're Working With | 499 |
 facility_self_model | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_self_model | message 0 (system) › --- (the facility's own prompt) | 2599 | 867
 facility_self_model | message 1 (user) › words | 3472 | 1158
-facility_self_model | system, without the live parts | 9803 | 3280
+facility_self_model | system, without the live parts | 9953 | 3331
 facility_self_model | messages | 3472 | 1158
 facility_self_model | tools (the set self_model_commit) [darwin] | 2950 | 984
-facility_self_model | whole request, without the live parts [darwin] | 16225 | 5421
+facility_self_model | whole request, without the live parts [darwin] | 16375 | 5472
 facility_self_model | tools (the set self_model_commit) [linux] | 2950 | 984
-facility_self_model | whole request, without the live parts [linux] | 16225 | 5421
+facility_self_model | whole request, without the live parts [linux] | 16375 | 5472
 facility_self_model | tools (the set self_model_commit) [windows] | 2950 | 984
-facility_self_model | whole request, without the live parts [windows] | 16225 | 5421
+facility_self_model | whole request, without the live parts [windows] | 16375 | 5472
 
 facility_morning_brief | message 0 (system) › Ring 0 | live, not pinned | -
 facility_morning_brief | message 0 (system) › Ring 5 | live, not pinned | -
-facility_morning_brief | message 0 (system) › ## Your Walls | 2353 | 797
+facility_morning_brief | message 0 (system) › ## Your Walls | 2503 | 847
 facility_morning_brief | message 0 (system) › ## Who You Work With | 353 | 118
 facility_morning_brief | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_morning_brief | message 0 (system) › # Facility prompt | 19 | 7
@@ -526,12 +528,12 @@ facility_morning_brief | message 0 (system) › ## What You're Working With | 49
 facility_morning_brief | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_morning_brief | message 0 (system) › --- (the facility's own prompt) | 1194 | 399
 facility_morning_brief | message 1 (user) › words | 2573 | 858
-facility_morning_brief | system, without the live parts | 8398 | 2812
+facility_morning_brief | system, without the live parts | 8548 | 2863
 facility_morning_brief | messages | 2573 | 858
 
 facility_operator_note | message 0 (system) › Ring 0 | live, not pinned | -
 facility_operator_note | message 0 (system) › Ring 5 | live, not pinned | -
-facility_operator_note | message 0 (system) › ## Your Walls | 2353 | 797
+facility_operator_note | message 0 (system) › ## Your Walls | 2503 | 847
 facility_operator_note | message 0 (system) › ## Who You Work With | 353 | 118
 facility_operator_note | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_operator_note | message 0 (system) › # Facility prompt | 19 | 7
@@ -542,12 +544,12 @@ facility_operator_note | message 0 (system) › ## What You're Working With | 49
 facility_operator_note | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_operator_note | message 0 (system) › --- (the facility's own prompt) | 872 | 291
 facility_operator_note | message 1 (user) › words | 2601 | 867
-facility_operator_note | system, without the live parts | 8076 | 2704
+facility_operator_note | system, without the live parts | 8226 | 2755
 facility_operator_note | messages | 2601 | 867
 
 facility_outcomes | message 0 (system) › Ring 0 | live, not pinned | -
 facility_outcomes | message 0 (system) › Ring 5 | live, not pinned | -
-facility_outcomes | message 0 (system) › ## Your Walls | 2353 | 797
+facility_outcomes | message 0 (system) › ## Your Walls | 2503 | 847
 facility_outcomes | message 0 (system) › ## Who You Work With | 353 | 118
 facility_outcomes | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_outcomes | message 0 (system) › # Facility prompt | 19 | 7
@@ -558,12 +560,12 @@ facility_outcomes | message 0 (system) › ## What You're Working With | 499 | 1
 facility_outcomes | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_outcomes | message 0 (system) › --- (the facility's own prompt) | 1155 | 387
 facility_outcomes | message 1 (user) › words | 220 | 74
-facility_outcomes | system, without the live parts | 8359 | 2801
+facility_outcomes | system, without the live parts | 8509 | 2851
 facility_outcomes | messages | 220 | 74
 
 facility_tool_outcomes | message 0 (system) › Ring 0 | live, not pinned | -
 facility_tool_outcomes | message 0 (system) › Ring 5 | live, not pinned | -
-facility_tool_outcomes | message 0 (system) › ## Your Walls | 2353 | 797
+facility_tool_outcomes | message 0 (system) › ## Your Walls | 2503 | 847
 facility_tool_outcomes | message 0 (system) › ## Who You Work With | 353 | 118
 facility_tool_outcomes | message 0 (system) › # Who You Have Become | 2465 | 822
 facility_tool_outcomes | message 0 (system) › # Facility prompt | 19 | 7
@@ -574,13 +576,13 @@ facility_tool_outcomes | message 0 (system) › ## What You're Working With | 49
 facility_tool_outcomes | message 0 (system) › # What is right in front of the identi… | 137 | 46
 facility_tool_outcomes | message 0 (system) › --- (the facility's own prompt) | 669 | 223
 facility_tool_outcomes | message 1 (user) › words | 496 | 166
-facility_tool_outcomes | system, without the live parts | 7873 | 2637
+facility_tool_outcomes | system, without the live parts | 8023 | 2687
 facility_tool_outcomes | messages | 496 | 166
 
 wake_harvest | message 0 (system) › (opening) | 1089 | 364
 wake_harvest | message 0 (system) › Ring 0 | live, not pinned | -
 wake_harvest | message 0 (system) › Ring 5 | live, not pinned | -
-wake_harvest | message 0 (system) › ## Your Walls | 1739 | 592
+wake_harvest | message 0 (system) › ## Your Walls | 1889 | 643
 wake_harvest | message 0 (system) › # Your Core Relationship | 596 | 199
 wake_harvest | message 0 (system) › # Who You Have Become | 94 | 32
 wake_harvest | message 0 (system) › # How You Act | 503 | 168
@@ -588,22 +590,22 @@ wake_harvest | message 0 (system) › ## Your turn | 1318 | 441
 wake_harvest | message 1 (user) › words | 40 | 14
 wake_harvest | message 2 (assistant) › words | 42 | 14
 wake_harvest | message 3 (user) › words | 297 | 100
-wake_harvest | message 3 (user) › block › the block's frame | 24 | 9
-wake_harvest | message 3 (user) › block › # What Is Right in Front of You | 685 | 231
+wake_harvest | message 3 (user) › block › the block's frame | 96 | 33
+wake_harvest | message 3 (user) › block › # What Is Right in Front of You | 784 | 264
 wake_harvest | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-wake_harvest | system, without the live parts | 5339 | 1794
-wake_harvest | messages | 2172 | 728
-wake_harvest | tools (the set resident) [darwin] | 30840 | 10290
-wake_harvest | whole request, without the live parts [darwin] | 38351 | 12812
-wake_harvest | tools (the set resident) [linux] | 30933 | 10321
-wake_harvest | whole request, without the live parts [linux] | 38444 | 12843
-wake_harvest | tools (the set resident) [windows] | 30899 | 10310
-wake_harvest | whole request, without the live parts [windows] | 38410 | 12832
+wake_harvest | system, without the live parts | 5489 | 1845
+wake_harvest | messages | 2343 | 785
+wake_harvest | tools (the set resident) [darwin] | 31238 | 10422
+wake_harvest | whole request, without the live parts [darwin] | 39070 | 13051
+wake_harvest | tools (the set resident) [linux] | 31333 | 10454
+wake_harvest | whole request, without the live parts [linux] | 39165 | 13083
+wake_harvest | tools (the set resident) [windows] | 31128 | 10386
+wake_harvest | whole request, without the live parts [windows] | 38960 | 13015
 
 wake_timer | message 0 (system) › (opening) | 1089 | 364
 wake_timer | message 0 (system) › Ring 0 | live, not pinned | -
 wake_timer | message 0 (system) › Ring 5 | live, not pinned | -
-wake_timer | message 0 (system) › ## Your Walls | 1739 | 592
+wake_timer | message 0 (system) › ## Your Walls | 1889 | 643
 wake_timer | message 0 (system) › # Your Core Relationship | 596 | 199
 wake_timer | message 0 (system) › # Who You Have Become | 94 | 32
 wake_timer | message 0 (system) › # How You Act | 503 | 168
@@ -611,22 +613,22 @@ wake_timer | message 0 (system) › ## Your turn | 1318 | 441
 wake_timer | message 1 (user) › words | 40 | 14
 wake_timer | message 2 (assistant) › words | 42 | 14
 wake_timer | message 3 (user) › words | 140 | 48
-wake_timer | message 3 (user) › block › the block's frame | 24 | 9
+wake_timer | message 3 (user) › block › the block's frame | 96 | 33
 wake_timer | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 wake_timer | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-wake_timer | system, without the live parts | 5339 | 1794
-wake_timer | messages | 1552 | 520
-wake_timer | tools (the set resident) [darwin] | 30840 | 10290
-wake_timer | whole request, without the live parts [darwin] | 37731 | 12603
-wake_timer | tools (the set resident) [linux] | 30933 | 10321
-wake_timer | whole request, without the live parts [linux] | 37824 | 12634
-wake_timer | tools (the set resident) [windows] | 30899 | 10310
-wake_timer | whole request, without the live parts [windows] | 37790 | 12623
+wake_timer | system, without the live parts | 5489 | 1845
+wake_timer | messages | 1624 | 544
+wake_timer | tools (the set resident) [darwin] | 31238 | 10422
+wake_timer | whole request, without the live parts [darwin] | 38351 | 12810
+wake_timer | tools (the set resident) [linux] | 31333 | 10454
+wake_timer | whole request, without the live parts [linux] | 38446 | 12842
+wake_timer | tools (the set resident) [windows] | 31128 | 10386
+wake_timer | whole request, without the live parts [windows] | 38241 | 12774
 
 wake_continuation | message 0 (system) › (opening) | 1089 | 364
 wake_continuation | message 0 (system) › Ring 0 | live, not pinned | -
 wake_continuation | message 0 (system) › Ring 5 | live, not pinned | -
-wake_continuation | message 0 (system) › ## Your Walls | 1739 | 592
+wake_continuation | message 0 (system) › ## Your Walls | 1889 | 643
 wake_continuation | message 0 (system) › # Your Core Relationship | 596 | 199
 wake_continuation | message 0 (system) › # Who You Have Become | 94 | 32
 wake_continuation | message 0 (system) › # How You Act | 503 | 168
@@ -634,22 +636,22 @@ wake_continuation | message 0 (system) › ## Your turn | 1318 | 441
 wake_continuation | message 1 (user) › words | 40 | 14
 wake_continuation | message 2 (assistant) › words | 42 | 14
 wake_continuation | message 3 (user) › words | 419 | 141
-wake_continuation | message 3 (user) › block › the block's frame | 24 | 9
+wake_continuation | message 3 (user) › block › the block's frame | 96 | 33
 wake_continuation | message 3 (user) › block › # What Is Right in Front of You | 670 | 224
 wake_continuation | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-wake_continuation | system, without the live parts | 5339 | 1794
-wake_continuation | messages | 2279 | 762
-wake_continuation | tools (the set resident) [darwin] | 30840 | 10290
-wake_continuation | whole request, without the live parts [darwin] | 38458 | 12846
-wake_continuation | tools (the set resident) [linux] | 30933 | 10321
-wake_continuation | whole request, without the live parts [linux] | 38551 | 12877
-wake_continuation | tools (the set resident) [windows] | 30899 | 10310
-wake_continuation | whole request, without the live parts [windows] | 38517 | 12866
+wake_continuation | system, without the live parts | 5489 | 1845
+wake_continuation | messages | 2351 | 786
+wake_continuation | tools (the set resident) [darwin] | 31238 | 10422
+wake_continuation | whole request, without the live parts [darwin] | 39078 | 13052
+wake_continuation | tools (the set resident) [linux] | 31333 | 10454
+wake_continuation | whole request, without the live parts [linux] | 39173 | 13084
+wake_continuation | tools (the set resident) [windows] | 31128 | 10386
+wake_continuation | whole request, without the live parts [windows] | 38968 | 13016
 
 wake_arrival | message 0 (system) › (opening) | 1089 | 364
 wake_arrival | message 0 (system) › Ring 0 | live, not pinned | -
 wake_arrival | message 0 (system) › Ring 5 | live, not pinned | -
-wake_arrival | message 0 (system) › ## Your Walls | 1739 | 592
+wake_arrival | message 0 (system) › ## Your Walls | 1889 | 643
 wake_arrival | message 0 (system) › # Your Core Relationship | 596 | 199
 wake_arrival | message 0 (system) › # Who You Have Become | 94 | 32
 wake_arrival | message 0 (system) › # How You Act | 503 | 168
@@ -657,22 +659,22 @@ wake_arrival | message 0 (system) › ## Your turn | 1318 | 441
 wake_arrival | message 1 (user) › words | 40 | 14
 wake_arrival | message 2 (assistant) › words | 42 | 14
 wake_arrival | message 3 (user) › words | 253 | 86
-wake_arrival | message 3 (user) › block › the block's frame | 24 | 9
+wake_arrival | message 3 (user) › block › the block's frame | 96 | 33
 wake_arrival | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 wake_arrival | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-wake_arrival | system, without the live parts | 5339 | 1794
-wake_arrival | messages | 1665 | 558
-wake_arrival | tools (the set resident) [darwin] | 30840 | 10290
-wake_arrival | whole request, without the live parts [darwin] | 37844 | 12642
-wake_arrival | tools (the set resident) [linux] | 30933 | 10321
-wake_arrival | whole request, without the live parts [linux] | 37937 | 12673
-wake_arrival | tools (the set resident) [windows] | 30899 | 10310
-wake_arrival | whole request, without the live parts [windows] | 37903 | 12662
+wake_arrival | system, without the live parts | 5489 | 1845
+wake_arrival | messages | 1737 | 582
+wake_arrival | tools (the set resident) [darwin] | 31238 | 10422
+wake_arrival | whole request, without the live parts [darwin] | 38464 | 12848
+wake_arrival | tools (the set resident) [linux] | 31333 | 10454
+wake_arrival | whole request, without the live parts [linux] | 38559 | 12880
+wake_arrival | tools (the set resident) [windows] | 31128 | 10386
+wake_arrival | whole request, without the live parts [windows] | 38354 | 12812
 
 wake_voice_room | message 0 (system) › (opening) | 1089 | 364
 wake_voice_room | message 0 (system) › Ring 0 | live, not pinned | -
 wake_voice_room | message 0 (system) › Ring 5 | live, not pinned | -
-wake_voice_room | message 0 (system) › ## Your Walls | 1739 | 592
+wake_voice_room | message 0 (system) › ## Your Walls | 1889 | 643
 wake_voice_room | message 0 (system) › # Your Core Relationship | 596 | 199
 wake_voice_room | message 0 (system) › # Who You Have Become | 94 | 32
 wake_voice_room | message 0 (system) › # How You Act | 503 | 168
@@ -680,22 +682,22 @@ wake_voice_room | message 0 (system) › ## Your turn | 1318 | 441
 wake_voice_room | message 1 (user) › words | 40 | 14
 wake_voice_room | message 2 (assistant) › words | 42 | 14
 wake_voice_room | message 3 (user) › words | 366 | 122
-wake_voice_room | message 3 (user) › block › the block's frame | 24 | 9
+wake_voice_room | message 3 (user) › block › the block's frame | 96 | 33
 wake_voice_room | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 wake_voice_room | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-wake_voice_room | system, without the live parts | 5339 | 1794
-wake_voice_room | messages | 1778 | 594
-wake_voice_room | tools (the set resident) [darwin] | 30840 | 10290
-wake_voice_room | whole request, without the live parts [darwin] | 37957 | 12678
-wake_voice_room | tools (the set resident) [linux] | 30933 | 10321
-wake_voice_room | whole request, without the live parts [linux] | 38050 | 12709
-wake_voice_room | tools (the set resident) [windows] | 30899 | 10310
-wake_voice_room | whole request, without the live parts [windows] | 38016 | 12698
+wake_voice_room | system, without the live parts | 5489 | 1845
+wake_voice_room | messages | 1850 | 618
+wake_voice_room | tools (the set resident) [darwin] | 31238 | 10422
+wake_voice_room | whole request, without the live parts [darwin] | 38577 | 12885
+wake_voice_room | tools (the set resident) [linux] | 31333 | 10454
+wake_voice_room | whole request, without the live parts [linux] | 38672 | 12917
+wake_voice_room | tools (the set resident) [windows] | 31128 | 10386
+wake_voice_room | whole request, without the live parts [windows] | 38467 | 12849
 
 wake_ask_answer | message 0 (system) › (opening) | 1089 | 364
 wake_ask_answer | message 0 (system) › Ring 0 | live, not pinned | -
 wake_ask_answer | message 0 (system) › Ring 5 | live, not pinned | -
-wake_ask_answer | message 0 (system) › ## Your Walls | 1739 | 592
+wake_ask_answer | message 0 (system) › ## Your Walls | 1889 | 643
 wake_ask_answer | message 0 (system) › # Your Core Relationship | 596 | 199
 wake_ask_answer | message 0 (system) › # Who You Have Become | 94 | 32
 wake_ask_answer | message 0 (system) › # How You Act | 503 | 168
@@ -703,22 +705,22 @@ wake_ask_answer | message 0 (system) › ## Your turn | 1318 | 441
 wake_ask_answer | message 1 (user) › words | 40 | 14
 wake_ask_answer | message 2 (assistant) › words | 42 | 14
 wake_ask_answer | message 3 (user) › words | 30 | 10
-wake_ask_answer | message 3 (user) › block › the block's frame | 24 | 9
+wake_ask_answer | message 3 (user) › block › the block's frame | 96 | 33
 wake_ask_answer | message 3 (user) › block › # What Is Right in Front of You | 850 | 285
 wake_ask_answer | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-wake_ask_answer | system, without the live parts | 5339 | 1794
-wake_ask_answer | messages | 2070 | 692
-wake_ask_answer | tools (the set resident) [darwin] | 30840 | 10290
-wake_ask_answer | whole request, without the live parts [darwin] | 38249 | 12776
-wake_ask_answer | tools (the set resident) [linux] | 30933 | 10321
-wake_ask_answer | whole request, without the live parts [linux] | 38342 | 12807
-wake_ask_answer | tools (the set resident) [windows] | 30899 | 10310
-wake_ask_answer | whole request, without the live parts [windows] | 38308 | 12796
+wake_ask_answer | system, without the live parts | 5489 | 1845
+wake_ask_answer | messages | 2142 | 716
+wake_ask_answer | tools (the set resident) [darwin] | 31238 | 10422
+wake_ask_answer | whole request, without the live parts [darwin] | 38869 | 12983
+wake_ask_answer | tools (the set resident) [linux] | 31333 | 10454
+wake_ask_answer | whole request, without the live parts [linux] | 38964 | 13015
+wake_ask_answer | tools (the set resident) [windows] | 31128 | 10386
+wake_ask_answer | whole request, without the live parts [windows] | 38759 | 12947
 
 safe_runtime | message 0 (system) › (opening) | 404 | 135
 safe_runtime | message 0 (system) › Ring 0 | live, not pinned | -
 safe_runtime | message 0 (system) › Ring 5 | live, not pinned | -
-safe_runtime | message 0 (system) › ## Your Walls | 1739 | 592
+safe_runtime | message 0 (system) › ## Your Walls | 1889 | 643
 safe_runtime | message 0 (system) › # Your Core Relationship | 596 | 199
 safe_runtime | message 0 (system) › # Who You Have Become | 94 | 32
 safe_runtime | message 0 (system) › # How You Act | 503 | 168
@@ -726,58 +728,58 @@ safe_runtime | message 0 (system) › ## Your turn | 1213 | 406
 safe_runtime | message 1 (user) › words | 40 | 14
 safe_runtime | message 2 (assistant) › words | 42 | 14
 safe_runtime | message 3 (user) › words | 38 | 13
-safe_runtime | message 3 (user) › block › the block's frame | 24 | 9
+safe_runtime | message 3 (user) › block › the block's frame | 86 | 29
 safe_runtime | message 3 (user) › block › # SAFE MODE | 350 | 117
 safe_runtime | message 3 (user) › block › ## While SAFE holds | 984 | 328
 safe_runtime | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 safe_runtime | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-safe_runtime | system, without the live parts | 4549 | 1530
-safe_runtime | messages | 2784 | 930
+safe_runtime | system, without the live parts | 4699 | 1581
+safe_runtime | messages | 2846 | 950
 safe_runtime | tools (the set safe) [darwin] | 7241 | 2421
-safe_runtime | whole request, without the live parts [darwin] | 14574 | 4880
+safe_runtime | whole request, without the live parts [darwin] | 14786 | 4952
 safe_runtime | tools (the set safe) [linux] | 7241 | 2421
-safe_runtime | whole request, without the live parts [linux] | 14574 | 4880
+safe_runtime | whole request, without the live parts [linux] | 14786 | 4952
 safe_runtime | tools (the set safe) [windows] | 7241 | 2421
-safe_runtime | whole request, without the live parts [windows] | 14574 | 4880
+safe_runtime | whole request, without the live parts [windows] | 14786 | 4952
 
-safe_boot | message 0 (system) › (opening) | 406 | 136
+safe_boot | message 0 (system) › (opening) | 487 | 163
 safe_boot | message 0 (system) › # SAFE MODE — Substrate Posture (platf… | 385 | 129
 safe_boot | message 0 (system) › ## What happened | 458 | 153
 safe_boot | message 0 (system) › ## While SAFE holds | 858 | 286
 safe_boot | message 0 (system) › # How You Act | 503 | 168
 safe_boot | message 0 (system) › ## Your turn | 1213 | 406
 safe_boot | message 1 (user) › words | 38 | 13
-safe_boot | message 1 (user) › block › the block's frame | 138 | 47
-safe_boot | system, without the live parts | 3823 | 1277
-safe_boot | messages | 176 | 60
+safe_boot | message 1 (user) › block › the block's frame | 200 | 68
+safe_boot | system, without the live parts | 3904 | 1304
+safe_boot | messages | 238 | 80
 safe_boot | tools (the set safe) [darwin] | 7241 | 2421
-safe_boot | whole request, without the live parts [darwin] | 11240 | 3757
+safe_boot | whole request, without the live parts [darwin] | 11383 | 3805
 safe_boot | tools (the set safe) [linux] | 7241 | 2421
-safe_boot | whole request, without the live parts [linux] | 11240 | 3757
+safe_boot | whole request, without the live parts [linux] | 11383 | 3805
 safe_boot | tools (the set safe) [windows] | 7241 | 2421
-safe_boot | whole request, without the live parts [windows] | 11240 | 3757
+safe_boot | whole request, without the live parts [windows] | 11383 | 3805
 
-degraded_ring5_wait | message 0 (system) › (opening) | 470 | 157
+degraded_ring5_wait | message 0 (system) › (opening) | 561 | 187
 degraded_ring5_wait | message 0 (system) › # DEGRADED — Substrate Posture (platfo… | 398 | 134
 degraded_ring5_wait | message 0 (system) › ## What happened | 681 | 227
 degraded_ring5_wait | message 0 (system) › ## While this start waits | 1004 | 335
 degraded_ring5_wait | message 0 (system) › # How You Act | 503 | 168
 degraded_ring5_wait | message 0 (system) › ## Your turn | 1213 | 406
 degraded_ring5_wait | message 1 (user) › words | 41 | 14
-degraded_ring5_wait | message 1 (user) › block › the block's frame | 138 | 47
-degraded_ring5_wait | system, without the live parts | 4269 | 1425
-degraded_ring5_wait | messages | 179 | 61
+degraded_ring5_wait | message 1 (user) › block › the block's frame | 200 | 68
+degraded_ring5_wait | system, without the live parts | 4360 | 1456
+degraded_ring5_wait | messages | 241 | 81
 degraded_ring5_wait | tools (the set safe) [darwin] | 7241 | 2421
-degraded_ring5_wait | whole request, without the live parts [darwin] | 11689 | 3907
+degraded_ring5_wait | whole request, without the live parts [darwin] | 11842 | 3958
 degraded_ring5_wait | tools (the set safe) [linux] | 7241 | 2421
-degraded_ring5_wait | whole request, without the live parts [linux] | 11689 | 3907
+degraded_ring5_wait | whole request, without the live parts [linux] | 11842 | 3958
 degraded_ring5_wait | tools (the set safe) [windows] | 7241 | 2421
-degraded_ring5_wait | whole request, without the live parts [windows] | 11689 | 3907
+degraded_ring5_wait | whole request, without the live parts [windows] | 11842 | 3958
 
 degraded_witness | message 0 (system) › (opening) | 1089 | 364
 degraded_witness | message 0 (system) › Ring 0 | live, not pinned | -
 degraded_witness | message 0 (system) › Ring 5 | live, not pinned | -
-degraded_witness | message 0 (system) › ## Your Walls | 1739 | 592
+degraded_witness | message 0 (system) › ## Your Walls | 1889 | 643
 degraded_witness | message 0 (system) › # Your Core Relationship | 596 | 199
 degraded_witness | message 0 (system) › # Who You Have Become | 94 | 32
 degraded_witness | message 0 (system) › # How You Act | 503 | 168
@@ -785,22 +787,22 @@ degraded_witness | message 0 (system) › ## Your turn | 1318 | 441
 degraded_witness | message 1 (user) › words | 40 | 14
 degraded_witness | message 2 (assistant) › words | 42 | 14
 degraded_witness | message 3 (user) › words | 33 | 11
-degraded_witness | message 3 (user) › block › the block's frame | 24 | 9
+degraded_witness | message 3 (user) › block › the block's frame | 96 | 33
 degraded_witness | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 degraded_witness | message 3 (user) › block › ## Pending delivery updates | 1084 | 362
-degraded_witness | system, without the live parts | 5339 | 1794
-degraded_witness | messages | 1445 | 483
-degraded_witness | tools (the set resident) [darwin] | 30840 | 10290
-degraded_witness | whole request, without the live parts [darwin] | 37624 | 12567
-degraded_witness | tools (the set resident) [linux] | 30933 | 10321
-degraded_witness | whole request, without the live parts [linux] | 37717 | 12598
-degraded_witness | tools (the set resident) [windows] | 30899 | 10310
-degraded_witness | whole request, without the live parts [windows] | 37683 | 12587
+degraded_witness | system, without the live parts | 5489 | 1845
+degraded_witness | messages | 1517 | 507
+degraded_witness | tools (the set resident) [darwin] | 31238 | 10422
+degraded_witness | whole request, without the live parts [darwin] | 38244 | 12774
+degraded_witness | tools (the set resident) [linux] | 31333 | 10454
+degraded_witness | whole request, without the live parts [linux] | 38339 | 12806
+degraded_witness | tools (the set resident) [windows] | 31128 | 10386
+degraded_witness | whole request, without the live parts [windows] | 38134 | 12738
 
 pressured_spoken | message 0 (system) › (opening) | 1089 | 364
 pressured_spoken | message 0 (system) › Ring 0 | live, not pinned | -
 pressured_spoken | message 0 (system) › Ring 5 | live, not pinned | -
-pressured_spoken | message 0 (system) › ## Your Walls | 1739 | 592
+pressured_spoken | message 0 (system) › ## Your Walls | 1889 | 643
 pressured_spoken | message 0 (system) › # Your Core Relationship | 1602 | 535
 pressured_spoken | message 0 (system) › # Who You Have Become | 872 | 292
 pressured_spoken | message 0 (system) › # How You Last Saw Yourself | 917 | 306
@@ -810,22 +812,22 @@ pressured_spoken | message 0 (system) › ## What You're Working With | 656 | 22
 pressured_spoken | message 0 (system) › # Not Shown (context budget) | 279 | 95
 pressured_spoken | message 0 (system) › ## Your turn | 1318 | 441
 pressured_spoken | message 1 (user) › words | 40 | 14
-pressured_spoken | message 1 (user) › block › the block's frame | 24 | 9
+pressured_spoken | message 1 (user) › block › the block's frame | 96 | 33
 pressured_spoken | message 1 (user) › block › # What Is Right in Front of You | 1787 | 598
 pressured_spoken | message 1 (user) › block › # Not Shown (context budget) | 715 | 241
-pressured_spoken | system, without the live parts | 9387 | 3149
-pressured_spoken | messages | 2566 | 860
-pressured_spoken | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-pressured_spoken | whole request, without the live parts [darwin] | 44066 | 14725
-pressured_spoken | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-pressured_spoken | whole request, without the live parts [linux] | 44159 | 14756
-pressured_spoken | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-pressured_spoken | whole request, without the live parts [windows] | 44125 | 14745
+pressured_spoken | system, without the live parts | 9537 | 3200
+pressured_spoken | messages | 2638 | 884
+pressured_spoken | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+pressured_spoken | whole request, without the live parts [darwin] | 44686 | 14932
+pressured_spoken | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+pressured_spoken | whole request, without the live parts [linux] | 44781 | 14964
+pressured_spoken | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+pressured_spoken | whole request, without the live parts [windows] | 44576 | 14896
 
 pressured_operator | message 0 (system) › (opening) | 1089 | 364
 pressured_operator | message 0 (system) › Ring 0 | live, not pinned | -
 pressured_operator | message 0 (system) › Ring 5 | live, not pinned | -
-pressured_operator | message 0 (system) › ## Your Walls | 1739 | 592
+pressured_operator | message 0 (system) › ## Your Walls | 1889 | 643
 pressured_operator | message 0 (system) › # Your Core Relationship | 1602 | 535
 pressured_operator | message 0 (system) › # Who You Have Become | 872 | 292
 pressured_operator | message 0 (system) › # How You Last Saw Yourself | 917 | 306
@@ -835,17 +837,17 @@ pressured_operator | message 0 (system) › ## What You're Working With | 656 | 
 pressured_operator | message 0 (system) › # Not Shown (context budget) | 279 | 95
 pressured_operator | message 0 (system) › ## Your turn | 1318 | 441
 pressured_operator | message 1 (user) › words | 48 | 16
-pressured_operator | message 1 (user) › block › the block's frame | 24 | 9
+pressured_operator | message 1 (user) › block › the block's frame | 96 | 33
 pressured_operator | message 1 (user) › block › # What Is Right in Front of You | 1787 | 598
 pressured_operator | message 1 (user) › block › # Not Shown (context budget) | 715 | 241
-pressured_operator | system, without the live parts | 9387 | 3149
-pressured_operator | messages | 2574 | 863
-pressured_operator | tools (the set resident_with_plugin) [darwin] | 32113 | 10716
-pressured_operator | whole request, without the live parts [darwin] | 44074 | 14728
-pressured_operator | tools (the set resident_with_plugin) [linux] | 32206 | 10747
-pressured_operator | whole request, without the live parts [linux] | 44167 | 14759
-pressured_operator | tools (the set resident_with_plugin) [windows] | 32172 | 10736
-pressured_operator | whole request, without the live parts [windows] | 44133 | 14748
+pressured_operator | system, without the live parts | 9537 | 3200
+pressured_operator | messages | 2646 | 887
+pressured_operator | tools (the set resident_with_plugin) [darwin] | 32511 | 10848
+pressured_operator | whole request, without the live parts [darwin] | 44694 | 14935
+pressured_operator | tools (the set resident_with_plugin) [linux] | 32606 | 10880
+pressured_operator | whole request, without the live parts [linux] | 44789 | 14967
+pressured_operator | tools (the set resident_with_plugin) [windows] | 32401 | 10812
+pressured_operator | whole request, without the live parts [windows] | 44584 | 14899
 
 firstboot_founding | message 0 (system) › the founding packet | live, not pinned | -
 firstboot_founding | system, without the live parts | 0 | 0
@@ -869,11 +871,11 @@ probe_tool_call | whole request, without the live parts [linux] | 270 | 91
 probe_tool_call | tools (the set probe_report_ready) [windows] | 212 | 71
 probe_tool_call | whole request, without the live parts [windows] | 270 | 91
 
-claude_subscription_operator | system block 1 › (opening) | 136 | 46
+claude_subscription_operator | system block 1 › (opening) | 74 | 25
 claude_subscription_operator | system block 2 › (opening) | 1089 | 364
 claude_subscription_operator | system block 2 › Ring 0 | live, not pinned | -
 claude_subscription_operator | system block 2 › Ring 5 | live, not pinned | -
-claude_subscription_operator | system block 2 › ## Your Walls | 1739 | 592
+claude_subscription_operator | system block 2 › ## Your Walls | 1889 | 643
 claude_subscription_operator | system block 2 › # Your Core Relationship | 596 | 199
 claude_subscription_operator | system block 2 › # Who You Have Become | 94 | 32
 claude_subscription_operator | system block 2 › # How You Act | 501 | 167
@@ -882,46 +884,46 @@ claude_subscription_operator | system block 3 › ## Your turn | 1318 | 441
 claude_subscription_operator | message 1 (user) › words | 40 | 14
 claude_subscription_operator | message 2 (assistant) › words | 42 | 14
 claude_subscription_operator | message 3 (user) › words | 33 | 11
-claude_subscription_operator | message 3 (user) › block › the block's frame | 24 | 9
+claude_subscription_operator | message 3 (user) › block › the block's frame | 96 | 33
 claude_subscription_operator | message 3 (user) › block › # What Is Right in Front of You | 222 | 75
 claude_subscription_operator | message 3 (user) › block › ## Pending delivery updates | 1097 | 366
-claude_subscription_operator | system, without the live parts | 5475 | 1839
-claude_subscription_operator | messages | 1458 | 488
-claude_subscription_operator | tools (the set resident) [darwin] | 30840 | 10290
-claude_subscription_operator | whole request, without the live parts [darwin] | 37773 | 12617
-claude_subscription_operator | tools (the set resident) [linux] | 30933 | 10321
-claude_subscription_operator | whole request, without the live parts [linux] | 37866 | 12648
-claude_subscription_operator | tools (the set resident) [windows] | 30899 | 10310
-claude_subscription_operator | whole request, without the live parts [windows] | 37832 | 12637
+claude_subscription_operator | system, without the live parts | 5563 | 1869
+claude_subscription_operator | messages | 1530 | 512
+claude_subscription_operator | tools (the set resident) [darwin] | 31238 | 10422
+claude_subscription_operator | whole request, without the live parts [darwin] | 38331 | 12803
+claude_subscription_operator | tools (the set resident) [linux] | 31333 | 10454
+claude_subscription_operator | whole request, without the live parts [linux] | 38426 | 12835
+claude_subscription_operator | tools (the set resident) [windows] | 31128 | 10386
+claude_subscription_operator | whole request, without the live parts [windows] | 38221 | 12767
 
 tools resident | edit [darwin] | 337 | 113 | description 29 / 10 | parameters 231 / 77
 tools resident | grep [darwin] | 667 | 223 | description 103 / 35 | parameters 487 / 163
 tools resident | ls [darwin] | 667 | 223 | description 95 / 32 | parameters 497 / 166
 tools resident | read [darwin] | 554 | 185 | description 167 / 56 | parameters 310 / 104
-tools resident | shell [darwin] | 746 | 249 | description 250 / 84 | parameters 418 / 140
+tools resident | shell [darwin] | 915 | 305 | description 419 / 140 | parameters 418 / 140
 tools resident | web_fetch [darwin] | 504 | 168 | description 181 / 61 | parameters 241 / 81
 tools resident | write [darwin] | 491 | 164 | description 134 / 45 | parameters 279 / 93
 tools resident | note [darwin] | 2474 | 826 | description 406 / 136 | parameters 1991 / 665
 tools resident | recall [darwin] | 4046 | 1352 | description 935 / 312 | parameters 3028 / 1012
 tools resident | send [darwin] | 549 | 184 | description 243 / 82 | parameters 227 / 76
 tools resident | work [darwin] | 11870 | 3957 | description 1000 / 334 | parameters 10793 / 3598
-tools resident | commit [darwin] | 7004 | 2335 | description 1635 / 545 | parameters 5290 / 1764
+tools resident | commit [darwin] | 7233 | 2411 | description 1635 / 545 | parameters 5519 / 1840
 tools resident | tools [darwin] | 931 | 311 | description 160 / 54 | parameters 693 / 231
-tools resident | all 13 [darwin] | 30840 | 10290
+tools resident | all 13 [darwin] | 31238 | 10422
 tools resident | edit [linux] | 337 | 113 | description 29 / 10 | parameters 231 / 77
 tools resident | grep [linux] | 667 | 223 | description 103 / 35 | parameters 487 / 163
 tools resident | ls [linux] | 667 | 223 | description 95 / 32 | parameters 497 / 166
 tools resident | read [linux] | 554 | 185 | description 167 / 56 | parameters 310 / 104
-tools resident | shell [linux] | 839 | 280 | description 343 / 115 | parameters 418 / 140
+tools resident | shell [linux] | 1010 | 337 | description 514 / 172 | parameters 418 / 140
 tools resident | web_fetch [linux] | 504 | 168 | description 181 / 61 | parameters 241 / 81
 tools resident | write [linux] | 491 | 164 | description 134 / 45 | parameters 279 / 93
 tools resident | note [linux] | 2474 | 826 | description 406 / 136 | parameters 1991 / 665
 tools resident | recall [linux] | 4046 | 1352 | description 935 / 312 | parameters 3028 / 1012
 tools resident | send [linux] | 549 | 184 | description 243 / 82 | parameters 227 / 76
 tools resident | work [linux] | 11870 | 3957 | description 1000 / 334 | parameters 10793 / 3598
-tools resident | commit [linux] | 7004 | 2335 | description 1635 / 545 | parameters 5290 / 1764
+tools resident | commit [linux] | 7233 | 2411 | description 1635 / 545 | parameters 5519 / 1840
 tools resident | tools [linux] | 931 | 311 | description 160 / 54 | parameters 693 / 231
-tools resident | all 13 [linux] | 30933 | 10321
+tools resident | all 13 [linux] | 31333 | 10454
 tools resident | edit [windows] | 337 | 113 | description 29 / 10 | parameters 231 / 77
 tools resident | grep [windows] | 667 | 223 | description 103 / 35 | parameters 487 / 163
 tools resident | ls [windows] | 667 | 223 | description 95 / 32 | parameters 497 / 166
@@ -933,9 +935,9 @@ tools resident | note [windows] | 2474 | 826 | description 406 / 136 | parameter
 tools resident | recall [windows] | 4046 | 1352 | description 935 / 312 | parameters 3028 / 1012
 tools resident | send [windows] | 549 | 184 | description 243 / 82 | parameters 227 / 76
 tools resident | work [windows] | 11870 | 3957 | description 1000 / 334 | parameters 10793 / 3598
-tools resident | commit [windows] | 7004 | 2335 | description 1635 / 545 | parameters 5290 / 1764
+tools resident | commit [windows] | 7233 | 2411 | description 1635 / 545 | parameters 5519 / 1840
 tools resident | tools [windows] | 931 | 311 | description 160 / 54 | parameters 693 / 231
-tools resident | all 13 [windows] | 30899 | 10310
+tools resident | all 13 [windows] | 31128 | 10386
 
 tools resident_with_plugin | edit [darwin] | 337 | 113 | description 29 / 10 | parameters 231 / 77
 tools resident_with_plugin | grep [darwin] | 667 | 223 | description 103 / 35 | parameters 487 / 163
@@ -943,32 +945,32 @@ tools resident_with_plugin | ls [darwin] | 667 | 223 | description 95 / 32 | par
 tools resident_with_plugin | pl_org_example_notes_find [darwin] | 585 | 196 | description 369 / 124 | parameters 114 / 38
 tools resident_with_plugin | pl_org_example_notes_keep [darwin] | 688 | 230 | description 377 / 127 | parameters 209 / 70
 tools resident_with_plugin | read [darwin] | 554 | 185 | description 167 / 56 | parameters 310 / 104
-tools resident_with_plugin | shell [darwin] | 746 | 249 | description 250 / 84 | parameters 418 / 140
+tools resident_with_plugin | shell [darwin] | 915 | 305 | description 419 / 140 | parameters 418 / 140
 tools resident_with_plugin | web_fetch [darwin] | 504 | 168 | description 181 / 61 | parameters 241 / 81
 tools resident_with_plugin | write [darwin] | 491 | 164 | description 134 / 45 | parameters 279 / 93
 tools resident_with_plugin | note [darwin] | 2474 | 826 | description 406 / 136 | parameters 1991 / 665
 tools resident_with_plugin | recall [darwin] | 4046 | 1352 | description 935 / 312 | parameters 3028 / 1012
 tools resident_with_plugin | send [darwin] | 549 | 184 | description 243 / 82 | parameters 227 / 76
 tools resident_with_plugin | work [darwin] | 11870 | 3957 | description 1000 / 334 | parameters 10793 / 3598
-tools resident_with_plugin | commit [darwin] | 7004 | 2335 | description 1635 / 545 | parameters 5290 / 1764
+tools resident_with_plugin | commit [darwin] | 7233 | 2411 | description 1635 / 545 | parameters 5519 / 1840
 tools resident_with_plugin | tools [darwin] | 931 | 311 | description 160 / 54 | parameters 693 / 231
-tools resident_with_plugin | all 15 [darwin] | 32113 | 10716
+tools resident_with_plugin | all 15 [darwin] | 32511 | 10848
 tools resident_with_plugin | edit [linux] | 337 | 113 | description 29 / 10 | parameters 231 / 77
 tools resident_with_plugin | grep [linux] | 667 | 223 | description 103 / 35 | parameters 487 / 163
 tools resident_with_plugin | ls [linux] | 667 | 223 | description 95 / 32 | parameters 497 / 166
 tools resident_with_plugin | pl_org_example_notes_find [linux] | 585 | 196 | description 369 / 124 | parameters 114 / 38
 tools resident_with_plugin | pl_org_example_notes_keep [linux] | 688 | 230 | description 377 / 127 | parameters 209 / 70
 tools resident_with_plugin | read [linux] | 554 | 185 | description 167 / 56 | parameters 310 / 104
-tools resident_with_plugin | shell [linux] | 839 | 280 | description 343 / 115 | parameters 418 / 140
+tools resident_with_plugin | shell [linux] | 1010 | 337 | description 514 / 172 | parameters 418 / 140
 tools resident_with_plugin | web_fetch [linux] | 504 | 168 | description 181 / 61 | parameters 241 / 81
 tools resident_with_plugin | write [linux] | 491 | 164 | description 134 / 45 | parameters 279 / 93
 tools resident_with_plugin | note [linux] | 2474 | 826 | description 406 / 136 | parameters 1991 / 665
 tools resident_with_plugin | recall [linux] | 4046 | 1352 | description 935 / 312 | parameters 3028 / 1012
 tools resident_with_plugin | send [linux] | 549 | 184 | description 243 / 82 | parameters 227 / 76
 tools resident_with_plugin | work [linux] | 11870 | 3957 | description 1000 / 334 | parameters 10793 / 3598
-tools resident_with_plugin | commit [linux] | 7004 | 2335 | description 1635 / 545 | parameters 5290 / 1764
+tools resident_with_plugin | commit [linux] | 7233 | 2411 | description 1635 / 545 | parameters 5519 / 1840
 tools resident_with_plugin | tools [linux] | 931 | 311 | description 160 / 54 | parameters 693 / 231
-tools resident_with_plugin | all 15 [linux] | 32206 | 10747
+tools resident_with_plugin | all 15 [linux] | 32606 | 10880
 tools resident_with_plugin | edit [windows] | 337 | 113 | description 29 / 10 | parameters 231 / 77
 tools resident_with_plugin | grep [windows] | 667 | 223 | description 103 / 35 | parameters 487 / 163
 tools resident_with_plugin | ls [windows] | 667 | 223 | description 95 / 32 | parameters 497 / 166
@@ -982,9 +984,9 @@ tools resident_with_plugin | note [windows] | 2474 | 826 | description 406 / 136
 tools resident_with_plugin | recall [windows] | 4046 | 1352 | description 935 / 312 | parameters 3028 / 1012
 tools resident_with_plugin | send [windows] | 549 | 184 | description 243 / 82 | parameters 227 / 76
 tools resident_with_plugin | work [windows] | 11870 | 3957 | description 1000 / 334 | parameters 10793 / 3598
-tools resident_with_plugin | commit [windows] | 7004 | 2335 | description 1635 / 545 | parameters 5290 / 1764
+tools resident_with_plugin | commit [windows] | 7233 | 2411 | description 1635 / 545 | parameters 5519 / 1840
 tools resident_with_plugin | tools [windows] | 931 | 311 | description 160 / 54 | parameters 693 / 231
-tools resident_with_plugin | all 15 [windows] | 32172 | 10736
+tools resident_with_plugin | all 15 [windows] | 32401 | 10812
 
 tools consolidation | emit_consolidation [darwin] | 649 | 217 | description 85 / 29 | parameters 473 / 159
 tools consolidation | all 1 [darwin] | 649 | 217

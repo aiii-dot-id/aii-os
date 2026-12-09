@@ -1,28 +1,24 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
+	"github.com/aiii-dot-id/aii-os/internal/llm"
+	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-// THE OPERATOR'S JOURNEY, not a function. "I picked zAI and GLM-5.3 and
-// it did not work" — this walks that exact sequence through the real
-// appliers the websocket verbs call, so the failure mode is reproduced
-// and the guidance is asserted rather than assumed.
 func TestOperatorPicksAProviderAndAModel(t *testing.T) {
-	// The use-door does more than list models: it requires a real answer
-	// to a minimal inference request before it will commit a switch. So
-	// the stand-in has to actually serve, not just enumerate.
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// An empty key still produces "Authorization: Bearer " — a
-		// NON-empty header carrying no token. A real provider 401s on
-		// that, so the stand-in must too, or the test proves nothing.
-		if strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer")) == "" {
+
+		if _, present := r.Header["Authorization"]; !present || strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer")) == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -46,9 +42,6 @@ func TestOperatorPicksAProviderAndAModel(t *testing.T) {
 		SourcePath: filepath.Join(dir, "config.json"),
 	})
 
-	// STEP 1 — pick zAI before giving it a key. It must refuse, and the
-	// refusal must say what to do; "did not validate" alone is why this
-	// felt broken.
 	_, err := a.applyConfigChange(map[string]any{
 		"llm.provider": "zAI", "llm.model": "glm-5.3",
 	})
@@ -60,21 +53,17 @@ func TestOperatorPicksAProviderAndAModel(t *testing.T) {
 	}
 	t.Logf("step 1 refused as it should: %v", err)
 
-	// The refusal must not have half-applied: the pointer still resolves
-	// to the working provider.
 	if cc, _, rerr := a.resolveLLM(); rerr != nil || cc.Model != "glm-5.2" {
 		t.Fatalf("a refused switch must leave the previous substrate intact, got %v %v", cc.Model, rerr)
 	}
 
-	// STEP 2 — give zAI a key, the way the Providers editor does.
 	if err := a.setProviderInfo(dashboard.ProviderEdit{ProviderInfo: dashboard.ProviderInfo{
 		Name: "zAI", APIType: "openai", Endpoint: srv.URL,
 		DefaultModel: "glm-5.3", ConfiguredModels: []string{"glm-5.3", "glm-5.2"},
 	}, APIKey: "k-zai"}); err != nil {
 		t.Fatalf("storing a key must succeed: %v", err)
 	}
-	// And the UI must be able to SEE that it landed — the operator has no
-	// other way to tell.
+
 	var stored *dashboard.ProviderInfo
 	for _, p := range a.providerDirectory().Providers {
 		if p.Name == "zAI" {
@@ -86,7 +75,6 @@ func TestOperatorPicksAProviderAndAModel(t *testing.T) {
 		t.Fatal("after storing a key the directory must report has_key — otherwise the operator cannot tell it worked")
 	}
 
-	// STEP 3 — now the same switch must be accepted.
 	if _, err := a.applyConfigChange(map[string]any{
 		"llm.provider": "zAI", "llm.model": "glm-5.3",
 	}); err != nil {
@@ -100,4 +88,66 @@ func TestOperatorPicksAProviderAndAModel(t *testing.T) {
 		t.Fatalf("resolved to %q/%q key=%q — want zAI/glm-5.3 with its own key", entry.Name, cc.Model, cc.APIKey)
 	}
 	t.Log("step 3 accepted: zAI / glm-5.3 active with its own key")
+}
+
+func TestNamedEmptyAPIKeyEnvWarnsAndSendsUnauthenticatedRequest(t *testing.T) {
+	const envVar = "AII_TEST_EMPTY_NAMED_PROVIDER_KEY"
+	t.Setenv(envVar, "")
+
+	var unauthReqs atomic.Int32
+	var authHeaderSeen atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, present := r.Header["Authorization"]; present {
+			authHeaderSeen.Add(1)
+		} else {
+			unauthReqs.Add(1)
+		}
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+			return
+		}
+		w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	entry := providerEntry{
+		Name:         "NamedEnvProvider",
+		APIType:      "openai",
+		URL:          srv.URL + "/v1",
+		APIKeyEnv:    envVar,
+		DefaultModel: "m1",
+		Models:       []string{"m1"},
+		Default:      true,
+	}
+	writeTestProviders(t, dir, entry)
+	a := New(&Config{
+		LLM:        LLMConfig{Provider: entry.Name, Model: "m1"},
+		SourcePath: filepath.Join(dir, "config.json"),
+	})
+
+	buf := logsink.CaptureForTest(t)
+	models, _, err := a.discoverMetaForEntry(context.Background(), entry, "")
+	if err != nil || len(models) != 1 || models[0] != "m1" {
+		t.Fatalf("discoverMetaForEntry with empty %s: models=%v err=%v", envVar, models, err)
+	}
+	cc, _, err := a.resolveLLM()
+	if err != nil {
+		t.Fatalf("resolveLLM with empty %s: %v", envVar, err)
+	}
+	cc.NoStream = true
+	cc.Retries = -1
+	if _, err := llm.New(&cc).Chat(context.Background(), []llm.Message{{Role: "user", Content: "ping"}}, llm.ChatOptions{}); err != nil {
+		t.Fatalf("Chat with empty %s: %v", envVar, err)
+	}
+	if authHeaderSeen.Load() != 0 {
+		t.Fatalf("received %d requests carrying Authorization header, want 0", authHeaderSeen.Load())
+	}
+	if got := unauthReqs.Load(); got != 2 {
+		t.Fatalf("received %d unauthenticated requests, want 2 (models + chat)", got)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, entry.Name) || !strings.Contains(logged, envVar) {
+		t.Fatalf("warning log did not name both provider %q and variable %q:\n%s", entry.Name, envVar, logged)
+	}
 }

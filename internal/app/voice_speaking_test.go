@@ -11,17 +11,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost/pluginhosttest"
 )
 
-// WHETHER A SESSION IS SPEAKING IS THE HOST'S OWN KNOWLEDGE (voiceHandle.
-// speaking). These tests never set the answer: each drives the handle
-// through the application's own admission of a reply, the page's playback
-// reports and the fences, on the stand-in engine session, and reads what
-// the handle then says.
-//
-// The three helpers below are for any test that needs a session in that
-// state (the hold of the memory backfill is one).
-
-// speakerSession is a session that only speaks, on the stand-in engine,
-// held by a as the application holds an open session.
 func speakerSession(t testing.TB, a *App, id string) (*voiceHandle, *fakeEngineSession) {
 	t.Helper()
 	f := &fakeEngineSession{streams: map[uint32]string{}}
@@ -30,9 +19,6 @@ func speakerSession(t testing.TB, a *App, id string) (*voiceHandle, *fakeEngineS
 	return h, f
 }
 
-// admitSpeakerReply admits one reply for synthesis on h through the
-// application's admission and names the output stream the engine gave it,
-// as its synthesis_start would. It returns the synthesis.
 func admitSpeakerReply(t testing.TB, a *App, h *voiceHandle, f *fakeEngineSession, stream uint32, text string) string {
 	t.Helper()
 	verdict, synth := a.admitReply(t.Context(), h.id, h.gen.Load(), text)
@@ -45,8 +31,6 @@ func admitSpeakerReply(t testing.TB, a *App, h *voiceHandle, f *fakeEngineSessio
 	return synth
 }
 
-// playbackOf files the page's playback report for one output stream
-// through the handle: a progress report, or the stream's terminal one.
 func playbackOf(t testing.TB, h *voiceHandle, stream uint32, terminal bool) {
 	t.Helper()
 	r := dashboard.PlaybackReport{SessionID: h.id, Stream: stream, Rendered: 4800, Rate: 48000, Channels: 1, Outcome: "progress"}
@@ -58,9 +42,6 @@ func playbackOf(t testing.TB, h *voiceHandle, stream uint32, terminal bool) {
 	}
 }
 
-// A session is speaking from the moment its reply is on the wire, before
-// the engine has acknowledged it or said anything of it: the start of a
-// reply is when a listener notices a delay most.
 func TestASessionIsSpeakingFromTheEnqueueOfItsReplyBeforeTheEngineAnswers(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -80,9 +61,7 @@ func TestASessionIsSpeakingFromTheEnqueueOfItsReplyBeforeTheEngineAnswers(t *tes
 	case <-ctx.Done():
 		t.Fatal("the reply never reached the engine")
 	}
-	// The engine holds the text and has not acknowledged it. The record is
-	// written under the same lock as the enqueue, a moment after it: wait
-	// for that, bounded, and never for the acknowledgement.
+
 	voiceWait(t, "the session to say it is speaking while its reply's acknowledgement is withheld", 2*time.Second, h.speaking)
 	select {
 	case v := <-admitted:
@@ -98,7 +77,6 @@ func TestASessionIsSpeakingFromTheEnqueueOfItsReplyBeforeTheEngineAnswers(t *tes
 	}
 }
 
-// Progress is not the end of a reply; its stream's terminal report is.
 func TestAReplyIsOutThroughItsProgressAndOverAtItsTerminalReport(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -107,7 +85,7 @@ func TestAReplyIsOutThroughItsProgressAndOverAtItsTerminalReport(t *testing.T) {
 	if !h.speaking() {
 		t.Fatal("a progress report ended the reply")
 	}
-	// A terminal report of a stream the engine never named settles nothing.
+
 	playbackOf(t, h, 9, true)
 	if !h.speaking() {
 		t.Fatal("the end of another, unnamed stream ended this reply")
@@ -118,9 +96,6 @@ func TestAReplyIsOutThroughItsProgressAndOverAtItsTerminalReport(t *testing.T) {
 	}
 }
 
-// A fence the engine admits ends the reply. One it refuses does not: the
-// engine may still be speaking, and only the reply's own end (or the
-// bound) says otherwise.
 func TestAnAdmittedFenceEndsAReplyAndARefusedFenceLeavesItOut(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -148,8 +123,6 @@ func TestAnAdmittedFenceEndsAReplyAndARefusedFenceLeavesItOut(t *testing.T) {
 	}
 }
 
-// A fence of "the engine's current generation" (no reply named) ends the
-// reply that was out when it was sent.
 func TestAFenceOfTheCurrentGenerationEndsTheReplyThatWasOut(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -162,8 +135,6 @@ func TestAFenceOfTheCurrentGenerationEndsTheReplyThatWasOut(t *testing.T) {
 	}
 }
 
-// fencedMidway is the stand-in engine with a moment inside its fence: after
-// the engine admitted the controls and before the host is told so.
 type fencedMidway struct {
 	*fakeEngineSession
 	during func()
@@ -177,9 +148,6 @@ func (f *fencedMidway) InterruptFor(ctx context.Context, sid, synth, why string)
 	return err
 }
 
-// A fence that names no reply ends the one that was out WHEN IT WAS SENT.
-// A reply admitted while the fence was on its way is a later reply: the
-// stop was not for it.
 func TestAFenceOfTheCurrentGenerationDoesNotEndAReplyAdmittedWhileItWasOnItsWay(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -195,7 +163,6 @@ func TestAFenceOfTheCurrentGenerationDoesNotEndAReplyAdmittedWhileItWasOnItsWay(
 	}
 }
 
-// A reply the engine definitely refused was never going to be spoken.
 func TestAReplyTheEngineRefusedIsNotOut(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -210,14 +177,9 @@ func TestAReplyTheEngineRefusedIsNotOut(t *testing.T) {
 	}
 }
 
-// The speak-off commit empties the in-flight record before its fence is
-// sent. When the engine then refuses that fence the reply may still be
-// speaking, and the record no longer names it: the session must go on
-// saying so until the reply's own terminal report, which must end it
-// although the record is empty.
 func TestSpeakTurnedOffWithARefusedFenceLeavesTheReplyOutUntilItsTerminalReport(t *testing.T) {
 	a := New(&Config{})
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	on := VoiceModeConfig{Listen: listenInteractive, Speak: speakOn, Revision: 1}
 	a.publishVoiceMode(on)
 	h, f := speakerSession(t, a, "v")
@@ -241,10 +203,9 @@ func TestSpeakTurnedOffWithARefusedFenceLeavesTheReplyOutUntilItsTerminalReport(
 	}
 }
 
-// And when the engine admits the off's fence, the reply is over at once.
 func TestSpeakTurnedOffEndsTheReplyWhenTheEngineAdmitsTheFence(t *testing.T) {
 	a := New(&Config{})
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	on := VoiceModeConfig{Listen: listenInteractive, Speak: speakOn, Revision: 1}
 	a.publishVoiceMode(on)
 	h, f := speakerSession(t, a, "v")
@@ -258,8 +219,6 @@ func TestSpeakTurnedOffEndsTheReplyWhenTheEngineAdmitsTheFence(t *testing.T) {
 	}
 }
 
-// A newer reply takes the older one's place: only the newer is out, and
-// nothing the page still reports of the older one ends or renews it.
 func TestAReplacedRepliesReportsNeitherEndNorRenewTheReplyThatReplacedIt(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -268,8 +227,7 @@ func TestAReplacedRepliesReportsNeitherEndNorRenewTheReplyThatReplacedIt(t *test
 	if out := h.out.Load(); out == nil || out.id != second {
 		t.Fatalf("after a replacement the reply out is %+v, want %s (the first was %s)", out, second, first)
 	}
-	// Age the newer reply to a second short of the bound: a report that
-	// renewed it would be seen.
+
 	aged := int64(voiceClock() - voiceSpeakingBound + time.Second)
 	h.out.Load().heard.Store(aged)
 	playbackOf(t, h, 1, false)
@@ -286,16 +244,13 @@ func TestAReplacedRepliesReportsNeitherEndNorRenewTheReplyThatReplacedIt(t *test
 	}
 }
 
-// With no word of a reply for the bound, it is no longer out: a clear the
-// host never received cannot hold whatever waits on speaking() for as long
-// as a page stays open. Word of it (a progress report) renews it.
 func TestAReplyLapsesAfterTheBoundWithNoWordOfItAndAProgressReportRenewsIt(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
 	before := voiceClock()
 	admitSpeakerReply(t, a, h, f, 1, "a reply whose end the host is never told")
 	admitted := time.Duration(h.out.Load().heard.Load())
-	// The bound runs from the admission itself.
+
 	if after := voiceClock(); admitted < before || admitted > after {
 		t.Fatalf("the reply's admission is stamped %v, outside the moment it was admitted in (%v to %v)", admitted, before, after)
 	}
@@ -309,7 +264,7 @@ func TestAReplyLapsesAfterTheBoundWithNoWordOfItAndAProgressReportRenewsIt(t *te
 	if h.speakingAt(admitted + voiceSpeakingBound) {
 		t.Fatal("a reply with no word of it for the whole bound is still out")
 	}
-	// A second short of lapsing, the page reports progress.
+
 	h.out.Load().heard.Store(int64(voiceClock() - voiceSpeakingBound + time.Second))
 	if h.speakingAt(voiceClock() + 2*time.Second) {
 		t.Fatal("fixture: the aged reply should lapse within two seconds")
@@ -318,8 +273,7 @@ func TestAReplyLapsesAfterTheBoundWithNoWordOfItAndAProgressReportRenewsIt(t *te
 	if !h.speakingAt(voiceClock() + 2*time.Second) {
 		t.Fatal("a progress report did not renew the reply")
 	}
-	// A report of a stream the engine has not named is word of whatever
-	// reply is out.
+
 	h.out.Load().heard.Store(int64(voiceClock() - voiceSpeakingBound + time.Second))
 	playbackOf(t, h, 7, false)
 	if !h.speakingAt(voiceClock() + 2*time.Second) {
@@ -327,7 +281,6 @@ func TestAReplyLapsesAfterTheBoundWithNoWordOfItAndAProgressReportRenewsIt(t *te
 	}
 }
 
-// A session that is over is not speaking, whatever it had out.
 func TestASessionThatEndedIsNotSpeaking(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")
@@ -343,11 +296,6 @@ func TestASessionThatEndedIsNotSpeaking(t *testing.T) {
 	}
 }
 
-// speaking is read by a loop that has nothing to do with voice, before
-// every memory it embeds: it must never wait on the voice path. It
-// answers while the session's admission lock is held, and it is read
-// while replies are admitted, reported and fenced (the race detector is
-// the judge of that half).
 func TestSpeakingNeverWaitsOnTheVoicePath(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	h, f := speakerSession(t, a, "v")

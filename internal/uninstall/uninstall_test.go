@@ -156,11 +156,11 @@ func (a *account) env() Env {
 			return out, nil
 		},
 		SlotDirs: install.SlotDirs,
-		Name: func(dir string) string {
+		Born: func(dir string) install.Birth {
 			if filepath.Base(dir) == "identity-0" {
-				return "Example"
+				return install.Birth{State: install.BornNamed, Name: "Example"}
 			}
-			return ""
+			return install.Birth{State: install.NotYetBorn}
 		},
 		SlotKey: func(dir string) (*crypto.KeyPair, error) {
 			if k := a.keys[filepath.Base(dir)]; k != nil {

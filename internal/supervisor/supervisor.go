@@ -202,8 +202,10 @@ type Supervisor struct {
 	mu         sync.Mutex
 	state      State
 	stopReason error
-	child      *child
-	restarts   int
+
+	retired  bool
+	child    *child
+	restarts int
 
 	restartTimes []time.Time
 	gen          int
@@ -248,6 +250,8 @@ type child struct {
 
 	cancelled atomic.Bool
 
+	endCause atomic.Int32
+
 	readyOnce sync.Once
 	ready     chan struct{}
 	readyLine string
@@ -259,6 +263,24 @@ type child struct {
 }
 
 func (c *child) abandonNow() { c.abandonOnce.Do(func() { close(c.abandon) }) }
+
+const (
+	endNone int32 = iota
+
+	endExited
+
+	endStopped
+)
+
+func (c *child) stoppedByHost() bool { return c.endCause.Load() == endStopped }
+
+var testHookReaped func(pluginID string)
+
+var testHookExitedClosed func(pluginID string)
+
+var testHookReapStored func(pluginID string)
+
+var testHookDispatched func(pluginID string)
 
 func (s *Supervisor) profileLeftSaid(cleanup func() error) func() error {
 	var once sync.Once
@@ -281,6 +303,15 @@ func (c *child) retire() error {
 		err = c.contained()
 	}
 	return errors.Join(err, c.tree.retire())
+}
+
+func (c *child) retryRetire() error {
+	select {
+	case <-c.exited:
+	case <-time.After(closeGraceKill):
+		return errors.New("the child has not been reaped, so its retirement cannot be tried again yet")
+	}
+	return c.retire()
 }
 
 func (c *child) markReady() { c.readyOnce.Do(func() { close(c.ready) }) }
@@ -425,16 +456,34 @@ func (s *Supervisor) Pid() int {
 
 func (s *Supervisor) KillChild() (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.child == nil || s.child.cmd.Process == nil {
+	c := s.child
+	if c == nil || c.cmd.Process == nil {
+		s.mu.Unlock()
 		return false, nil
 	}
 	select {
-	case <-s.child.exited:
+	case <-c.exited:
+		s.mu.Unlock()
 		return false, nil
 	default:
 	}
-	return true, s.child.cmd.Process.Kill()
+	if !c.tree.holds() {
+		defer s.mu.Unlock()
+		return true, c.cmd.Process.Kill()
+	}
+
+	s.mu.Unlock()
+	c.tree.note(c.cmd.Process.Pid)
+	kerr := c.cmd.Process.Kill()
+	select {
+	case <-c.exited:
+		if c.cleanupErr != nil {
+			return true, c.cleanupErr
+		}
+		return true, kerr
+	case <-time.After(sandboxRecordBound + 2*closeGraceKill):
+		return true, &ContainmentCleanupError{PluginID: s.spec.PluginID, Err: fmt.Errorf("child killed; sandbox retirement still pending")}
+	}
 }
 
 var applyLimit = applyAddressSpaceLimit
@@ -522,12 +571,25 @@ func (s *Supervisor) launch() (*child, *launched, error) {
 	cmd := exec.Command(s.spec.Argv[0], s.spec.Argv[1:]...)
 	cmd.ExtraFiles = s.spec.ExtraFiles
 
-	filtered, err := s.spec.ArgvContainment.Attach(cmd)
+	filtered, status, err := s.spec.ArgvContainment.AttachRecord(cmd)
 	if err != nil {
 		return nil, nil, &SpawnRefusedError{PluginID: s.spec.PluginID, Cause: err}
 	}
 
 	defer filtered()
+	var tree *procTree
+	if status != nil {
+		if tree, err = statusTree(status); err != nil {
+			status.Close()
+			return nil, nil, &SpawnRefusedError{PluginID: s.spec.PluginID, Cause: err}
+		}
+
+		defer func() {
+			if cmd.Process == nil {
+				tree.abandoned()
+			}
+		}()
+	}
 
 	env := s.spec.Env
 	if env == nil {
@@ -546,7 +608,6 @@ func (s *Supervisor) launch() (*child, *launched, error) {
 	var stdin io.WriteCloser
 	var stdout, stderr io.ReadCloser
 	var walled *launched
-	var tree *procTree
 	if s.spec.AppContainer != nil {
 
 		var lerr error
@@ -583,6 +644,7 @@ func (s *Supervisor) launch() (*child, *launched, error) {
 			pair.release(true)
 			return nil, nil, &SpawnRefusedError{PluginID: s.spec.PluginID, Cause: errors.Join(err, tree.retire())}
 		}
+		tree.started(cmd.Process.Pid)
 	}
 
 	pair.release(false)
@@ -619,9 +681,7 @@ func (s *Supervisor) contain(c *child, walled *launched) error {
 	}
 	if cerr != nil {
 
-		_ = c.cmd.Process.Kill()
-		_ = c.cmd.Wait()
-		return &SpawnRefusedError{PluginID: s.spec.PluginID, Cause: errors.Join(cerr, c.tree.retire())}
+		return s.refuseStarted(c, cerr)
 	}
 	if cmsg != "" {
 		logsink.Info("plugins.start", "plugin %s: native child %s", s.spec.PluginID, cmsg)
@@ -631,10 +691,7 @@ func (s *Supervisor) contain(c *child, walled *launched) error {
 
 		msg, err := applyLimit(c.cmd.Process.Pid, s.spec.RLimitASBytes)
 		if err != nil {
-			_ = c.cmd.Process.Kill()
-			_ = c.cmd.Wait()
-			err = errors.Join(err, c.retire())
-			return &SpawnRefusedError{PluginID: s.spec.PluginID, Cause: err}
+			return s.refuseStarted(c, err)
 		}
 		if msg != "" {
 			logsink.Info("plugins.start", "plugin %s: resource envelope: %s", s.spec.PluginID, msg)
@@ -643,18 +700,23 @@ func (s *Supervisor) contain(c *child, walled *launched) error {
 	return nil
 }
 
+func (s *Supervisor) refuseStarted(c *child, cause error) error {
+	c.tree.note(c.cmd.Process.Pid)
+	_ = c.cmd.Process.Kill()
+	_ = c.cmd.Wait()
+	if err := c.retire(); err != nil {
+
+		return &ContainmentCleanupError{PluginID: s.spec.PluginID, Err: errors.Join(cause, err), Retry: c.retire}
+	}
+	return &SpawnRefusedError{PluginID: s.spec.PluginID, Cause: cause}
+}
+
 func (s *Supervisor) publish(c *child, done chan struct{}) (int, error) {
 	s.mu.Lock()
 	if s.state == StateStopped {
 
 		s.mu.Unlock()
-		_ = c.cmd.Process.Kill()
-		_ = c.cmd.Wait()
-		cleanupErr := c.retire()
-		if cleanupErr != nil {
-			return 0, &ContainmentCleanupError{PluginID: s.spec.PluginID, Err: cleanupErr}
-		}
-		return 0, &SpawnRefusedError{PluginID: s.spec.PluginID, Cause: errors.Join(errClosed, cleanupErr)}
+		return 0, s.refuseStarted(c, errClosed)
 	}
 	s.gen++
 	gen := s.gen
@@ -807,6 +869,11 @@ func (s *Supervisor) pumpStderr(c *child, stderr io.Reader) {
 func (s *Supervisor) reap(c *child, gen int) {
 
 	state, err := c.cmd.Process.Wait()
+
+	c.endCause.CompareAndSwap(endNone, endExited)
+	if testHookReaped != nil {
+		testHookReaped(s.spec.PluginID)
+	}
 	if err == nil {
 		c.cmd.ProcessState = state
 		if !state.Success() {
@@ -815,7 +882,7 @@ func (s *Supervisor) reap(c *child, gen int) {
 	}
 
 	if err := c.retire(); err != nil {
-		c.cleanupErr = &ContainmentCleanupError{PluginID: s.spec.PluginID, Err: err}
+		c.cleanupErr = &ContainmentCleanupError{PluginID: s.spec.PluginID, Err: err, Retry: c.retryRetire}
 	}
 	drained := make(chan struct{})
 	go func() {
@@ -840,6 +907,9 @@ func (s *Supervisor) reap(c *child, gen int) {
 	_ = c.stdin.Close()
 	c.exitErr = err
 	close(c.exited)
+	if testHookExitedClosed != nil {
+		testHookExitedClosed(s.spec.PluginID)
+	}
 
 	s.mu.Lock()
 	if s.gen != gen {
@@ -849,9 +919,15 @@ func (s *Supervisor) reap(c *child, gen int) {
 
 	if c.cleanupErr != nil {
 		s.state = StateStopped
-		s.stopReason = c.cleanupErr
+
+		if !s.retired {
+			s.stopReason = c.cleanupErr
+		}
 		s.publishStateLocked()
 		s.mu.Unlock()
+		if testHookReapStored != nil {
+			testHookReapStored(s.spec.PluginID)
+		}
 		logsink.Warn("plugins.error", "plugin %s: %v", s.spec.PluginID, c.cleanupErr)
 		return
 	}
@@ -1071,7 +1147,21 @@ func (s *Supervisor) invoke(ctx context.Context, frame []byte, expected uint64) 
 	first := !c.called.Swap(true)
 	defer func(began time.Time) { s.tellCall(c, first, time.Since(began), err == nil) }(time.Now())
 	if err := s.writeOwned(ctx, c, frame, "write"); err != nil {
+
+		var stream *ChildIOError
+		if errors.As(err, &stream) && c.stoppedByHost() {
+			return nil, &HostStopError{PluginID: s.spec.PluginID, Dispatched: false, Err: err}
+		}
 		return nil, err
+	}
+
+	defer func() {
+		if err != nil && c.stoppedByHost() {
+			err = &HostStopError{PluginID: s.spec.PluginID, Dispatched: true, Err: err}
+		}
+	}()
+	if testHookDispatched != nil {
+		testHookDispatched(s.spec.PluginID)
 	}
 
 	for {
@@ -1163,13 +1253,28 @@ func (s *Supervisor) answerUpstream(ctx context.Context, c *child, members map[s
 		})
 	default:
 		var derr error
-		reply, derr = s.dispatcher.Dispatch(ctx, importName, params)
+		empty, err := serializedUpstreamReply(idRaw, json.RawMessage("0"))
+		if err != nil {
+			return fmt.Errorf("supervisor: encode upstream reply envelope: %w", err)
+		}
+		reply, derr = s.dispatcher.Dispatch(bbb.WithReplyFrameOverhead(ctx, len(empty)-1), importName, params)
 		if derr != nil {
 
 			logsink.Warn("plugins.error", "plugin %s: upstream %s dispatch failed: %v", s.spec.PluginID, method, derr)
 			reply = mustJSON(rpcErrorObject{Code: -32603, Message: "host dispatch failed"})
 		}
 	}
+
+	frame, err := serializedUpstreamReply(idRaw, reply)
+	if err != nil {
+		s.kill(c, false)
+		return fmt.Errorf("supervisor: %s: encode upstream response: %w", s.spec.PluginID, err)
+	}
+
+	return s.writeOwned(ctx, c, frame, "write upstream response")
+}
+
+func serializedUpstreamReply(idRaw, reply json.RawMessage) ([]byte, error) {
 
 	envelope := map[string]json.RawMessage{
 		"jsonrpc": json.RawMessage(`"2.0"`),
@@ -1180,13 +1285,7 @@ func (s *Supervisor) answerUpstream(ctx context.Context, c *child, members map[s
 	} else {
 		envelope["result"] = reply
 	}
-	frame, err := json.Marshal(envelope)
-	if err != nil {
-		s.kill(c, false)
-		return fmt.Errorf("supervisor: %s: encode upstream response: %w", s.spec.PluginID, err)
-	}
-
-	return s.writeOwned(ctx, c, frame, "write upstream response")
+	return json.Marshal(envelope)
 }
 
 func (s *Supervisor) writeOwned(ctx context.Context, c *child, frame []byte, op string) error {
@@ -1219,14 +1318,17 @@ func (s *Supervisor) CloseContext(ctx context.Context) error {
 			if !s.awaitReaped(c) {
 				return fmt.Errorf("supervisor: %s: containment retirement still pending", s.spec.PluginID)
 			}
-			if c.cleanupErr != nil {
-				return c.cleanupErr
+			if err := s.settled(c); err != nil {
+				return err
 			}
 			return s.releaseArtifact()
 		}
+
 		var cleanup *ContainmentCleanupError
 		if errors.As(err, &cleanup) {
-			return err
+			if serr := s.settledErr(err); serr != nil {
+				return serr
+			}
 		}
 		return s.releaseArtifact()
 	}
@@ -1241,6 +1343,8 @@ func (s *Supervisor) CloseContext(ctx context.Context) error {
 	if c == nil {
 		return s.releaseArtifact()
 	}
+
+	c.endCause.CompareAndSwap(endNone, endStopped)
 	if c.cmd.Process != nil {
 
 		c.tree.note(c.cmd.Process.Pid)
@@ -1342,9 +1446,34 @@ func excerpt(b []byte) string {
 	return string(b)
 }
 
+func (s *Supervisor) settled(c *child) error { return s.settledErr(c.cleanupErr) }
+
+func (s *Supervisor) settledErr(answer error) error {
+	var cleanup *ContainmentCleanupError
+	if !errors.As(answer, &cleanup) {
+		return answer
+	}
+	s.mu.Lock()
+	done := s.retired
+	s.mu.Unlock()
+	if done {
+		return nil
+	}
+	if cleanup.Retry == nil || cleanup.Retry() != nil {
+		return answer
+	}
+	s.mu.Lock()
+	s.retired = true
+	if errors.As(s.stopReason, &cleanup) {
+		s.stopReason = errClosed
+	}
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *Supervisor) retirementPending(c *child, err error) error {
-	if c != nil && c.contained != nil {
-		return &ContainmentCleanupError{PluginID: s.spec.PluginID, Err: err}
+	if c != nil && (c.contained != nil || c.tree.holds()) {
+		return &ContainmentCleanupError{PluginID: s.spec.PluginID, Err: err, Retry: c.retryRetire}
 	}
 	return nil
 }

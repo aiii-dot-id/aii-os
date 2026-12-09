@@ -1,8 +1,3 @@
-//go:build !windows
-
-// Runs only through the unix browser-engine rig (browserengine_test.go,
-// same tag) — this file calls its helpers, so it shares its build row.
-
 package dashboard
 
 import (
@@ -11,8 +6,6 @@ import (
 	"testing"
 )
 
-// shellDriver is what the shell tests share: the page's own start, a wait
-// for a condition, and the place and tab the page shows.
 const shellDriver = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const fail = m => report('FAIL: ' + m);
@@ -23,13 +16,6 @@ const placeOn = () => [...document.querySelectorAll('#nav [aria-current="page"]'
 const tabOn = () => { const t = document.querySelector('#place-tabs [role="tab"][aria-selected="true"], #place-tabs [aria-current="page"] > span:first-child'); return t ? t.textContent : ''; };
 `
 
-// EVERY OLD ADDRESS LANDS ON ITS NEW PLACE (spec section 3 and step 3).
-// Memory, Record and a row of it, and Plugins move to About {name}'s and
-// Settings' tabs, the address saying where they are now; the places' own
-// addresses open their first tab; Chat is Home's; and a tab, chosen, is an
-// address. An old address with a row of the record in it, opened cold (a
-// link in a notice, a reload), lands on that row's new address. (A Settings
-// section keeping its address, cold and warm, is settings_address's.)
 func TestEveryOldRouteLandsOnItsNewPlace(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{})
 	runDashboardInEngines(t, s, "/", shellDriver+`
@@ -99,9 +85,6 @@ const routes = [
 `)
 }
 
-// THE BAR HOLDS FOUR AT A PHONE'S WIDTH (spec step 3): Home, Projects, About
-// and Settings along the bottom, each at least 44 px tall, the name above;
-// at a desktop's, three places and the name.
 func TestTheBarHoldsFourAtPhoneWidth(t *testing.T) {
 	for _, size := range []struct {
 		w, h  int
@@ -131,10 +114,6 @@ const phone = `+size.phone+`;
 	}
 }
 
-// A PLUGIN'S PAGE IS DRAWN UNDER SETTINGS (step 16b, R14-12): while a page
-// its plugin's card opens is the view, the bar marks Settings, as the frames
-// say (TestAPluginsPageOpensFromItsCardAndKeepsAWayIn); another section's
-// page marks no place.
 func TestAPluginsPageIsDrawnUnderSettings(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{})
 	runDashboardInEnginesAtSize(t, s, "/", shellDriver+`
@@ -153,14 +132,8 @@ func TestAPluginsPageIsDrawnUnderSettings(t *testing.T) {
 `, 1280, 800)
 }
 
-// AN IDENTITY'S COPY OF app.js, AND OF A VIEW, FROM BEFORE THIS STEP STILL
-// START (spec step 3, "wrong if"; section 6b). Their copies of 0.2.0's
-// app.js and views/identity.js, approved, in the overlay, against the new
-// shell: with an identity, the page connects and says the name, the shell
-// holds its links to the four places, and the copy's own navigation moves
-// to each of them and to the conversation; with none yet, first run shows.
 func TestAStaleAppAndViewInTheOverlayStillStart(t *testing.T) {
-	for _, name := range []string{"Mira", "(not born)"} {
+	for _, name := range []string{"Mira", ""} {
 		dir := filepath.Join(t.TempDir(), "ui")
 		for _, file := range []string{"app.js", "views/identity.js"} {
 			b, err := os.ReadFile(filepath.Join("testdata", "overlay-0.2.0", file))
@@ -171,12 +144,14 @@ func TestAStaleAppAndViewInTheOverlayStillStart(t *testing.T) {
 		}
 		name := name
 		s := New("127.0.0.1", 0, &WSHandler{
-			GetStats: func() (*StatsResponse, error) { return &StatsResponse{Name: name, Version: "0.2.1-test"}, nil },
+			GetStats: func() (*StatsResponse, error) {
+				return &StatsResponse{Born: name != "", Name: name, Version: "0.2.1-test"}, nil
+			},
 		})
 		s.SetUIOverlay(dir)
 		approveOverlay(t, s, dir, "app.js", "views/identity.js")
 		born := "true"
-		if name == "(not born)" {
+		if name == "" {
 			born = "false"
 		}
 		runDashboardInEngines(t, s, "/", shellDriver+`
@@ -216,13 +191,11 @@ const born = `+born+`;
 	}
 }
 
-// CHOOSING THE OTHER ENTRY OF SETTINGS' LIST KEEPS THE KEYBOARD WHERE IT
-// IS (a review's read of step 3). Settings' list is links; a keyboard user who
-// focuses one and presses it lands on its page with that link still
-// focused, and back the other way, as a tab keeps its focus.
 func TestSettingsListKeepsFocusWhenItsEntryIsChosen(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{
-		GetStats: func() (*StatsResponse, error) { return &StatsResponse{Name: "Mira", Version: "0.2.1-test"}, nil },
+		GetStats: func() (*StatsResponse, error) {
+			return &StatsResponse{Born: true, Name: "Mira", Version: "0.2.1-test"}, nil
+		},
 	})
 	runDashboardInEngines(t, s, "/", shellDriver+`
 (async () => {
@@ -266,16 +239,11 @@ func TestSettingsListKeepsFocusWhenItsEntryIsChosen(t *testing.T) {
 `)
 }
 
-// A RENDER OF SETTINGS DOES NOT UNDO A MOVE AWAY FROM IT. Following a link
-// out of Settings (Plugins and permissions) moves the address at once; its
-// hashchange runs a task later. A render of Settings landing in between (a
-// config frame, a status tick) rewrote the address to the section shown,
-// by replaceState, which fires no hashchange, and the move was lost: in
-// Firefox the address read #/settings/substrate for 15 s after the click.
-// Here the render is put in between on purpose.
 func TestARenderOfSettingsDoesNotUndoAMoveAway(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{
-		GetStats: func() (*StatsResponse, error) { return &StatsResponse{Name: "Mira", Version: "0.2.1-test"}, nil },
+		GetStats: func() (*StatsResponse, error) {
+			return &StatsResponse{Born: true, Name: "Mira", Version: "0.2.1-test"}, nil
+		},
 	})
 	runDashboardInEngines(t, s, "/", shellDriver+`
 (async () => {
@@ -295,10 +263,6 @@ func TestARenderOfSettingsDoesNotUndoAMoveAway(t *testing.T) {
 `)
 }
 
-// AN IDENTITY'S OWN index.html FROM BEFORE THIS STEP KEEPS ITS RAIL
-// WORKING (spec section 0). 0.2.0's index.html, in the overlay, under the
-// new app.js: the page starts with no top bar, and each rail button goes to
-// the view it names, at that view's new address, marked as the open one.
 func TestAnOldIndexKeepsItsRailWorking(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "overlay-0.2.0", "index.html"))
 	if err != nil {
@@ -330,22 +294,16 @@ func TestAnOldIndexKeepsItsRailWorking(t *testing.T) {
 `)
 }
 
-// THE FIRST OPEN AFTER THE UPDATE SAYS WHAT MOVED, ONCE, TO A BROWSER THAT
-// USED THE PAGE BEFORE (spec step 3; the walk, 2026-11-03). A new browser is
-// told nothing, and remembers the version. One that kept a view from the
-// earlier page and no version is told, at the top, that the page changed,
-// with where each thing went and Got it; Got it remembers the version and the
-// note is gone, and stays gone on reload. A browser whose identity is not born
-// yet is told nothing, and remembers; its first run has no composer drawn
-// over it.
 func TestTheFirstOpenSaysWhatMoved(t *testing.T) {
 	for _, born := range []bool{true, false} {
 		name := "Mira"
 		if !born {
-			name = "(not born)"
+			name = ""
 		}
 		s := New("127.0.0.1", 0, &WSHandler{
-			GetStats: func() (*StatsResponse, error) { return &StatsResponse{Name: name, Version: "0.2.1-test"}, nil },
+			GetStats: func() (*StatsResponse, error) {
+				return &StatsResponse{Born: born, Name: name, Version: "0.2.1-test"}, nil
+			},
 		})
 		want := "true"
 		if !born {
@@ -393,6 +351,8 @@ const note = () => document.querySelector('#place-note .c-os-note');
   if (n.hasAttribute('role') || n.parentElement.getAttribute('role') !== 'status') return fail('the note is not said by the region it arrives in: role=' + n.getAttribute('role') + ' in ' + n.parentElement.id);
   const items = [...n.querySelectorAll('details li')].map(li => li.textContent);
   if (!items.some(t => t.includes('About Mira')) || !items.some(t => t.includes('Plugins and permissions'))) return fail('the note does not say where things went: ' + items.join(' | '));
+  if (items.some(t => t.includes('reached from Home'))) return fail('the note still tells returning users Chat is reached from Home: ' + items.join(' | '));
+  if (!items.some(t => t.includes('Chat') && t.includes('first in the navigation'))) return fail('the note does not state the actual Chat entry: ' + items.join(' | '));
   const got = [...n.querySelectorAll('button')].find(b => b.textContent === 'Got it');
   if (!got) return fail('the note has no Got it');
   got.click();

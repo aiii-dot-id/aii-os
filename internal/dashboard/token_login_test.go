@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -58,8 +59,7 @@ func TestTokenQueryIsScrubbedWithoutAuthenticating(t *testing.T) {
 
 func TestAccessTokenLoginUsesCookieSafeVerifier(t *testing.T) {
 	const token = "right;token"
-	// Through the server's own handler, as the browser reaches the login
-	// route: its private headers are the route's (the route table's wall).
+
 	s := New("example.test", 8443, nil)
 	s.AllowHost("example.test:8443")
 	s.SetAccessToken(true, token)
@@ -197,9 +197,6 @@ func TestDashboardPortsKeepIndependentBrowserLogins(t *testing.T) {
 	}
 }
 
-// A WRONG TOKEN COSTS TIME AND LEAVES A LINE. The operator may choose a
-// short token; a peer guessing at wire speed in silence is the failure
-// this closes, and a person retyping never notices the pause.
 func TestARefusedLoginIsSlowedAndLogged(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{GetConfig: func() *ConfigState { return &ConfigState{} }})
 	s.SetAccessToken(true, "the-right-token")
@@ -226,5 +223,35 @@ func TestARefusedLoginIsSlowedAndLogged(t *testing.T) {
 	}
 	if strings.Contains(lines.String(), "a-wrong-guess") {
 		t.Fatal("the offered value was written down")
+	}
+}
+
+func TestTheTokenScrubStaysOnThisOrigin(t *testing.T) {
+	s := New("example.test", 8443, nil)
+	s.AllowHost("example.test:8443")
+	s.SetAccessToken(true, "right-token")
+	origin, _ := url.Parse("https://example.test:8443/plugins")
+	for _, target := range []string{
+		"//evil.example/x?tab=store&token=t",
+		"///evil.example/x?tab=store&token=t",
+		"/%2Fevil.example/x?tab=store&token=t",
+		`/\evil.example/x?tab=store&token=t`,
+		"/plugins?tab=store&token=t",
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "https://example.test:8443"+target, nil)
+		r.RequestURI = target
+		s.server.Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("%s: status %d, want the scrub's 303", target, w.Code)
+		}
+		loc := w.Header().Get("Location")
+		to, err := origin.Parse(loc)
+		if err != nil || to.Scheme != "https" || to.Host != "example.test:8443" {
+			t.Fatalf("THE SCRUB SENT THE BROWSER OFF THIS ORIGIN: %s -> Location %q (%v)", target, loc, to)
+		}
+		if strings.Contains(loc, "token") || to.Query().Get("tab") != "store" {
+			t.Fatalf("%s: Location %q", target, loc)
+		}
 	}
 }

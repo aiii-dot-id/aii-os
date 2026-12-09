@@ -14,12 +14,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
-// THE NOTE NEVER DROPS A FAILURE (spec 1b): what did not succeed in the
-// note's window is read from the record on every read of the note, over
-// the window kept with it, however long it stands; every record failed,
-// unknown, cancelled or refused is listed, bounded and counted past the
-// bound; a read that fails is said as unread, never as none; and the note
-// is never ring content.
 func TestNoteNeverDropsAFailure(t *testing.T) {
 	st, err := store.NewMemory()
 	if err != nil {
@@ -27,7 +21,7 @@ func TestNoteNeverDropsAFailure(t *testing.T) {
 	}
 	defer st.Close()
 	a := &App{store: st}
-	// The producer's own path: a call started, then done with its outcome.
+
 	tool := func(turn string, ordinal int, name string, outcome interaction.Outcome) {
 		t.Helper()
 		if err := st.RecordToolStart(turn, ordinal, "main", "m", "", name, "{}"); err != nil {
@@ -37,14 +31,22 @@ func TestNoteNeverDropsAFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	tick := func() {
+		t.Helper()
+		start := time.Now().Round(0)
+		for !time.Now().Round(0).After(start) {
+			time.Sleep(time.Millisecond)
+		}
+	}
 	tool("turn_before", 1, "before_the_window", interaction.Failed)
+	tick()
 	from := time.Now()
 	tool("turn_a", 1, "send_email", interaction.Failed)
 	tool("turn_a", 2, "read_file", interaction.Succeeded)
 	tool("turn_a", 3, "web_fetch", interaction.Refused)
 	tool("turn_a", 4, "shell", interaction.Cancelled)
-	// A call the runtime ended before it finished: unknown, as the restore
-	// closes it.
+
 	if err := st.RecordToolStart("turn_a", 5, "main", "m", "", "deploy", "{}"); err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +57,7 @@ func TestNoteNeverDropsAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	until := time.Now()
+	tick()
 	tool("turn_after", 1, "after_the_window", interaction.Failed)
 
 	const big = uint64(1)<<53 + 1
@@ -91,27 +94,24 @@ func TestNoteNeverDropsAFailure(t *testing.T) {
 	if view.unread != "" || view.more != 0 || view.text != "I sent the email. The deploy is out." || view.unchecked != 1 || view.claims != 1 {
 		t.Fatalf("the note read is not the note kept: %+v", view)
 	}
-	// Read again later, with more failing since: the window does not slide.
+
 	tool("turn_later", 1, "later_still", interaction.Failed)
 	if again, _ := read(t.Context()); fmt.Sprint(again) != fmt.Sprint(want) {
 		t.Fatalf("the window slid with the clock: %v", again)
 	}
 
-	// On the wire a record entry is a string, so one past 2^53 reaches the
-	// page as it was kept.
 	v, _ := a.operatorNoteView(t.Context())
 	wire, _ := json.Marshal(v)
 	if !strings.Contains(string(wire), `"entries":["9007199254740993","7"]`) {
 		t.Fatalf("the claim's entries are not carried exactly as strings: %s", wire)
 	}
 
-	// A read that fails is said as unread, never as a list of none.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if names, view := read(ctx); len(names) != 0 || view.unread == "" {
 		t.Fatalf("a failed read of what did not succeed was drawn as %v, unread %q; want it said as unread", names, view.unread)
 	}
-	// A note kept without its window cannot say what failed in it.
+
 	keep(cognitive.KeptNote{Note: "an old note"})
 	if names, view := read(t.Context()); len(names) != 0 || view.unread == "" {
 		t.Fatalf("a note without its window was read as %v, unread %q", names, view.unread)
@@ -124,9 +124,7 @@ func TestNoteNeverDropsAFailure(t *testing.T) {
 		}
 		defer st.Close()
 		a := &App{store: st}
-		// A second before: a record kept in the same millisecond as a
-		// nanosecond from fell outside the window on the Windows guest
-		// (the native run of 2026-11-07), and the view read one short.
+
 		from := time.Now().Add(-time.Second)
 		for i := 1; i <= noteOutcomesShown+2; i++ {
 			if err := st.RecordToolStart("turn_many", i, "main", "m", "", "shell", "{}"); err != nil {
@@ -149,8 +147,6 @@ func TestNoteNeverDropsAFailure(t *testing.T) {
 		}
 	})
 
-	// NEVER RING CONTENT: the note is kept beside the brief and is neither a
-	// ring section a boot restores nor the brief.
 	if err := st.SaveBrief("this morning's brief"); err != nil {
 		t.Fatal(err)
 	}

@@ -46,7 +46,7 @@
 .c-reply__line:empty { display:none; }
 .c-reply__line[data-state="offline"] { color:var(--text-2); }
 
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .composer-row.c-reply__box { flex-wrap:wrap; padding:var(--s-1); border-radius:22px; }
   .c-reply__box .composer { order:-1; flex-basis:100%; }
   .c-reply__box .composer textarea { padding:var(--s-2) var(--s-3) 0; }

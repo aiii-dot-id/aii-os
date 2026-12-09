@@ -1,13 +1,21 @@
 package continuitytest
 
 import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"filippo.io/age"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/escrow"
@@ -60,11 +68,52 @@ func FreshSnapshotKey(t testing.TB) []byte {
 
 func SealedWith(t testing.TB, keyFile, snapshotKey, passphrase []byte) []byte {
 	t.Helper()
-	sealed, err := escrow.Seal(escrow.Contents{IdentityKey: keyFile, SnapshotKey: snapshotKey}, passphrase)
+	successor, err := escrow.NewSuccessorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := escrow.Seal(escrow.Contents{IdentityKey: keyFile, SnapshotKey: snapshotKey, SuccessorKey: successor}, passphrase)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return sealed
+}
+
+func SealedBeforeTheSuccessor(t testing.TB, keyFile, snapshotKey, passphrase []byte) []byte {
+	t.Helper()
+	var plain bytes.Buffer
+	tw := tar.NewWriter(&plain)
+	for _, m := range []struct {
+		name string
+		data []byte
+	}{{escrow.MemberIdentityKey, keyFile}, {escrow.MemberSnapshotKey, snapshotKey}} {
+		if err := tw.WriteHeader(&tar.Header{Name: m.name, Mode: 0o600, Size: int64(len(m.data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(m.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := age.NewScryptRecipient(string(passphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetWorkFactor(escrow.WorkFactor)
+	var sealed bytes.Buffer
+	w, err := age.Encrypt(&sealed, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(plain.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return sealed.Bytes()
 }
 
 func CheckedReceipt(keyPath string, pub []byte, recipient string) error {
@@ -163,4 +212,69 @@ func unsignSet(set string) error {
 		return err
 	}
 	return os.Remove(filepath.Join(set, escrow.SumsSigName))
+}
+
+func SetSuccessorAside(t testing.TB, keyPath string) (commitment string, pending []byte) {
+	t.Helper()
+	key, err := escrow.NewSuccessorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := escrow.SetSuccessorAside(key, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err = os.ReadFile(SuccessorPendingPath(keyPath)); err != nil {
+		t.Fatal(err)
+	}
+	if commitment, err = escrow.SuccessorCommitment(pending); err != nil {
+		t.Fatal(err)
+	}
+	return commitment, pending
+}
+
+func SuccessorPendingPath(keyPath string) string { return escrow.SuccessorPendingPath(keyPath) }
+
+func SuccessorFilesBeside(t testing.TB, keyPath string) []string {
+	t.Helper()
+	var out []string
+	for _, n := range []string{escrow.SuccessorPendingFileName, "successor-claimed.json"} {
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(keyPath), n)); err == nil {
+			out = append(out, n)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+func SetUnusableSuccessorAside(t testing.TB, keyPath string) {
+	t.Helper()
+	junk := bytes.Repeat([]byte{7}, 64)
+	sum := sha256.Sum256(junk)
+	raw, err := json.Marshal(map[string]string{"kind": "aii.successor_key", "algorithm": crypto.SigAlg,
+		"public_key": base64.StdEncoding.EncodeToString(junk), "fingerprint": hex.EncodeToString(sum[:])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(SuccessorPendingPath(keyPath), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func SuccessorKey(t testing.TB) []byte {
+	t.Helper()
+	key, err := escrow.NewSuccessorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+const SnapshotSuffix = escrow.SnapshotSuffix
+
+func Wipe(b []byte) { escrow.Wipe(b) }
+
+func OpenSnapshot(src string, key []byte, dst string) error {
+	_, err := escrow.OpenSnapshot(src, key, dst)
+	return err
 }

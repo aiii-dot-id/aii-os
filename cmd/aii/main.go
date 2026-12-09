@@ -1,49 +1,82 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
-	"github.com/aiii-dot-id/aii-os/internal/install"
-	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"io"
 	"log"
 	"os"
+	"runtime"
 	_ "time/tzdata"
 
 	"github.com/aiii-dot-id/aii-os/internal/app"
+	"github.com/aiii-dot-id/aii-os/internal/install"
+	"github.com/aiii-dot-id/aii-os/internal/logsink"
+	"github.com/aiii-dot-id/aii-os/internal/tools"
 	"github.com/aiii-dot-id/aii-os/internal/vulkancap"
 	"github.com/aiii-dot-id/aii-os/internal/workercmd"
 )
 
 func main() {
+	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr, func(cfg *app.Config) { app.New(cfg).Run() }))
+}
 
-	if code, ok := dispatch(os.Args[1:], os.Stdout, os.Stderr); ok {
-		os.Exit(code)
+func runCLI(args []string, stdout, stderr io.Writer, boot func(*app.Config)) int {
+
+	if code, ok := dispatch(args, stdout, stderr); ok {
+		return code
 	}
 
-	showVersion := flag.Bool("version", false, "Print version and build identity, then exit")
-	configPath := flag.String("config", "", "Path to config file (default: config/config.json, or config.json for an identity installed before that move)")
+	fs := flag.NewFlagSet("aii", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	showVersion := fs.Bool("version", false, "Print version and build identity, then exit")
+	configPath := fs.String("config", "", "Path to config file (default: config/config.json, or config.json for an identity installed before that move)")
 
-	startDir := flag.String("dir", "", "Identity install directory to run in (default: the current directory)")
-	flag.Parse()
+	startDir := fs.String("dir", "", "Identity install directory to run in (default: the current directory)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 
 	if *showVersion {
-		fmt.Printf("AII OS v%s (build %s)\n", app.VersionString(), app.BuildIdentity())
-		return
+		fmt.Fprintf(stdout, "AII OS v%s (build %s)\n", app.VersionString(), app.BuildIdentity())
+		return 0
 	}
 
-	if args := flag.Args(); len(args) > 0 {
-		fmt.Fprintf(os.Stderr, "aii: unrecognized argument %q — not a subcommand; runtime flags start with '-' (e.g. -version for the build identity)\n", args[0])
-		os.Exit(2)
+	if rest := fs.Args(); len(rest) > 0 {
+		fmt.Fprintf(stderr, "aii: unrecognized argument %q — not a subcommand; runtime flags start with '-' (e.g. -version for the build identity)\n", rest[0])
+		return 2
 	}
 
 	if *startDir != "" {
 		if err := os.Chdir(*startDir); err != nil {
-			log.Fatalf("cannot enter identity directory %s: %v", *startDir, err)
+			fmt.Fprintf(stderr, "cannot enter identity directory %s: %v\n", *startDir, err)
+			return 1
 		}
 	}
 
-	if *configPath == "" {
+	if *startDir == "" && *configPath == "" {
+		if cwd, err := os.Getwd(); err == nil && tools.IsRecordedAccountHome(cwd) {
+			hasEvidence, evErr := app.HasIdentityEvidenceInDir(cwd)
+			if !hasEvidence && evErr == nil {
+				fmt.Fprintf(stderr,
+					"aii: refusing to start an identity in your account home directory (%s): no identity exists here.\n"+
+						"Create a managed identity slot with:\n"+
+						"  aii init\n"+
+						"Or run in an explicit folder with:\n"+
+						"  aii -dir FOLDER\n",
+					cwd,
+				)
+				return 2
+			}
+		}
+	}
+
+	chosenByLayout := *configPath == ""
+	if chosenByLayout {
 		*configPath = install.ConfigPathIn("")
 	}
 
@@ -53,13 +86,18 @@ func main() {
 
 		log.Printf("Config error: %v", err)
 		app.RollBackOverRefusedConfig(*configPath)
-		os.Exit(1)
+		return 1
 	}
 	app.ForgetRefusedStart(*configPath)
+	if chosenByLayout {
+
+		cfg.MarkChosenByLayout()
+	}
 
 	logsink.Info("boot.start", "AII OS v%s", app.Current())
 
-	app.New(cfg).Run()
+	boot(cfg)
+	return 0
 }
 
 func dispatch(args []string, stdout, stderr io.Writer) (code int, ok bool) {
@@ -72,6 +110,19 @@ func dispatch(args []string, stdout, stderr io.Writer) (code int, ok bool) {
 		return runPlugin(rest, stdout, stderr), true
 	case vulkancap.Subcommand:
 		return runVulkanProbe(rest, stdout, stderr), true
+	case "_check-shell-wall":
+		if runtime.GOOS != "linux" {
+			return 0, false
+		}
+		if len(rest) != 1 {
+			fmt.Fprintln(stderr, "shell startup check requires a slot directory")
+			return 2, true
+		}
+		if err := checkSlotShell(rest[0]); err != nil {
+			fmt.Fprintln(stderr, "shell startup check:", err)
+			return 1, true
+		}
+		return 0, true
 	case "init":
 		return runInit(rest, stdout, stderr), true
 	case "slots":
@@ -117,6 +168,9 @@ func dispatch(args []string, stdout, stderr io.Writer) (code int, ok bool) {
 	case "dashboard-link":
 
 		return runDashboardLink(rest, stdout, stderr), true
+	case "dashboard-replace-ca":
+
+		return runDashboardReplaceCA(rest, stdout, stderr), true
 	case app.WorkerSubcommand:
 
 		return workercmd.Run(rest), true

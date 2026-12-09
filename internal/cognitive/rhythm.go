@@ -138,19 +138,29 @@ func (r *Rhythm) OnAlarm(ctx context.Context, alarmID, clock string, deadline in
 	now := time.Now()
 
 	hasRaw := false
-	if exps, err := r.raw.ListRawExperiences(1); err == nil && len(exps) > 0 {
+	exps, rawErr := r.raw.ListRawExperiences(1)
+	if rawErr != nil {
+		logsink.Warn("rhythm.error", "raw experiences read failed: %v", rawErr)
+		r.decision("metabolism", "error", "raw experiences read failed: "+rawErr.Error())
+	} else if len(exps) > 0 {
 		hasRaw = true
 	}
 
+	hadErr := rawErr != nil
 	run := func(name string, owner AlarmOwner) bool {
 		if owner == nil {
 			return false
 		}
 		res := owner.OnAlarm(ctx, "rhythm:"+name, "wall", deadline, "")
-		if res.Accepted {
+		switch {
+		case res.Accepted:
 			logsink.Info("rhythm.pass", "%s ran (capacity)", name)
 			r.decision(name, "run", "capacity")
-		} else {
+		case res.Err != nil:
+			hadErr = true
+			logsink.Warn("rhythm.error", "%s failed: %v", name, res.Err)
+			r.decision(name, "error", res.Err.Error())
+		default:
 			r.decision(name, "skip", "the facility declined")
 		}
 		return res.Accepted
@@ -172,6 +182,7 @@ func (r *Rhythm) OnAlarm(ctx context.Context, alarmID, clock string, deadline in
 	if toolPending {
 		r.lastToolIntake = now
 		if err := r.tools.ObserveToolOutcomes(ctx); err != nil {
+			hadErr = true
 			logsink.Warn("rhythm.refusal", "%v", err)
 			r.decision("tool_outcomes", "skip", err.Error())
 		} else {
@@ -182,6 +193,7 @@ func (r *Rhythm) OnAlarm(ctx context.Context, alarmID, clock string, deadline in
 	} else if outPending {
 		r.lastOutcomeIntake = now
 		if err := r.outcomes.ObserveOutcomes(ctx); err != nil {
+			hadErr = true
 			logsink.Warn("rhythm.refusal", "%v", err)
 			r.decision("outcomes", "skip", err.Error())
 		} else {
@@ -206,7 +218,7 @@ func (r *Rhythm) OnAlarm(ctx context.Context, alarmID, clock string, deadline in
 			ranAny = true
 		}
 	}
-	if !ranAny {
+	if !ranAny && !hadErr {
 
 		logsink.Tick("rhythm.pass", "passes, none due", 0)
 		r.decision("metabolism", "skip", "no facility was due")

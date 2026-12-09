@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/aiii-dot-id/aii-os/internal/broker"
+	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 )
 
 func TestAConfirmedActRunsInSAFEOnlyAsADeclaredRead(t *testing.T) {
@@ -26,16 +27,15 @@ func TestAConfirmedActRunsInSAFEOnlyAsADeclaredRead(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			a := standingApp(t)
-			defer a.bgCancel()
+			defer stopAppBackground(t, a)
 			a.safeTools = &safeToolRecord{}
-			tool := &authorshipTool{text: "OBSERVED"}
+			owner := &pluginhost.ActivePlugin{ID: "fixture", PackageHash: "sha256:safe-test"}
+			tool := &authorshipTool{owner: owner, text: "OBSERVED"}
 			a.toolReg.Register(tool)
 			newAct := func(id string) *pendingAct {
-				return &pendingAct{ID: id + "-" + name, Plugin: "fixture", Tool: tool.Name(), Operation: "run", Effects: c.effects, Args: map[string]any{}}
+				return &pendingAct{ID: id + "-" + name, Plugin: "fixture", Tool: tool.Name(), Operation: "run", Effects: c.effects, Args: map[string]any{}, Owner: owner, PackageHash: owner.PackageHash}
 			}
 
-			// Control: outside SAFE every class runs, so the refusal below is
-			// SAFE's and nothing else's.
 			if err := a.runAct(t.Context(), newAct("open"), "confirmed"); err != nil || tool.calls != 1 {
 				t.Fatalf("outside SAFE a %q act runs once: %v (calls %d)", c.effects, err, tool.calls)
 			}
@@ -73,9 +73,6 @@ func TestAConfirmedActRunsInSAFEOnlyAsADeclaredRead(t *testing.T) {
 	}
 }
 
-// safeActOutcome is the last outcome the host retained for the act. SAFE
-// freezes the store, so the engine keeps it in memory, as it keeps every
-// word SAFE says.
 func safeActOutcome(a *App, actID string) string {
 	var found string
 	for _, turn := range a.engine.SafeTranscript() {
@@ -86,22 +83,18 @@ func safeActOutcome(a *App, actID string) string {
 	return found
 }
 
-// THE TWO GATES THAT LET A READ THROUGH WHILE A WRITE WAITS ASK ONE QUESTION.
-// The operator's read-only grant (admitOperation) and SAFE (runAct) each
-// decided for themselves whether a class is a read, and differed on the
-// undeclared class: the grant refused it, SAFE let it run. They share one
-// predicate now, so they cannot differ again.
 func TestTheReadOnlyGrantAndSAFEAskTheSameQuestionOfAnEffectClass(t *testing.T) {
 	a := standingApp(t)
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	a.safeTools = &safeToolRecord{}
-	tool := &authorshipTool{text: "OBSERVED"}
+	owner := &pluginhost.ActivePlugin{ID: "fixture", PackageHash: "sha256:safe-readonly"}
+	tool := &authorshipTool{owner: owner, text: "OBSERVED"}
 	a.toolReg.Register(tool)
 	a.cfg.Plugins.Grants = map[string]broker.Grant{"fixture": {ReadOnly: true}}
 	a.enterSafe("test: the record is frozen")
 	for _, effects := range []string{broker.EffectsReadInternal, broker.EffectsReadExternal, "", broker.EffectsWriteLocal, broker.EffectsWriteExternal, broker.EffectsExec} {
 		before := tool.calls
-		act := &pendingAct{ID: "same-" + effects, Plugin: "fixture", Tool: tool.Name(), Operation: "run", Effects: effects, Args: map[string]any{}}
+		act := &pendingAct{ID: "same-" + effects, Plugin: "fixture", Tool: tool.Name(), Operation: "run", Effects: effects, Args: map[string]any{}, Owner: owner, PackageHash: owner.PackageHash}
 		_ = a.runAct(t.Context(), act, "confirmed")
 		admitted := a.admitOperation("fixture", "run", effects) == nil
 		ranInSAFE := tool.calls > before

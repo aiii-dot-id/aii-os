@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/identity"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
+	"github.com/aiii-dot-id/aii-os/internal/ring"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
@@ -89,6 +92,39 @@ func TestAdmissionDivergenceFreezesAndEntersSafe(t *testing.T) {
 		t.Fatal("admission remained open after divergence")
 	}
 	a.resetModeForTest()
+
+	dir2, kp2, lg2 := newAdmissionLedger(t)
+	st2 := newAdmissionStore(t, dir2)
+	a2 := &App{ledger: lg2}
+	door2 := &ledgerAdapter{Ledger: lg2, kp: kp2, st: &failingProjection{}, onIntegrity: a2.integrityLost}
+	eng2 := identity.NewEngine(st2, door2, ring.NewManager(), nil, identity.Ports{})
+	ctx2, collected := identity.WithWrittenLedgerSeq(context.Background())
+	if _, err := eng2.ExecuteAction(ctx2, "verb", "note", map[string]any{"content": "durable before projection fault", "duplicate_ok": true}); err == nil {
+		t.Fatal("expected error when projection materialization fails after append")
+	}
+	wantSeq := lg2.LastSeq()
+	if wantSeq == 0 || collected.Seq() != wantSeq {
+		t.Fatalf("post-append projection failure lost signed seq: collector=%d ledger=%d", collected.Seq(), wantSeq)
+	}
+	a2.resetModeForTest()
+
+	dir3, kp3, lg3 := newAdmissionLedger(t)
+	st3 := newAdmissionStore(t, dir3)
+	sentinelRefusal := errors.New("refused before write")
+	proj3 := &countingPreflightProjection{err: sentinelRefusal}
+	door3 := &ledgerAdapter{Ledger: lg3, kp: kp3, st: proj3}
+	eng3 := identity.NewEngine(st3, door3, ring.NewManager(), nil, identity.Ports{})
+	ctx3, rejected := identity.WithWrittenLedgerSeq(context.Background())
+	_, err3 := eng3.ExecuteAction(ctx3, "verb", "note", map[string]any{"content": "rejected before append", "duplicate_ok": true})
+	if err3 == nil || !errors.Is(err3, sentinelRefusal) || !errors.Is(err3, store.ErrRefused) {
+		t.Fatalf("expected wrapped pre-append refusal %v, got %v", sentinelRefusal, err3)
+	}
+	if proj3.calls != 1 {
+		t.Fatalf("preflight ValidateEvent calls = %d, want 1", proj3.calls)
+	}
+	if lg3.LastSeq() != 0 || rejected.Seq() != 0 {
+		t.Fatalf("pre-append rejection must record no seq: collector=%d ledger=%d", rejected.Seq(), lg3.LastSeq())
+	}
 }
 
 // preflightProjection answers every admission with err.
@@ -96,6 +132,17 @@ type preflightProjection struct{ err error }
 
 func (p preflightProjection) ValidateEvent(ledger.EventType, int, []byte) error { return p.err }
 func (p preflightProjection) Materialize(*ledger.Event) error                   { return nil }
+
+type countingPreflightProjection struct {
+	err   error
+	calls int
+}
+
+func (p *countingPreflightProjection) ValidateEvent(ledger.EventType, int, []byte) error {
+	p.calls++
+	return p.err
+}
+func (p *countingPreflightProjection) Materialize(*ledger.Event) error { return nil }
 
 // readOnlyWrite is a real store fault: a write to a database opened read-only.
 func readOnlyWrite(t *testing.T) error {

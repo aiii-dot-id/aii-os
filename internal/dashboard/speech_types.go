@@ -63,6 +63,8 @@ type SpeechConfigState struct {
 	Spent  []SpeechSpent `json:"spent,omitempty"`
 	Resets string        `json:"resets,omitempty"`
 
+	SpentUnreadable bool `json:"spent_unreadable,omitempty"`
+
 	OpenWaitSeconds int `json:"open_wait_seconds"`
 
 	HeardHistory HeardHistoryState `json:"heard_history"`

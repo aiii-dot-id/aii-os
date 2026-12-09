@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,10 +8,6 @@ import (
 	"time"
 )
 
-// TestUIThemeLoadValidateWatch mirrors TestUILayoutLoadValidateWatch:
-// the theme loads from the data dir root, refuses garbage while
-// KEEPING the previous state, treats deletion as back-to-defaults,
-// and the watcher picks up an mtime change within its poll.
 func TestUIThemeLoadValidateWatch(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&Config{Identity: IdentityConfig{LedgerPath: filepath.Join(dir, "ledger.jsonl")}})
@@ -22,7 +17,6 @@ func TestUIThemeLoadValidateWatch(t *testing.T) {
 		t.Fatalf("theme must live in the data dir root, got %s", path)
 	}
 
-	// Absent = compiled defaults.
 	a.loadUITheme(true)
 	if a.currentUITheme() != nil {
 		t.Fatal("absent file must mean no tokens")
@@ -40,16 +34,15 @@ func TestUIThemeLoadValidateWatch(t *testing.T) {
 		t.Fatalf("validated tokens must be stored, got %s", stored)
 	}
 
-	// Garbage keeps the last good state.
 	for _, bad := range []string{
-		`{"v":1,"tokens":{`,                                  // invalid JSON
-		`{"v":2,"tokens":{}}`,                                // wrong version
-		`{"v":1,"tokens":{"accent":"#fff"}}`,                 // not a custom property
-		`{"v":1,"tokens":{"--x":"url(https://evil/x)"}}`,     // the beacon
-		`{"v":1,"tokens":{"--x":"red;} body{display:none"}}`, // declaration breakout
-		`{"v":1,"tokens":{"--x":"red/*c*/"}}`,                // comment
-		`{"v":1,"tokens":{"--x":"\"quoted\""}}`,              // string breakout
-		`{"v":1,"tokens":{"--x":"@import 'x'"}}`,             // at-rule
+		`{"v":1,"tokens":{`,
+		`{"v":2,"tokens":{}}`,
+		`{"v":1,"tokens":{"accent":"#fff"}}`,
+		`{"v":1,"tokens":{"--x":"url(https://evil/x)"}}`,
+		`{"v":1,"tokens":{"--x":"red;} body{display:none"}}`,
+		`{"v":1,"tokens":{"--x":"red/*c*/"}}`,
+		`{"v":1,"tokens":{"--x":"\"quoted\""}}`,
+		`{"v":1,"tokens":{"--x":"@import 'x'"}}`,
 	} {
 		if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
 			t.Fatal(err)
@@ -62,7 +55,6 @@ func TestUIThemeLoadValidateWatch(t *testing.T) {
 		}
 	}
 
-	// Deletion = an operator statement: compiled defaults again.
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -70,12 +62,10 @@ func TestUIThemeLoadValidateWatch(t *testing.T) {
 		t.Fatal("deleting the file must clear the tokens")
 	}
 
-	// The watcher half: start on the absent file, then let the
-	// operator's write land — the poll must pick it up.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.bgCtx = ctx
-	go a.watchUITheme()
+	t.Cleanup(func() { stopAppBackground(t, a) })
+	if !a.runBackground(a.watchUITheme) {
+		t.Fatal("app refused to start theme watcher")
+	}
 	time.Sleep(150 * time.Millisecond)
 	if err := os.WriteFile(path, []byte(good), 0o644); err != nil {
 		t.Fatal(err)
@@ -90,9 +80,6 @@ func TestUIThemeLoadValidateWatch(t *testing.T) {
 	t.Fatal("watcher never picked up the theme change")
 }
 
-// TestUIThemeValueGrammar pins the allowlist directly: the values a
-// theme legitimately needs pass, and every construct that turns a
-// stylesheet into something other than a stylesheet is refused.
 func TestUIThemeValueGrammar(t *testing.T) {
 	ok := []string{"#0b0f14", "13px", "rgba(255,255,255,.06)", "1.5", "hsl(210,20%,12%)",
 		"'SF Mono'", "0 1px 2px", "calc(100%+2px)", "system-ui"}

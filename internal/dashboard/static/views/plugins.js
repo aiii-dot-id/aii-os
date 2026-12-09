@@ -1,13 +1,17 @@
 import { S } from '../state.js';
+import { renderInto } from '../announce.js';
+import { afterMorph } from '../dom.js';
 import { $, esc, fill, loadingCard } from '../util.js';
 import W from '../strings/settings-permissions.js';
 import { send } from '../ws.js';
 import { saveConfigSection, configFeedbackHTML, savebarHTML, captureForm, restoreForm } from './settings.js';
 import { keyTyping, wireSettingControls } from './plugin-setting.js';
-import { storeHTML, pendingHTML, wireStore, catalogNote, tierWords } from './plugins/catalog.js';
+import { storeHTML, pendingHTML, wireStore, catalogNote, tierWords, pluginButton } from './plugins/catalog.js';
 import { installedHTML, assetCardHTML, framePagesHTML, wireCard } from './plugins/card.js';
 import { storedHTML, wireStored } from './plugins/stored.js';
 import { profilesHTML, wireProfiles, dropRetiredProfileForm, takeConnectRequest } from './plugins/accounts.js';
+import { sandboxCardHTML, wireSandboxCard } from '../sandbox.js';
+import { toolsCardHTML, wireToolsCard } from '../tools.js';
 export { rejectPluginAction } from './plugins/catalog.js';
 export { applyPluginStored } from './plugins/stored.js';
 export { connectPrefill } from './plugins/accounts.js';
@@ -99,22 +103,24 @@ function skipsHTML(skips) {
 
 const nameOf = p => p.title || p.id;
 const managed = new Set();
+const manageID = id => 'manage-' + String(id || '').replace(/[^A-Za-z0-9.-]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
 function pluginsPartHTML(pl) {
   const installed = ((pl && pl.installed) || []).slice().sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base' }));
   const offered = new Map(((pl && pl.catalog) || []).map(e => [e.id, e]));
   const updates = (pl && pl.catalog_updates) || 0;
   const count = fill(updates === 0 ? W.pluginsCountNone : updates === 1 ? W.pluginsCountOne : W.pluginsCount, { installed: installed.length, updates: updates });
-  const rows = installed.map((p, i) => {
+  const rows = installed.map(p => {
     const e = offered.get(p.id), update = !!(e && e.update_available), open = managed.has(p.id);
+    const regionID = manageID(p.id);
     const said = fill(W.pluginSignedBy, { tier: tierWords(p.tier), version: p.version }) +
       (e ? ' · ' + (update ? fill(W.updateOut, { version: e.version }) : W.upToDate) : '');
     return '<li class="permissions__row" data-plugin-row="' + esc(p.id) + '"><span class="permissions__words"><b>' + esc(nameOf(p)) + '</b>' +
       '<span class="permissions__soft">' + esc(said) + '</span></span><div class="permissions__buttons">' +
-      (update ? '<button class="c-button" data-plugin="install:' + esc(p.id) + '">' + esc(fill(W.updateTo, { version: e.version })) + '</button>' : '') +
-      framePagesHTML(p) + '<button class="c-button c-button--quiet" data-manage="' + esc(p.id) + '" aria-expanded="' + open + '" aria-controls="manage-' + i + '">' + esc(W.manage) + '</button></div>' +
-      '<div class="permissions__manage" id="manage-' + i + '" data-manage-of="' + esc(p.id) + '"' + (open ? '' : ' hidden') + '>' +
+      (update ? pluginButton('c-button', 'install', p.id, fill(W.updateTo, { version: e.version }), e.target_sha256 ? { 'target-version': e.version, 'target-sha256': e.target_sha256, 'from-sha256': e.from_sha256 || '' } : null) : '') +
+      framePagesHTML(p) + '<button class="c-button c-button--quiet" data-manage="' + esc(p.id) + '" aria-expanded="' + open + '" aria-controls="' + esc(regionID) + '">' + esc(W.manage) + '</button></div>' +
+      '<div class="permissions__manage" id="' + esc(regionID) + '" data-manage-of="' + esc(p.id) + '"' + (open ? '' : ' hidden') + '>' +
       (p.kind === 'asset' ? assetCardHTML(p) : installedHTML([p])) +
-      '<div class="savebar"><button class="btn sm ghost" data-plugin="uninstall:' + esc(p.id) + '">Uninstall</button></div></div></li>';
+      '<div class="savebar">' + pluginButton('btn sm ghost', 'uninstall', p.id, 'Uninstall') + '</div></div></li>';
   }).join('');
   const refresh = pl && (pl.catalog_url || pl.catalog_dir) ? ' <button class="permissions__act" data-catalog-refresh>' + esc(W.catalogRefresh) + '</button>' : '';
   return '<section class="permissions__part" data-plugins-part aria-labelledby="plugins-h" aria-describedby="plugins-hint">' +
@@ -123,6 +129,14 @@ function pluginsPartHTML(pl) {
     '<p class="permissions__line">' + catalogNote(pl) + refresh + '</p>' +
     (rows ? '<ul class="permissions__rows permissions__rows--plugins">' + rows + '</ul>' : '<p class="permissions__line">' + esc(W.noPlugins) + '</p>') + '</section>';
 }
+
+function pluginToolNote(t) {
+  return t.plugin ? '<br><span class="store-hint">An operation of plugin ' + esc(t.plugin) + ', shown as the identity is given it. ' +
+    'Its author\'s summary is on that plugin\'s card on the Plugins page, whole.</span>' : '';
+}
+const redrawn = () => { if (S.view === 'plugins') renderPlugins(); };
+S.renderSandbox = redrawn;
+S.renderTools = redrawn;
 
 export function renderPlugins() {
   const st = $('plugins-stack');
@@ -133,32 +147,38 @@ export function renderPlugins() {
   takeConnectRequest(c);
   const typing = keyTyping();
   const pl = c && c.plugins;
-  st.innerHTML = configFeedbackHTML() + pluginsPartHTML(pl) + pendingHTML(pl && pl.pending) + storeHTML(pl) + machineHTML(pl && pl.machine) + storedHTML(pl) + profilesHTML(pl) + settingsHTML(c);
-  restoreForm(st, activeForm);
-  if (!st.composeHeard) {
-    st.composeHeard = true;
-    st.addEventListener('compositionstart', () => { st.formComposing = true; });
-    st.addEventListener('compositionend', () => { st.formComposing = false; if (st.formRefreshDue) { st.formRefreshDue = false; renderPlugins(); } });
-  }
-  wireSettingControls(st, { send, rerender: renderPlugins, typing, connect: () => {
-    renderPlugins();
-    const form = st.querySelector('.profile-form');
-    if (form && form.scrollIntoView) form.scrollIntoView({ block: 'nearest' });
-  } });
-  wireProfiles(st);
-  st.querySelectorAll('[data-manage]').forEach(b => { b.onclick = () => {
-    const id = b.dataset.manage, region = st.querySelector('[data-manage-of="' + CSS.escape(id) + '"]');
-    if (managed.has(id)) managed.delete(id); else managed.add(id);
-    b.setAttribute('aria-expanded', String(managed.has(id)));
-    if (region) region.hidden = !managed.has(id);
-  }; });
-  st.querySelectorAll('[data-save]').forEach(btn => { btn.onclick = () => { saveConfigSection(btn.dataset.save); renderPlugins(); }; });
-  st.querySelectorAll('[data-open-section]').forEach(a => {
-    a.onclick = e => { e.preventDefault(); if (S.openSettings) S.openSettings(a.dataset.openSection, 'sp-provider-stt'); };
+  renderInto(st, configFeedbackHTML() + pluginsPartHTML(pl) + pendingHTML(pl && pl.pending) + storeHTML(pl) +
+    (sandboxCardHTML() || loadingCard('sandbox')) + toolsCardHTML(pluginToolNote) +
+    machineHTML(pl && pl.machine) + storedHTML(pl) + profilesHTML(pl) + settingsHTML(c), !st.firstChild);
+  afterMorph(st, () => {
+    restoreForm(st, activeForm);
+    if (!st.composeHeard) {
+      st.composeHeard = true;
+      st.addEventListener('compositionstart', () => { st.formComposing = true; });
+      st.addEventListener('compositionend', () => { st.formComposing = false; if (st.formRefreshDue) { st.formRefreshDue = false; renderPlugins(); } });
+    }
+    wireSettingControls(st, { send, rerender: renderPlugins, typing, connect: () => {
+      renderPlugins();
+      const form = st.querySelector('.profile-form');
+      if (form && form.scrollIntoView) form.scrollIntoView({ block: 'nearest' });
+    } });
+    wireProfiles(st);
+    st.querySelectorAll('[data-manage]').forEach(b => { b.onclick = () => {
+      const id = b.dataset.manage, region = st.querySelector('[data-manage-of="' + CSS.escape(id) + '"]');
+      if (managed.has(id)) managed.delete(id); else managed.add(id);
+      b.setAttribute('aria-expanded', String(managed.has(id)));
+      if (region) region.hidden = !managed.has(id);
+    }; });
+    st.querySelectorAll('[data-save]').forEach(btn => { btn.onclick = () => { saveConfigSection(btn.dataset.save); renderPlugins(); }; });
+    st.querySelectorAll('[data-open-section]').forEach(a => {
+      a.onclick = e => { e.preventDefault(); if (S.openSettings) S.openSettings(a.dataset.openSection, 'sp-provider-stt'); };
+    });
+    st.querySelectorAll('[data-open-frame]').forEach(b => { b.onclick = () => S.go('section:' + b.dataset.openFrame); });
+    wireCard(st);
+    wireSandboxCard(st);
+    wireToolsCard(st);
+    wireStore(st);
+    wireMachine(st);
+    wireStored(st);
   });
-  st.querySelectorAll('[data-open-frame]').forEach(b => { b.onclick = () => S.go('section:' + b.dataset.openFrame); });
-  wireCard(st);
-  wireStore(st);
-  wireMachine(st);
-  wireStored(st);
 }

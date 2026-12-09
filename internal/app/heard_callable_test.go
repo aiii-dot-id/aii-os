@@ -18,8 +18,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// heardReadScript asks for one recall with the given raw arguments, then
-// answers; it keeps what the model was handed back.
 type heardReadScript struct {
 	args   string
 	calls  int
@@ -52,7 +50,7 @@ func TestAHeardReadNamedWithAFoldedDuplicateKeyKeepsItsBoundary(t *testing.T) {
 		if strings.Contains(m.Content, "withheld banking sentence") {
 			t.Fatalf("heard words reached the model from a call that names an unknown argument: %q", m.Content)
 		}
-		refused = refused || strings.Contains(m.Content, "recall does not take SOURCE; nothing ran.")
+		refused = refused || strings.Contains(m.Content, "recall does not take an argument this call gave it; nothing ran.")
 	}
 	if !refused {
 		t.Fatal("the call with a folded duplicate key was not refused naming it")
@@ -101,15 +99,12 @@ func TestTheOperatorReadsTheHeardSpeechTheIdentityCan(t *testing.T) {
 	if older, err := h.HeardSpeech(got.Rows[0].Seq); err != nil || strings.Contains(older, "banking") || !strings.Contains(older, "harbour") {
 		t.Fatalf("the rows before the newest: %q, %v", older, err)
 	}
-	// The sentence the identity is told with every read says who else reads.
+
 	if !strings.Contains(page, "reading delivers nothing to you as a turn. What you read here is recorded whole in your conversation, and your operator can read this history") {
 		t.Fatalf("a read does not tell the identity that it is recorded and that its operator reads the same: %s", page)
 	}
 }
 
-// Exercise the emitted provider contract, response parser and production host
-// dispatcher together. The fake provider models a caller requiring every
-// property; it is not evidence about a remote provider's normalization policy.
 func TestHeardCallableProviderRoundTrip(t *testing.T) {
 	a := newVoiceApp(t)
 	a.toolReg = tools.NewRegistry(t.TempDir(), nil, tools.Timeouts{})
@@ -208,7 +203,7 @@ func TestWhatTheIdentityReadOutlastsAnIgnoreAndIsInTheGrantedHistory(t *testing.
 	if _, err := loop.Run(context.Background(), "system", []llm.Message{{Role: "user", Content: "what was said?"}}); err != nil {
 		t.Fatal(err)
 	}
-	// The speaker turns out to be one the operator ignores.
+
 	a.cfg.Speech.Speakers = SpeakerPolicyConfig{Mode: "ignore", UIDs: []string{uuidA}}
 	a.amendHeard(decodeVoiceFrame(uuidObservation("room", 20, 2, "track-a", uuidA)))
 	a.cfg.Speech.Speakers = SpeakerPolicyConfig{Mode: "all"}
@@ -240,7 +235,7 @@ func TestWhatTheIdentityReadOutlastsAnIgnoreAndIsInTheGrantedHistory(t *testing.
 	if !granted {
 		t.Fatalf("the interactions reader does not hold the recorded heard read: %d rows", len(page.Rows))
 	}
-	// SAFE refuses the buffer to both readers.
+
 	a.retainHeard("room", 3, "words heard later", ve, "delivered", "", nil)
 	a.mode.mu.Lock()
 	a.mode.mode, a.mode.reason = ModeSafe, "test"

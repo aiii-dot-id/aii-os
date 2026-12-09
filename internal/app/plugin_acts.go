@@ -20,7 +20,10 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
+	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
+	"github.com/aiii-dot-id/aii-os/internal/store"
+	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
 const (
@@ -32,18 +35,22 @@ const (
 )
 
 type pendingAct struct {
-	ID        string
-	Plugin    string
-	Tool      string
-	Operation string
-	Summary   string
-	Effects   string
-	Args      map[string]any
-	Digest    string
-	Session   string
-	Finals    []int64
-	Proposed  time.Time
-	Expires   time.Time
+	ID          string
+	Plugin      string
+	Tool        string
+	Operation   string
+	Summary     string
+	Effects     string
+	Args        map[string]any
+	Digest      string
+	Session     string
+	Finals      []int64
+	Proposed    time.Time
+	Expires     time.Time
+	Owner       any
+	Tier        packagefmt.Tier
+	PublisherID string
+	PackageHash string
 }
 
 type pluginActs struct {
@@ -57,20 +64,23 @@ func (p actProposer) Propose(ctx context.Context, prop pluginhost.ActProposal) (
 	return p.a.proposeAct(prop)
 }
 
-func (p actProposer) StandingConfirmation(plugin, operation string) (pluginhost.OperatorAct, bool) {
-	return p.a.standingConfirmation(plugin, operation)
+func (p actProposer) StandingConfirmation(plugin, operation string, subject pluginhost.StandingSubject) (pluginhost.OperatorAct, bool) {
+	return p.a.standingConfirmation(plugin, operation, subject)
 }
 
 func (p actProposer) AdmitOperation(plugin, operation, effects string) error {
 	return p.a.admitOperation(plugin, operation, effects)
 }
 
-func (a *App) standingConfirmation(plugin, operation string) (pluginhost.OperatorAct, bool) {
+func (a *App) standingConfirmation(plugin, operation string, subject pluginhost.StandingSubject) (pluginhost.OperatorAct, bool) {
 	if _, safe := a.SafeMode(); safe {
 		return pluginhost.OperatorAct{}, false
 	}
-	g, ok := a.configSnapshot().Plugins.Grants[plugin]
+	g, ok := a.effectiveGrant(a.configSnapshot(), a.activePlugin(plugin))
 	if !ok || !hasOperation(g.AutoConfirm, operation) {
+		return pluginhost.OperatorAct{}, false
+	}
+	if !a.standingOwnerMatches(plugin, operation, subject) {
 		return pluginhost.OperatorAct{}, false
 	}
 	logsink.Info("act.start", "%s runs %s under the operator's standing confirmation (auto)", plugin, operation)
@@ -78,7 +88,14 @@ func (a *App) standingConfirmation(plugin, operation string) (pluginhost.Operato
 }
 
 func (a *App) admitOperation(plugin, operation, effects string) error {
-	g, ok := a.configSnapshot().Plugins.Grants[plugin]
+	cfg := a.configSnapshot()
+	var g broker.Grant
+	var ok bool
+	if ap := a.activePlugin(plugin); ap != nil {
+		g, ok = a.effectiveGrant(cfg, ap)
+	} else {
+		g, ok = cfg.Plugins.Grants[plugin]
+	}
 	if !ok || !g.ReadOnly {
 		return nil
 	}
@@ -162,14 +179,73 @@ func (r *pluginActs) sweepLocked(now time.Time) {
 	}
 }
 
+func (a *App) dropPendingActs(pluginID string) int {
+	r := &a.acts
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	dropped := 0
+	for id, act := range r.acts {
+		if act.Plugin == pluginID {
+			delete(r.acts, id)
+			dropped++
+		}
+	}
+	return dropped
+}
+
+func (a *App) hasPendingActs(pluginID string) bool {
+	r := &a.acts
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweepLocked(time.Now())
+	for _, act := range r.acts {
+		if act.Plugin == pluginID {
+			return true
+		}
+	}
+	return false
+}
+
+func validStandingSubject(s pluginhost.StandingSubject) bool {
+	if isPlatformRelease(s.Tier, s.PublisherID) {
+		return true
+	}
+	if isCertifiedPublisher(s.Tier, s.PublisherID) {
+		return true
+	}
+	return !s.Tier.PublisherProven() && s.PackageHash != ""
+}
+
+func actMatchesActive(act *pendingAct, ap *pluginhost.ActivePlugin) bool {
+	if act == nil || ap == nil || act.Owner == nil {
+		return false
+	}
+	if act.Owner != any(ap) {
+		return false
+	}
+	if ap.Tier != act.Tier {
+		return false
+	}
+	if isPlatformRelease(ap.Tier, ap.PublisherID) {
+		return isPlatformRelease(act.Tier, act.PublisherID)
+	}
+	if isCertifiedPublisher(ap.Tier, ap.PublisherID) {
+		return act.PublisherID != "" && ap.PublisherID == act.PublisherID
+	}
+	return !ap.Tier.PublisherProven() && act.PackageHash != "" && ap.PackageHash == act.PackageHash
+}
+
 func (a *App) proposeAct(prop pluginhost.ActProposal) (string, error) {
+	if prop.Owner == nil || !validStandingSubject(prop.Subject) {
+		return "", fmt.Errorf("plugin %s: cannot propose %s without a verified activation binding", prop.Plugin, prop.Operation)
+	}
 	raw, digest, err := canonicalArgs(prop.Args)
 	if err != nil {
 		return "", fmt.Errorf("the arguments cannot be recorded: %w", err)
 	}
 	session, finals := actBindings(prop.Args)
 	if session != "" {
-		if a.voiceHandle(session) == nil {
+		if a.usableVoiceHandle(session) == nil {
 			return "", fmt.Errorf("the arguments name session %q, which is not open", session)
 		}
 		for _, seq := range finals {
@@ -195,7 +271,7 @@ func (a *App) proposeAct(prop pluginhost.ActProposal) (string, error) {
 			continue
 		}
 		pending++
-		if act.Operation == prop.Operation && act.Digest == digest {
+		if act.Operation == prop.Operation && act.Digest == digest && act.Owner == prop.Owner {
 			r.mu.Unlock()
 			return act.ID, nil
 		}
@@ -208,9 +284,12 @@ func (a *App) proposeAct(prop pluginhost.ActProposal) (string, error) {
 	for k, v := range prop.Args {
 		args[k] = v
 	}
-	act := &pendingAct{ID: "act-" + hex.EncodeToString(nonce[:]), Plugin: prop.Plugin, Tool: prop.Tool, Operation: prop.Operation,
+	act := &pendingAct{
+		ID: "act-" + hex.EncodeToString(nonce[:]), Plugin: prop.Plugin, Tool: prop.Tool, Operation: prop.Operation,
 		Summary: prop.Summary, Effects: prop.Effects, Args: args, Digest: digest, Session: session, Finals: finals,
-		Proposed: now, Expires: now.Add(actTTL)}
+		Proposed: now, Expires: now.Add(actTTL),
+		Owner: prop.Owner, Tier: prop.Subject.Tier, PublisherID: prop.Subject.PublisherID, PackageHash: prop.Subject.PackageHash,
+	}
 	r.acts[act.ID] = act
 	r.mu.Unlock()
 	logsink.Info("act.decision", "%s proposes %s (%s) — awaiting the operator on the Plugins page (%d bytes of arguments, sha256 %s)", prop.Plugin, prop.Operation, act.ID, len(raw), digest[:12])
@@ -277,6 +356,10 @@ func (a *App) decideAct(ctx context.Context, pluginID, actID string, confirm boo
 		logsink.Info("act.refusal", "the operator DENIED %s of %s (%s)", act.Operation, act.Plugin, act.ID)
 		return a.recordActOutcome(ctx, act, "denied", "")
 	}
+	if !actMatchesActive(act, a.activePlugin(pluginID)) {
+		_ = a.recordActOutcome(ctx, act, "refused", "the plugin that proposed it is no longer active")
+		return fmt.Errorf("act %s belongs to a release of %s that is no longer active; nothing ran", act.ID, pluginID)
+	}
 	return a.runAct(ctx, act, "confirmed")
 }
 
@@ -286,7 +369,17 @@ func (a *App) alwaysAct(ctx context.Context, pluginID, actID string) error {
 		return err
 	}
 	defer a.broadcastActs()
-	werr := a.addAutoConfirm(pluginID, act.Operation)
+	ap := a.activePlugin(pluginID)
+	if ap == nil || !actMatchesActive(act, ap) {
+		_ = a.recordActOutcome(ctx, act, "refused", "the plugin that proposed it is no longer active")
+		return fmt.Errorf("act %s belongs to a release of %s that is no longer active; nothing ran and no standing confirmation was written", act.ID, pluginID)
+	}
+	target, ok := pluginTargetOf(ap)
+	if !ok {
+		_ = a.recordActOutcome(ctx, act, "refused", "the plugin that proposed it has no verified subject")
+		return fmt.Errorf("act %s belongs to a release of %s without a verified subject; nothing ran and no standing confirmation was written", act.ID, pluginID)
+	}
+	werr := a.addAutoConfirmFor(pluginID, act.Operation, target)
 	if errors.Is(werr, errStandingHeld) {
 		werr = nil
 	}
@@ -304,20 +397,61 @@ func (a *App) alwaysAct(ctx context.Context, pluginID, actID string) error {
 
 var errStandingHeld = errors.New("is already confirmed without asking; nothing was changed")
 
-func (a *App) addAutoConfirm(pluginID, operation string) error {
+func (a *App) addAutoConfirmFor(pluginID, operation string, target pluginSubjectTarget) error {
 	published, err := func() (bool, error) {
+		a.ownersMu.Lock()
+		defer a.ownersMu.Unlock()
+		book, berr := a.loadOwnersBookLocked()
+		if berr != nil {
+			return false, berr
+		}
+		if rec := book.Plugins[pluginID]; rec != nil && recordSubject(rec) != "" && recordSubject(rec) != target.Subject {
+			return false, fmt.Errorf("plugin %s changed while recording Always (expected %s, current %s)", pluginID, target.Subject, recordSubject(rec))
+		}
 		a.cfgMu.Lock()
-		defer a.cfgMu.Unlock()
-		g := a.cfg.Plugins.Grants[pluginID]
-		if hasOperation(g.AutoConfirm, operation) {
-			return false, fmt.Errorf("%s of %s %w", operation, pluginID, errStandingHeld)
+		origG := a.cfg.Plugins.Grants[pluginID]
+		rec := book.Plugins[pluginID]
+		existingBound := rec != nil && grantOwnerMatches(rec.GrantOwner, origG, target.Tier, target.PublisherID, target.PackageHash)
+		if existingBound && hasOperation(origG.AutoConfirm, operation) {
+			if so, ok := rec.Standing[operation]; ok && standingOwnerMatchesTarget(so, target) {
+				a.cfgMu.Unlock()
+				return false, fmt.Errorf("%s of %s %w", operation, pluginID, errStandingHeld)
+			}
 		}
 		candidate := *a.cfg
 		grants := copyGrants(candidate.Plugins.Grants)
-		g.AutoConfirm = append(slices.Clone(g.AutoConfirm), operation)
+		var g broker.Grant
+		if existingBound {
+			g = grants[pluginID]
+		}
+		g.AutoConfirm = addOnce(slices.Clone(g.AutoConfirm), operation)
 		grants[pluginID] = g
 		candidate.Plugins.Grants = grants
-		return a.persistLocked(&candidate, saveConfig)
+		pub, perr := a.persistLocked(&candidate, saveConfig)
+		a.cfgMu.Unlock()
+		if !pub {
+			return false, perr
+		}
+		if book.Plugins == nil {
+			book.Plugins = map[string]*store.PluginOwnerRecord{}
+		}
+		if rec == nil {
+			rec = &store.PluginOwnerRecord{}
+			book.Plugins[pluginID] = rec
+		}
+		setRecordDataOwner(rec, target.Tier, target.PublisherID, target.PackageHash)
+		rec.Unowned = false
+		if rec.Standing == nil {
+			rec.Standing = map[string]store.StandingOwner{}
+		}
+		rec.Standing[operation] = standingOwnerFor(target)
+		rec.GrantOwner = grantOwnerFor(target, g)
+		rec.GrantsWithheld = nil
+		clearUpgradeEligibility(book, pluginID)
+		if oerr := a.saveOwnersBookLocked(book); oerr != nil {
+			return true, errors.Join(perr, fmt.Errorf("persist standing confirmation owner: %w", oerr))
+		}
+		return true, perr
 	}()
 	if published {
 		a.publishGrants(a.configSnapshot())
@@ -331,14 +465,21 @@ func (a *App) addAutoConfirm(pluginID, operation string) error {
 func (a *App) revokeAutoConfirm(pluginID, operation string) error {
 	defer a.broadcastActs()
 	published, err := func() (bool, error) {
+		a.ownersMu.Lock()
+		defer a.ownersMu.Unlock()
+		book, berr := a.loadOwnersBookLocked()
+		if berr != nil {
+			return false, berr
+		}
 		a.cfgMu.Lock()
-		defer a.cfgMu.Unlock()
-		g, listed := a.cfg.Plugins.Grants[pluginID]
-		if !listed || !hasOperation(g.AutoConfirm, operation) {
+		origG, listed := a.cfg.Plugins.Grants[pluginID]
+		if !listed || !hasOperation(origG.AutoConfirm, operation) {
+			a.cfgMu.Unlock()
 			return false, fmt.Errorf("%s of %s is not confirmed without asking, so there is nothing to revoke; nothing was changed", operation, pluginID)
 		}
 		candidate := *a.cfg
 		grants := copyGrants(candidate.Plugins.Grants)
+		g := grants[pluginID]
 		g.AutoConfirm = slices.DeleteFunc(slices.Clone(g.AutoConfirm), func(op string) bool { return op == operation })
 		if len(g.AutoConfirm) == 0 {
 			g.AutoConfirm = nil
@@ -352,7 +493,40 @@ func (a *App) revokeAutoConfirm(pluginID, operation string) error {
 			grants = nil
 		}
 		candidate.Plugins.Grants = grants
-		return a.persistLocked(&candidate, saveConfig)
+		pub, perr := a.persistLocked(&candidate, saveConfig)
+		a.cfgMu.Unlock()
+		if !pub {
+			return false, perr
+		}
+		if rec := book.Plugins[pluginID]; rec != nil {
+			dirty := false
+			if _, had := rec.Standing[operation]; had {
+				delete(rec.Standing, operation)
+				if len(rec.Standing) == 0 {
+					rec.Standing = nil
+				}
+				dirty = true
+			}
+			if rec.GrantOwner != nil && !origG.IsAllEmpty() && origG.Digest() == rec.GrantOwner.GrantDigest {
+				if grantEmpty(g) {
+					rec.GrantOwner = nil
+				} else {
+					goCopy := *rec.GrantOwner
+					goCopy.GrantDigest = g.Digest()
+					rec.GrantOwner = &goCopy
+				}
+				dirty = true
+			}
+			if dirty {
+				if ownerRecordEmpty(rec) {
+					delete(book.Plugins, pluginID)
+				}
+				if oerr := a.saveOwnersBookLocked(book); oerr != nil {
+					return true, errors.Join(perr, fmt.Errorf("persist revoked standing confirmation owner: %w", oerr))
+				}
+			}
+		}
+		return true, perr
 	}()
 	if published {
 		a.publishGrants(a.configSnapshot())
@@ -375,7 +549,7 @@ const actAnsweredRefused = "its answer says it refused; what it said is in the a
 
 func (a *App) runAct(ctx context.Context, act *pendingAct, word string) error {
 	if act.Session != "" {
-		if a.voiceHandle(act.Session) == nil {
+		if a.usableVoiceHandle(act.Session) == nil {
 			a.recordActOutcome(ctx, act, "refused", "the session it names has ended")
 			return fmt.Errorf("act %s names session %q, which has ended; nothing ran", act.ID, act.Session)
 		}
@@ -384,8 +558,18 @@ func (a *App) runAct(ctx context.Context, act *pendingAct, word string) error {
 		a.recordActOutcome(ctx, act, "refused", "SAFE holds ("+reason+")")
 		return fmt.Errorf("act %s is %s and this identity is in SAFE (%s); nothing ran", act.ID, effectClassPhrase(act.Effects), reason)
 	}
+	if act.Owner == nil {
+		_ = a.recordActOutcome(ctx, act, "refused", "the act has no activation binding")
+		return fmt.Errorf("act %s has no activation binding; nothing ran", act.ID)
+	}
 	if a.toolReg == nil {
 		return fmt.Errorf("no tool registry; nothing ran")
+	}
+	if t, ok := a.toolReg.Get(act.Tool); ok {
+		if owned, yes := t.(interface{ DispatchOwner() any }); !yes || owned.DispatchOwner() != act.Owner {
+			_ = a.recordActOutcome(ctx, act, "refused", "the plugin that proposed it is no longer active")
+			return fmt.Errorf("act %s belongs to a release of %s that is no longer active; nothing ran", act.ID, act.Plugin)
+		}
 	}
 	if a.store == nil {
 		return fmt.Errorf("no tool recorder; nothing ran")
@@ -396,9 +580,13 @@ func (a *App) runAct(ctx context.Context, act *pendingAct, word string) error {
 	if err := record.RecordToolStart(turn, 1, act.ID, act.Tool, string(raw), ""); err != nil {
 		return fmt.Errorf("record operator act before execution: %w; nothing ran", err)
 	}
+	if a.testBeforeActExecute != nil {
+		a.testBeforeActExecute()
+	}
 	stamp := pluginhost.OperatorAct{ID: act.ID, ConfirmedAt: time.Now()}
 	started := time.Now()
-	res, err := a.toolReg.Execute(pluginhost.WithOperatorAct(ctx, stamp), act.Tool, act.Args)
+	dispatchCtx := tools.WithDispatchOwner(pluginhost.WithOperatorAct(ctx, stamp), act.Owner)
+	res, err := a.toolReg.Execute(dispatchCtx, act.Tool, act.Args)
 	a.emitToolEvent("call", act.Tool, string(raw))
 	failed := err != nil || res.Failed()
 	duration := time.Since(started).Milliseconds()

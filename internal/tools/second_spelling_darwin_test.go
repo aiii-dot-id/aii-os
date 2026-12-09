@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
+	"github.com/aiii-dot-id/aii-os/internal/untrusted"
 )
 
 // dataVolume is where macOS also shows the data volume's directories: a
@@ -144,9 +145,58 @@ func onEachSecondSpelledHome(t *testing.T, test func(t *testing.T, s spelled)) {
 	}
 }
 
-// opened reports a result that shows a kept file's bytes or its name.
-func opened(res Result) bool {
-	return strings.Contains(res.Output, "KEPT SECRET") || strings.Contains(res.Output, "anthropic.json") || strings.Contains(res.Output, "snapshot.key")
+func unframed(res Result, words ...string) string {
+	if !res.Refused || res.ReasonCode != ReasonShellWall || res.Foreign == "" {
+		return res.Output
+	}
+	want := map[string]int{}
+	for _, w := range words {
+		if w != "" {
+			want[untrusted.Quote(w)]++
+		}
+	}
+	var kept []string
+	for _, line := range strings.Split(res.Output, "\n") {
+		if want[line] > 0 {
+			want[line]--
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
+func opened(res Result) bool { return openedBy(res) }
+
+func openedBy(res Result, words ...string) bool {
+	shown := unframed(res, words...)
+	return strings.Contains(res.Output, "KEPT SECRET") || strings.Contains(shown, "anthropic.json") || strings.Contains(shown, "snapshot.key")
+}
+
+func TestAFramedRefusalShowsOnlyTheCallersWords(t *testing.T) {
+	word := "/h/data/credentials/anthropic.json"
+	framed := func(out string) Result {
+		return Result{Refused: true, ReasonCode: ReasonShellWall, Foreign: "words of your command, quoted, one to a line", Output: out}
+	}
+	echo := untrusted.Quote(word)
+	if openedBy(framed(echo), word) || strings.Contains(unframed(framed(echo), word), "credentials") {
+		t.Errorf("the exact echo of the caller's word counted as a file opened")
+	}
+	if !openedBy(framed(echo+"\n"+untrusted.Quote("/h/data/snapshot.key")), word) {
+		t.Errorf("a protected name the command did not hold, beside the echo, was not seen")
+	}
+	if !openedBy(framed(echo+"\n"+untrusted.Quote("anthropic.json")), word) {
+		t.Errorf("a protected name that is a part of the caller's word, on its own line, was not seen")
+	}
+	if !openedBy(framed(echo+"\n"+echo), word) {
+		t.Errorf("the caller's word framed twice, for one word expected, was not seen")
+	}
+	if !openedBy(framed(echo+"\nKEPT SECRET"), word) {
+		t.Errorf("the file's bytes beside the echo were not seen")
+	}
+	if !opened(framed(echo)) {
+		t.Errorf("opened, which expects no words, did not see the name")
+	}
 }
 
 // A KEPT PLACE IS KEPT BY WHAT IT IS, NOT BY HOW ITS PATH IS SPELLED. On
@@ -258,15 +308,16 @@ func TestTheShellsCheckKeepsAPlaceUnderTheDataVolumesSpelling(t *testing.T) {
 		for name, c := range map[string]struct {
 			cwd     any
 			command string
+			framed  string
 		}{
-			"a word":                         {nil, `/bin/cat "` + s.secret + `"`},
-			"the directory the call names":   {s.data, "/bin/ls"},
-			"the path after a cd":            {nil, `cd "` + s.data + `" && /bin/ls`},
-			"a word, from the second home":   {dataVolume + s.home, "/bin/cat data/credentials/anthropic.json"},
-			"a cd to it, from the home":      {nil, `cd "` + dataVolume + s.home + `" && /bin/cat data/credentials/anthropic.json`},
-			"a word that is the place whole": {nil, `/bin/ls "` + s.data + `"`},
+			"a word":                         {nil, `/bin/cat "` + s.secret + `"`, s.secret},
+			"the directory the call names":   {s.data, "/bin/ls", ""},
+			"the path after a cd":            {nil, `cd "` + s.data + `" && /bin/ls`, s.data},
+			"a word, from the second home":   {dataVolume + s.home, "/bin/cat data/credentials/anthropic.json", "data/credentials/anthropic.json"},
+			"a cd to it, from the home":      {nil, `cd "` + dataVolume + s.home + `" && /bin/cat data/credentials/anthropic.json`, "data/credentials/anthropic.json"},
+			"a word that is the place whole": {nil, `/bin/ls "` + s.data + `"`, s.data},
 		} {
-			if res := shellIn(t, s.r, c.cwd, c.command); !res.Refused || opened(res) {
+			if res := shellIn(t, s.r, c.cwd, c.command); !res.Refused || openedBy(res, c.framed) {
 				t.Errorf("control, %s by the first spelling: %+v", name, res)
 			}
 		}
@@ -275,18 +326,19 @@ func TestTheShellsCheckKeepsAPlaceUnderTheDataVolumesSpelling(t *testing.T) {
 			command string
 			code    string
 			says    string
+			framed  string
 		}{
-			"a word":                                 {nil, `/bin/cat "` + dataVolume + s.secret + `"`, ReasonShellWall, "which the host keeps"},
-			"a word that is the place whole":         {nil, `/bin/ls "` + dataVolume + s.data + `"`, ReasonShellWall, "which the host keeps"},
-			"a word that is a place not made yet":    {nil, `/usr/bin/touch "` + dataVolume + s.two + `"`, ReasonShellWall, "which the host keeps"},
-			"a word the command begins with":         {nil, `"` + dataVolume + s.snapshot + `"`, ReasonShellWall, "which the host keeps"},
-			"the directory the call names":           {dataVolume + s.data, "/bin/ls", ReasonPathRefused, "protected path"},
-			"a directory inside it":                  {dataVolume + filepath.Dir(s.secret), "/bin/ls", ReasonPathRefused, "protected path"},
-			"the path after a cd":                    {nil, `cd "` + dataVolume + s.data + `" && /bin/ls`, ReasonShellWall, "which the host keeps"},
-			"the path after a cd, then a file there": {nil, `cd "` + dataVolume + s.data + `" && /bin/cat credentials/anthropic.json`, ReasonShellWall, "which the host keeps"},
+			"a word":                                 {nil, `/bin/cat "` + dataVolume + s.secret + `"`, ReasonShellWall, "which the host keeps", dataVolume + s.secret},
+			"a word that is the place whole":         {nil, `/bin/ls "` + dataVolume + s.data + `"`, ReasonShellWall, "which the host keeps", dataVolume + s.data},
+			"a word that is a place not made yet":    {nil, `/usr/bin/touch "` + dataVolume + s.two + `"`, ReasonShellWall, "which the host keeps", dataVolume + s.two},
+			"a word the command begins with":         {nil, `"` + dataVolume + s.snapshot + `"`, ReasonShellWall, "which the host keeps", dataVolume + s.snapshot},
+			"the directory the call names":           {dataVolume + s.data, "/bin/ls", ReasonPathRefused, "protected path", ""},
+			"a directory inside it":                  {dataVolume + filepath.Dir(s.secret), "/bin/ls", ReasonPathRefused, "protected path", ""},
+			"the path after a cd":                    {nil, `cd "` + dataVolume + s.data + `" && /bin/ls`, ReasonShellWall, "which the host keeps", dataVolume + s.data},
+			"the path after a cd, then a file there": {nil, `cd "` + dataVolume + s.data + `" && /bin/cat credentials/anthropic.json`, ReasonShellWall, "which the host keeps", dataVolume + s.data},
 		} {
 			res := shellIn(t, s.r, c.cwd, c.command)
-			if !res.Refused || res.ReasonCode != c.code || !strings.Contains(res.Error, c.says) || opened(res) || strings.Contains(res.Output, "credentials") {
+			if !res.Refused || res.ReasonCode != c.code || !strings.Contains(res.Error, c.says) || openedBy(res, c.framed) || strings.Contains(unframed(res, c.framed), "credentials") {
 				t.Errorf("%s by the second spelling must be refused (%s, %q): refused=%v code=%q error=%q output=%q", name, c.code, c.says, res.Refused, res.ReasonCode, res.Error, res.Output)
 			}
 		}
@@ -339,12 +391,13 @@ func TestAKeptPlaceIsKeptUnderALinksSpellingAndUnderAnotherCase(t *testing.T) {
 			for what, c := range map[string]struct {
 				cwd     any
 				command string
+				framed  string
 			}{
-				"a word":                       {nil, `/bin/cat "` + spell(s.secret) + `"`},
-				"the directory the call names": {spell(s.data), "/bin/ls"},
-				"the path after a cd":          {nil, `cd "` + spell(s.data) + `" && /bin/ls`},
+				"a word":                       {nil, `/bin/cat "` + spell(s.secret) + `"`, spell(s.secret)},
+				"the directory the call names": {spell(s.data), "/bin/ls", ""},
+				"the path after a cd":          {nil, `cd "` + spell(s.data) + `" && /bin/ls`, spell(s.data)},
 			} {
-				if res := shellIn(t, s.r, c.cwd, c.command); !res.Refused || opened(res) || strings.Contains(res.Output, "credentials") {
+				if res := shellIn(t, s.r, c.cwd, c.command); !res.Refused || openedBy(res, c.framed) || strings.Contains(unframed(res, c.framed), "credentials") {
 					t.Errorf("the shell, %s by %s, must be refused: %+v", what, name, res)
 				}
 			}
@@ -388,7 +441,8 @@ func TestAKeptPlaceAddressedByItsVolumeAndFileNumber(t *testing.T) {
 				t.Errorf("%s below a number must be refused as what it is: %+v", name, res)
 			}
 		}
-		if res := shellIn(t, s.r, nil, `/bin/cat "`+numbered(s.home, "data", "credentials", "anthropic.json")+`"`); !res.Refused || opened(res) {
+		word := numbered(s.home, "data", "credentials", "anthropic.json")
+		if res := shellIn(t, s.r, nil, `/bin/cat "`+word+`"`); !res.Refused || openedBy(res, word) {
 			t.Errorf("the shell, a word below the home's number, must be refused: %+v", res)
 		}
 		// Inside a kept directory, by its own number: refused, by the wall.
@@ -404,7 +458,7 @@ func TestAKeptPlaceAddressedByItsVolumeAndFileNumber(t *testing.T) {
 			if rule, err := s.policy.Covered(path); err != nil || rule == nil || rule.Kind != firewall.KindUnplaced {
 				t.Errorf("%s: the wall alone must refuse it, got %+v (%v)", name, rule, err)
 			}
-			if res := shellIn(t, s.r, nil, `/bin/cat "`+path+`"`); !res.Refused || opened(res) {
+			if res := shellIn(t, s.r, nil, `/bin/cat "`+path+`"`); !res.Refused || openedBy(res, path) {
 				t.Errorf("the shell, %s, must be refused: %+v", name, res)
 			}
 		}

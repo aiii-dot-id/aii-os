@@ -73,7 +73,32 @@ type AlarmResult struct {
 
 	Deferred bool
 
+	Stale bool
+
 	Err error
+}
+
+type alarmDispatchKey struct{}
+
+type alarmDispatchMeta struct {
+	scheduleID string
+}
+
+func WithAlarmDispatch(ctx context.Context, scheduleID string) context.Context {
+	return context.WithValue(ctx, alarmDispatchKey{}, alarmDispatchMeta{scheduleID: scheduleID})
+}
+
+func AlarmDispatchFromContext(ctx context.Context) (scheduleID string, scheduled bool) {
+	m, ok := ctx.Value(alarmDispatchKey{}).(alarmDispatchMeta)
+	if !ok {
+		return "", false
+	}
+	return m.scheduleID, true
+}
+
+type scheduleCASStore interface {
+	UpdateAlarmDeadlineScheduleCAS(alarmID, expectedScheduleID string, expectedDeadline, newDeadline int64) (bool, error)
+	DeleteAlarmScheduleCAS(alarmID, expectedScheduleID string, expectedDeadline int64) (bool, error)
 }
 
 type SetAlarmer interface {
@@ -160,8 +185,9 @@ type TIME struct {
 
 	holdHook func()
 
-	unowned    map[string]bool
-	safeSource func() bool
+	unowned         map[string]bool
+	exhaustedWarned map[exhaustedFiringKey]bool
+	safeSource      func() bool
 
 	safeMarks map[string]safeMark
 
@@ -858,7 +884,7 @@ func (t *TIME) safeFire(ctx context.Context, a rows.Alarm, now int64) (fired boo
 				owner.Name(), a.AlarmID, deadline, r, debug.Stack())
 		}
 	}()
-	firer.OnSafeAlarm(ctx, a.AlarmID, a.Clock, deadline, a.Payload)
+	firer.OnSafeAlarm(WithAlarmDispatch(ctx, a.ScheduleID), a.AlarmID, a.Clock, deadline, a.Payload)
 	if next != safeNever && a.Clock == "wall" {
 		t.signalResched()
 	}
@@ -910,6 +936,28 @@ func declinedRetryAfterMS(clock string) int64 {
 	return int64(pendingDispatchRetryAfter / time.Millisecond)
 }
 
+type exhaustedFiringKey struct {
+	owner      string
+	alarmID    string
+	deadline   int64
+	scheduleID string
+}
+
+func (t *TIME) warnExhaustedOnce(alarm rows.Alarm) {
+	key := exhaustedFiringKey{owner: alarm.OwnerName, alarmID: alarm.AlarmID, deadline: alarm.Deadline, scheduleID: alarm.ScheduleID}
+	t.mu.Lock()
+	if t.exhaustedWarned == nil {
+		t.exhaustedWarned = map[exhaustedFiringKey]bool{}
+	}
+	said := t.exhaustedWarned[key]
+	t.exhaustedWarned[key] = true
+	t.mu.Unlock()
+	if !said {
+		logsink.Warn("time.refusal", "alarm %s (owner %s, deadline %d) exhausted 3 consumed claims — not re-enqueued (unsettled alarm and terminal FAILED queue row preserved; reschedule or clear failed state after fixing the owner)",
+			alarm.AlarmID, alarm.OwnerName, alarm.Deadline)
+	}
+}
+
 func (t *TIME) dispatchAlarm(ctx context.Context, alarm rows.Alarm) {
 
 	t.mu.Lock()
@@ -940,6 +988,10 @@ func (t *TIME) dispatchAlarm(ctx context.Context, alarm rows.Alarm) {
 	if enq != nil {
 
 		if err := enq.EnqueueAlarm(alarm, token); err != nil {
+			if errors.Is(err, rows.ErrWorkExhausted) {
+				t.warnExhaustedOnce(alarm)
+				return
+			}
 			logsink.Warn("time.error", "alarm %s enqueue failed (row preserved for retry): %v", alarm.AlarmID, err)
 		}
 		return
@@ -993,12 +1045,22 @@ func (t *TIME) applyTransitions(alarm rows.Alarm, result AlarmResult, token uint
 	}
 
 	switch {
+	case result.Stale:
+		logsink.Debug("time.refusal", "alarm %s stale firing (schedule removed or replaced before commit) — transition skipped", alarm.AlarmID)
 	case result.Accepted && alarm.RepeatEvery != nil:
 		return t.applyCAS(alarm, currentClock+*alarm.RepeatEvery)
 	case result.Accepted && result.NextDeadline != nil:
 		return t.applyCAS(alarm, *result.NextDeadline)
 	case result.Accepted:
-		ok, err := t.store.DeleteAlarmCAS(alarm.AlarmID, alarm.Deadline)
+		var (
+			ok  bool
+			err error
+		)
+		if sc, has := t.store.(scheduleCASStore); has {
+			ok, err = sc.DeleteAlarmScheduleCAS(alarm.AlarmID, alarm.ScheduleID, alarm.Deadline)
+		} else {
+			ok, err = t.store.DeleteAlarmCAS(alarm.AlarmID, alarm.Deadline)
+		}
 		if err != nil {
 			return fmt.Errorf("alarm %s delete failed (the alarm is still due and will fire again): %w", alarm.AlarmID, err)
 		}
@@ -1139,7 +1201,7 @@ func (t *TIME) invokeOwner(ctx context.Context, owner AlarmOwner, alarm rows.Ala
 			obs(owner.Name(), alarm.AlarmID, result.Accepted)
 		}
 	}()
-	return owner.OnAlarm(ctx, alarm.AlarmID, alarm.Clock, alarm.Deadline, alarm.Payload)
+	return owner.OnAlarm(WithAlarmDispatch(ctx, alarm.ScheduleID), alarm.AlarmID, alarm.Clock, alarm.Deadline, alarm.Payload)
 }
 
 func (t *TIME) SetFireObserver(fn func(owner, alarmID string, accepted bool)) {
@@ -1149,7 +1211,15 @@ func (t *TIME) SetFireObserver(fn func(owner, alarmID string, accepted bool)) {
 }
 
 func (t *TIME) applyCAS(alarm rows.Alarm, newDeadline int64) error {
-	ok, err := t.store.UpdateAlarmDeadlineCAS(alarm.AlarmID, alarm.Deadline, newDeadline)
+	var (
+		ok  bool
+		err error
+	)
+	if sc, has := t.store.(scheduleCASStore); has {
+		ok, err = sc.UpdateAlarmDeadlineScheduleCAS(alarm.AlarmID, alarm.ScheduleID, alarm.Deadline, newDeadline)
+	} else {
+		ok, err = t.store.UpdateAlarmDeadlineCAS(alarm.AlarmID, alarm.Deadline, newDeadline)
+	}
 	if err != nil {
 		return fmt.Errorf("alarm %s reschedule failed (the old deadline stands and will fire again): %w", alarm.AlarmID, err)
 	}

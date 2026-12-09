@@ -37,6 +37,8 @@ type Identity struct {
 	RealPath string `json:"real_path"`
 	Name     string `json:"name,omitempty"`
 
+	Birth string `json:"birth"`
+
 	Registered bool `json:"registered"`
 
 	Running bool `json:"running"`
@@ -72,6 +74,7 @@ type Stay struct {
 	Path     string `json:"path,omitempty"`
 	RealPath string `json:"real_path,omitempty"`
 	Name     string `json:"name,omitempty"`
+	Birth    string `json:"birth,omitempty"`
 	Why      string `json:"why"`
 }
 

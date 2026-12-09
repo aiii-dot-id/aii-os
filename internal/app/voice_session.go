@@ -122,11 +122,22 @@ type voiceHandle struct {
 	b    *audio.Binding
 	done <-chan struct{}
 
+	ended <-chan struct{}
+	drv   *pluginhost.VoiceSession
+
+	notice *voiceNotice
+
+	outcome *pluginhost.InstanceOutcome
+
 	engine *pluginhost.ActivePlugin
 
 	speaks string
 
 	gen atomic.Uint64
+
+	speechGen atomic.Uint64
+
+	speechForgotten bool
 
 	work sync.WaitGroup
 
@@ -152,12 +163,19 @@ type voiceHandle struct {
 	closing atomic.Bool
 
 	closeAsked atomic.Int64
+	askMu      sync.Mutex
+	askPending int
+	askTaken   bool
+
+	safeAborted atomic.Bool
 
 	drained     chan struct{}
 	drainedOnce sync.Once
 
 	fallback atomic.Pointer[takenOver]
 	hush     func(why string)
+
+	bg func(func()) bool
 
 	heldMu   sync.Mutex
 	held     map[int64]*heldFinal
@@ -176,6 +194,81 @@ type takenOver struct {
 const replyNotSpokenOutcome = "reply delivered as text: replies are not spoken in this mode"
 
 func (h *voiceHandle) supersede() { h.gen.Add(1) }
+
+func (h *voiceHandle) speechHeard() {
+	h.noteSpeechGen(h.gen.Load() + 1)
+	voiceSpeechBetween(h)
+	h.gen.Add(1)
+}
+
+func (h *voiceHandle) noteSpeechGen(g uint64) {
+	for {
+		old := h.speechGen.Load()
+		if old >= g || h.speechGen.CompareAndSwap(old, g) {
+			return
+		}
+	}
+}
+
+func (h *voiceHandle) over() <-chan struct{} {
+	if h.ended != nil {
+		return h.ended
+	}
+	return h.done
+}
+
+func (h *voiceHandle) usable() bool {
+	select {
+	case <-h.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (a *App) pageLiveSession(heard string) (*voiceHandle, []string) {
+	if a.voicePageLive == nil {
+		return nil, nil
+	}
+	id, later := a.voicePageLive(heard)
+	if id == "" || id == heard {
+		return nil, nil
+	}
+	return a.usableVoiceHandle(id), later
+}
+
+func (a *App) overtakenOnPage(heard string, gen uint64, later []string) string {
+	if a.speechGenOf(heard) > gen {
+		return "words heard on its own session after it took its place"
+	}
+	for _, id := range later {
+		if a.speechGenOf(id) != 0 {
+			return "words heard on a later session of its page took its place"
+		}
+	}
+	return ""
+}
+
+func (a *App) forgetVoiceSessions(ids []string) {
+	a.speechMarks.forget(ids, a.voiceHandle)
+}
+
+func (a *App) speechGenOf(id string) uint64 {
+	if h := a.voiceHandle(id); h != nil {
+		return h.speechGen.Load()
+	}
+	if g, ok := a.speechMarks.of(id); ok {
+		return g
+	}
+	return 0
+}
+
+func (a *App) usableVoiceHandle(id string) *voiceHandle {
+	if h := a.voiceHandle(id); h != nil && h.usable() {
+		return h
+	}
+	return nil
+}
 
 type replyVerdict int
 
@@ -225,30 +318,69 @@ func (h *voiceHandle) Finish(ctx context.Context, endSample int64) error {
 }
 
 func (h *voiceHandle) Close(ctx context.Context, mode string) error {
-	h.admit.Lock()
-	h.supersede()
 	h.closing.Store(true)
-	h.admit.Unlock()
-	if mode == "abort" {
-		h.hushNow("the session was aborted")
+	var owned func()
+	settle := func(f func()) {
+		if !h.background(f) {
+			owned = f
+		}
+	}
+	hush := func() { h.hushNow("the session was aborted") }
+	if h.admit.TryLock() {
+
+		h.supersede()
+		h.admit.Unlock()
+		if mode == "abort" {
+			settle(hush)
+		}
+	} else {
+		settle(func() {
+			h.admit.Lock()
+			h.supersede()
+			h.admit.Unlock()
+			if mode == "abort" {
+				hush()
+			}
+		})
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.v.ControlBound())
 	defer cancel()
-	return engineUnavailable(h.askClose(ctx, mode, "operator"))
+	err := engineUnavailable(h.askClose(ctx, mode, "operator"))
+	if owned != nil {
+		owned()
+	}
+	return err
+}
+
+func (h *voiceHandle) background(f func()) bool {
+	if h.bg == nil {
+		go f()
+		return true
+	}
+	return h.bg(f)
 }
 
 func (h *voiceHandle) askClose(ctx context.Context, mode, reason string) error {
+	h.askMu.Lock()
 	h.closeAsked.CompareAndSwap(0, time.Now().UnixNano())
+	h.askPending++
+	h.askMu.Unlock()
 	err := h.v.CloseFor(ctx, h.id, mode, reason)
-	if err != nil {
+	h.askMu.Lock()
+	h.askPending--
+	if err == nil {
+		h.askTaken = true
+	}
+	if h.askPending == 0 && !h.askTaken {
 		h.closeAsked.Store(0)
 	}
+	h.askMu.Unlock()
 	return err
 }
 
 func (h *voiceHandle) Interrupt(ctx context.Context) error {
 	h.admit.Lock()
-	h.supersede()
+	h.speechHeard()
 	synthID := h.loadInflight().id
 	h.admit.Unlock()
 	h.hushNow("the operator spoke")
@@ -325,8 +457,22 @@ func (a *App) admitReply(ctx context.Context, sessionID string, gen uint64, repl
 
 	superseded := func(why string) { report(why, true) }
 	if h = a.voiceHandle(sessionID); h == nil {
-		refuse("the session ended before its reply")
-		return replySuperseded, ""
+
+		live, later := a.pageLiveSession(sessionID)
+		if live == nil {
+			refuse("the session ended before its reply")
+			return replySuperseded, ""
+		}
+
+		liveGen := live.gen.Load()
+		voicePageRebound(live)
+		if why := a.overtakenOnPage(sessionID, gen, later); why != "" {
+			superseded(why)
+			return replySuperseded, ""
+		}
+		voicePageAdmitting(live)
+		logsink.Info("voice.decision", "reply for session %s goes to %s, the session its page holds live now", sessionID, live.id)
+		h, sessionID, gen = live, live.id, liveGen
 	}
 	textOnly := func() replyVerdict {
 		trace.end(replyNotSpokenOutcome)
@@ -703,7 +849,7 @@ func (a *App) noteReplyOutcome(sessionID, outcome string) {
 }
 
 func (a *App) voiceInputFinished(sessionID string) {
-	h := a.voiceHandle(sessionID)
+	h := a.usableVoiceHandle(sessionID)
 	if h == nil {
 		return
 	}
@@ -736,8 +882,26 @@ func (a *App) voiceDrainAfterInput(ctx context.Context, h *voiceHandle) {
 	defer cancel()
 	if cerr := h.askClose(dctx, "drain", outcome); cerr != nil {
 		logsink.Warn("voice.error", "drain-close after the input's completion refused on %s: %v", h.id, cerr)
-		a.fanVoiceEvent(dashboard.VoiceEvent{SessionID: h.id, Type: "drain_refused", Reason: cerr.Error()})
+		a.fanVoiceEvent(dashboard.VoiceEvent{SessionID: h.id, Type: "drain_refused", Reason: drainRefusedWords(cerr)})
 	}
+}
+
+func drainRefusedWords(err error) string {
+	switch {
+	case pluginhost.IsSessionRefused(err):
+		return "the engine refused the drain"
+	case pluginhost.IsAdmissionUnknown(err):
+		return "the engine did not answer the drain, so whether it took it is not known"
+	case errors.Is(err, pluginhost.ErrNotAdmitted), errors.Is(err, pluginhost.ErrSessionDead):
+		return "the drain did not reach the engine"
+	case errors.Is(err, pluginhost.ErrStaleSession):
+
+		return "the drain was not sent: the session had changed"
+	case errors.Is(err, pluginhost.ErrStaleReply):
+
+		return "the session changed before the host could apply the engine's answer, and the host set it aside"
+	}
+	return "the host did not send the drain to the engine"
 }
 
 func (h *voiceHandle) markDrained() {
@@ -758,11 +922,11 @@ func (a *App) voiceGen(sessionID string) uint64 {
 func (a *App) voiceObserved(ev voiceFrame) {
 	switch ev.Type {
 	case pluginhost.EventSpeechStart, pluginhost.EventInterruptionRequested:
-		if h := a.voiceHandle(ev.SessionID); h != nil {
+		if h := a.usableVoiceHandle(ev.SessionID); h != nil {
 			if ev.Type == pluginhost.EventInterruptionRequested && h.fenceEcho(ev) {
 				return
 			}
-			h.supersede()
+			h.speechHeard()
 			if ev.Type == pluginhost.EventSpeechStart {
 
 				if synthID := h.loadInflight().id; synthID != "" {
@@ -835,7 +999,16 @@ func (a *App) OpenVoiceSession(ctx context.Context, inputID, outputID, mode stri
 	}
 	id := "vs-" + nonce
 
-	a.noteVoiceOpened(id, v)
+	dashboard.VoiceOpening(ctx, id)
+
+	notice := a.noteVoiceOpened(id, v)
+
+	watched := false
+	defer func() {
+		if !watched {
+			a.retireVoiceNotice(id, notice)
+		}
+	}()
 	var b *audio.Binding
 
 	if inputID != "" || dashboard.OperatorGesture(ctx) {
@@ -866,8 +1039,60 @@ func (a *App) OpenVoiceSession(ctx context.Context, inputID, outputID, mode stri
 		a.voiceModes.Store(id, false)
 	}
 	a.ensureVoiceObserver(ap, v)
+	args := voiceOpenArgs(mode, b.HasInput(), processing)
+	openErr := voiceEngineOpen(v, ctx, id, b, args)
+
+	outcome := v.OutcomeFor(id)
+	a.noteOutcome(id, outcome)
+	voiceOpenHeld(id)
+	if err := openErr; err != nil {
+
+		a.voicePending.Delete(id)
+		a.voiceModes.Delete(id)
+		var formatRefused *pluginhost.FormatRefusedError
+		admittedRefused := errors.As(err, &formatRefused)
+		if (pluginhost.IsAdmissionUnknown(err) || admittedRefused) && outcome != nil {
+
+			done, ended := v.Done(), v.PinReleased()
+			what := "its admission unknown"
+			if admittedRefused {
+				what = "admitted, its formats refused"
+			}
+			watched = true
+			a.engines.start("the end of voice open "+id+", "+what, func() {
+				<-done
+				a.sayHostFault(id, outcome, notice)
+				a.sayEngineFailure(id, outcome, notice)
+				<-ended
+				a.sayHostFault(id, outcome, notice)
+				a.sayEngineFailure(id, outcome, notice)
+				a.retireVoiceNotice(id, notice)
+			})
+		}
+		if admittedRefused {
+
+			logsink.Warn("voice.refusal", "session %s: the engine admitted it and the host refused it: %v", id, err)
+			return nil, fmt.Errorf("the speech engine admitted the session and the host refused it: %s", hostFaultWords(pluginhost.FaultFormat))
+		}
+		return nil, engineOpenFailed(err)
+	}
+	h := &voiceHandle{id: id, v: v, b: b, done: v.Done(), ended: v.PinReleased(), drv: v, outcome: outcome, notice: notice, engine: ap, drained: make(chan struct{})}
+	if b.HasInput() {
+		h.speaks = strings.TrimSpace(chosen.TTS.Provider)
+	}
+	h.hush = func(why string) { a.hushFallback(h, why) }
+	h.bg = a.runBackground
+
+	a.voiceSessions.Store(id, h)
+	a.adoptPendingSettings(h)
+	watched = true
+	a.watchSessionEnd(h)
+	return h, nil
+}
+
+func voiceOpenArgs(mode string, hasInput bool, processing *dashboard.CaptureProcessing) map[string]any {
 	args := map[string]any{"mode": mode}
-	if b.HasInput() && processing != nil {
+	if hasInput && processing != nil {
 		if len(processing.ChannelRoles) != 0 {
 			args["capture_channel_roles"] = append([]string(nil), processing.ChannelRoles...)
 		}
@@ -882,29 +1107,45 @@ func (a *App) OpenVoiceSession(ctx context.Context, inputID, outputID, mode stri
 		}
 		args["capture_processing"] = reported
 	}
-	if err := voiceEngineOpen(v, ctx, id, b, args); err != nil {
-
-		a.voicePending.Delete(id)
-		a.voiceModes.Delete(id)
-		return nil, engineOpenFailed(err)
-	}
-	h := &voiceHandle{id: id, v: v, b: b, done: v.Done(), engine: ap, drained: make(chan struct{})}
-	if b.HasInput() {
-		h.speaks = strings.TrimSpace(chosen.TTS.Provider)
-	}
-	h.hush = func(why string) { a.hushFallback(h, why) }
-
-	a.voiceSessions.Store(id, h)
-	a.adoptPendingSettings(h)
-	a.watchSessionEnd(h)
-	return h, nil
+	return args
 }
 
 func (a *App) watchSessionEnd(h *voiceHandle) {
 	a.engines.start("the end of voice session "+h.id, func() {
 		<-h.done
+		voiceEndHeld(h)
+
+		a.voiceSessionUnusable(h)
+		a.abortForHostFault(h)
+		a.sayHostFault(h.id, h.outcome, h.notice)
+		a.sayEngineFailure(h.id, h.outcome, h.notice)
+		<-h.over()
+
+		a.sayHostFault(h.id, h.outcome, h.notice)
+		a.sayEngineFailure(h.id, h.outcome, h.notice)
 		a.voiceSessionEnded(h)
+		a.retireVoiceNotice(h.id, h.notice)
 	})
+}
+
+func (a *App) abortForHostFault(h *voiceHandle) {
+	v := h.drv
+	if v == nil || !v.IsOpen() || !v.Alive() || h.safeAborted.Load() {
+		return
+	}
+	select {
+	case <-h.ended:
+		return
+	default:
+	}
+	why := v.FaultReason()
+	ctx, cancel := context.WithTimeout(a.lifetime(), safeAbortBound)
+	defer cancel()
+	if err := h.askClose(ctx, "abort", "host fault: "+why); err != nil {
+		logsink.Warn("voice.error", "session %s: the host can no longer trust it (%s), and the engine did not take its abort: %v; it is held until the engine ends it or its child is reaped", h.id, why, err)
+		return
+	}
+	logsink.Warn("voice.session", "session %s: the host can no longer trust it (%s); the engine was asked to abort it, and it is held until the engine says it is over", h.id, why)
 }
 
 type openTurn struct {
@@ -979,6 +1220,23 @@ func (a *App) sessionsOn(ap *pluginhost.ActivePlugin) []*voiceHandle {
 	return out
 }
 
+func (a *App) holdsSessionOn(v *pluginhost.VoiceSession) bool {
+	held := false
+	a.voiceSessions.Range(func(_, val any) bool {
+		h := val.(*voiceHandle)
+		if h.drv == nil || h.drv != v {
+			return true
+		}
+		select {
+		case <-h.over():
+		default:
+			held = true
+		}
+		return !held
+	})
+	return held
+}
+
 const voiceOutputMode = "output"
 
 func (a *App) voiceOutputSession(on *pluginhost.ActivePlugin) *voiceHandle {
@@ -1028,7 +1286,7 @@ func awaitVoiceEnd(ctx context.Context, h *voiceHandle, bound time.Duration) err
 	t := time.NewTimer(left)
 	defer t.Stop()
 	select {
-	case <-h.done:
+	case <-h.over():
 	case <-t.C:
 		logsink.Warn("voice.session", "session %s was asked to end and had not within %s; the open that waited for it goes to the engine", h.id, bound)
 	case <-ctx.Done():
@@ -1119,44 +1377,103 @@ func (a *App) voiceSpeakerCarried() string {
 }
 
 func (a *App) voiceSessionEnded(h *voiceHandle) {
+	a.voiceSessionUnusable(h)
+	a.speechMarks.ended(h)
+	a.voiceSessions.Delete(h.id)
+}
+
+func (a *App) voiceSessionUnusable(h *voiceHandle) {
 	h.supersede()
 	h.closing.Store(true)
 	h.loadInflight().trace.end("the session ended before any frame of its synthesis reached the sink")
 	a.withholdHeld(h, "the session ended before the speaker was decided")
 	h.markDrained()
-	a.voiceSessions.Delete(h.id)
-	a.voiceModes.Delete(h.id)
+	a.keepEndedMode(h.id)
 	a.voicePending.Delete(h.id)
 	a.forgetPendingObservations(h.id)
 }
 
+func (a *App) keepEndedMode(id string) {
+	if m, ok := a.voiceModes.Load(id); ok {
+		answer, _ := m.(bool)
+		a.voiceObsMu.Lock()
+		if _, opened := a.voiceOpened[id]; opened {
+			if a.voiceEndedModes == nil {
+				a.voiceEndedModes = map[string]bool{}
+			}
+			a.voiceEndedModes[id] = answer
+		}
+		a.voiceObsMu.Unlock()
+	}
+	a.voiceModes.Delete(id)
+}
+
+func (a *App) sessionAnswers(id string) bool {
+	if m, ok := a.voiceModes.Load(id); ok {
+		answer, _ := m.(bool)
+		return answer
+	}
+	a.voiceObsMu.Lock()
+	defer a.voiceObsMu.Unlock()
+	return a.voiceEndedModes[id]
+}
+
+const safeAbortBound = 10 * time.Second
+
 func (a *App) abortVoiceSessionsUnderSafe(reason string) {
 	a.voiceSessions.Range(func(_, val any) bool {
 		h := val.(*voiceHandle)
-		if h.b.Contained && !h.b.Remote {
-			return true
-		}
 		select {
 		case <-h.done:
+
 			return true
 		default:
 		}
+		if !h.safeAborted.CompareAndSwap(false, true) {
+			return true
+		}
 
 		a.engines.start("the SAFE abort of session "+h.id, func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), safeAbortBound)
 			defer cancel()
-			h.admit.Lock()
-			h.supersede()
-			h.closing.Store(true)
-			h.admit.Unlock()
-			if err := h.askClose(ctx, "abort", "SAFE: "+reason); err != nil {
-				logsink.Error("voice.error", "SAFE could not abort session %s (%s → %s): %v", h.id, h.b.InputID, h.b.OutputID, err)
-				return
-			}
-			logsink.Warn("voice.session", "SAFE aborted session %s (%s → %s): no audio leaves the host while SAFE holds (%s)", h.id, h.b.InputID, h.b.OutputID, reason)
+			a.abortSessionForSafe(ctx, h, reason)
 		})
 		return true
 	})
+}
+
+func (a *App) abortSessionForSafe(ctx context.Context, h *voiceHandle, reason string) {
+	h.admit.Lock()
+	h.supersede()
+	h.closing.Store(true)
+	h.admit.Unlock()
+	if err := h.askClose(ctx, "abort", "SAFE: "+reason); err != nil {
+		logsink.Error("voice.error", "SAFE could not abort session %s (%s → %s): %v", h.id, h.b.InputID, h.b.OutputID, err)
+		return
+	}
+	logsink.Warn("voice.session", "SAFE aborted session %s (%s → %s): in SAFE no plugin engine serves a conversation (%s)", h.id, h.b.InputID, h.b.OutputID, reason)
+}
+
+func (a *App) endSessionsForSafe(ctx context.Context, ap *pluginhost.ActivePlugin, reason string) {
+	open := a.sessionsOn(ap)
+	if len(open) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, safeAbortBound)
+	defer cancel()
+	for _, h := range open {
+		if h.safeAborted.CompareAndSwap(false, true) {
+			a.abortSessionForSafe(ctx, h, reason)
+		}
+	}
+	for _, h := range open {
+		select {
+		case <-h.done:
+		case <-ctx.Done():
+			logsink.Warn("voice.session", "SAFE: session %s on %s did not end within %s of being asked; its engine is stopped with it open", h.id, ap.ID, safeAbortBound)
+			return
+		}
+	}
 }
 
 func (a *App) ensureVoiceObserver(ap *pluginhost.ActivePlugin, v *pluginhost.VoiceSession) {
@@ -1206,6 +1523,10 @@ func (a *App) observeEngine(ap *pluginhost.ActivePlugin, v *pluginhost.VoiceSess
 				continue
 			}
 			_, safe := a.SafeMode()
+			if _, faulted := a.sessionFaulted(ev.SessionID); faulted && !safe && ev.Type == pluginhost.EventTranscriptPartial {
+				a.speakerWithheldPartials.Add(1)
+				continue
+			}
 			if ve, ok := a.voicePageEvent(decodeVoiceFrame(ev), safe); ok {
 				enqueue(ve)
 			}
@@ -1218,9 +1539,12 @@ func (a *App) observeEngine(ap *pluginhost.ActivePlugin, v *pluginhost.VoiceSess
 
 	close(fan)
 	<-fanDone
+
 	term := dashboard.VoiceEvent{Type: "closed"}
-	if v.Faulted() {
-		term.Type, term.Reason = "failed", v.FaultReason()
+	if why, failed := v.EngineFailure(); failed {
+		term.Type, term.Reason = "failed", why
+	} else if v.Faulted() {
+		term.Type, term.Reason = "host_fault", hostFaultWords(v.HostFaultKind())
 	}
 	a.fanVoiceEvent(term)
 	a.voiceObsMu.Lock()
@@ -1229,6 +1553,9 @@ func (a *App) observeEngine(ap *pluginhost.ActivePlugin, v *pluginhost.VoiceSess
 	for id, on := range a.voiceOpened {
 		if on == v {
 			delete(a.voiceOpened, id)
+			delete(a.voiceEndedModes, id)
+			delete(a.voiceOutcomes, id)
+			delete(a.voiceNotices, id)
 		}
 	}
 	a.voiceObsMu.Unlock()
@@ -1252,10 +1579,11 @@ type voiceStep struct {
 func (a *App) voiceEngineEvent(ap *pluginhost.ActivePlugin, raw pluginhost.Event, enqueue func(dashboard.VoiceEvent)) {
 
 	s := &voiceStep{ap: ap, ev: decodeVoiceFrame(raw), enqueue: enqueue}
-	if a.withheldAtTheDoor(s) || a.heardOnASessionNotOpenedHere(s) || !a.ownedObservation(s) || a.heardWithNoInput(s) {
+
+	s.reason, s.safe = a.SafeMode()
+	if a.withheldAtTheDoor(s) || a.heardOnASessionNotOpenedHere(s) || !a.ownedObservation(s) || a.heardWithNoInput(s) || a.heardAfterAHostFault(s) {
 		return
 	}
-	s.reason, s.safe = a.SafeMode()
 	s.pol = a.speakerPolicyNow()
 	s.hold = a.holdsForSpeaker(s)
 	if a.toThePage(s) {
@@ -1302,13 +1630,21 @@ func (a *App) ownedObservation(s *voiceStep) bool {
 	return true
 }
 
-func (a *App) noteVoiceOpened(id string, v *pluginhost.VoiceSession) {
+func (a *App) noteVoiceOpened(id string, v *pluginhost.VoiceSession) *voiceNotice {
 	a.voiceObsMu.Lock()
 	defer a.voiceObsMu.Unlock()
 	if a.voiceOpened == nil {
 		a.voiceOpened = map[string]*pluginhost.VoiceSession{}
 	}
 	a.voiceOpened[id] = v
+	if a.voiceNotices == nil {
+		a.voiceNotices = map[string]*voiceNotice{}
+	}
+	if a.voiceNotices[id] == nil {
+		a.voiceNotices[id] = &voiceNotice{}
+	}
+
+	return a.voiceNotices[id]
 }
 
 func (a *App) openedHere(id string) bool {
@@ -1335,6 +1671,173 @@ func (a *App) heardOnASessionNotOpenedHere(s *voiceStep) bool {
 	}
 	logsink.Warn("voice.refusal", "%s sent a %s on session %q, which this application did not open — the words reach no page, record or turn", engine, ev.Type, ev.SessionID)
 	return true
+}
+
+func (a *App) heardAfterAHostFault(s *voiceStep) bool {
+	ev := s.ev
+	if ev.Type != pluginhost.EventTranscriptFinal && ev.Type != pluginhost.EventTranscriptPartial {
+		return false
+	}
+	if s.safe {
+		return false
+	}
+	o := a.sessionOutcome(ev.SessionID)
+	why, faulted := o.HostFault()
+	if !faulted {
+		return false
+	}
+	if ev.Type == pluginhost.EventTranscriptPartial {
+		a.speakerWithheldPartials.Add(1)
+		return true
+	}
+
+	kind, _ := o.HostFaultKind()
+	reason := "the host can no longer trust the session (" + hostFaultWords(kind) + "); no words admitted"
+	ve, _ := voiceEventFor(ev, false)
+	a.retainHeard(ev.SessionID, ev.Sequence, ev.body.Text, ve, "withheld", reason, nil)
+	a.speakerWithheldFinals.Add(1)
+	a.noteReplyOutcome(ev.SessionID, "withheld after a host fault, no reply")
+	logsink.Warn("voice.refusal", "session %s: final %d heard after the host faulted the session (%s) is withheld: kept as heard context, no page, model or turn", ev.SessionID, ev.Sequence, why)
+	s.enqueue(dashboard.VoiceEvent{SessionID: ev.SessionID, Sequence: ev.Sequence, Type: "transcript_withheld", Reason: reason})
+	return true
+}
+
+func (a *App) sessionFaulted(id string) (string, bool) {
+	return a.sessionOutcome(id).HostFault()
+}
+
+func (a *App) sessionOutcome(id string) *pluginhost.InstanceOutcome {
+	if id == "" {
+		return nil
+	}
+	a.voiceObsMu.Lock()
+	o, v := a.voiceOutcomes[id], a.voiceOpened[id]
+	a.voiceObsMu.Unlock()
+	if o == nil {
+		if h := a.voiceHandle(id); h != nil {
+			o = h.outcome
+		}
+	}
+	if o == nil && v != nil {
+
+		o = v.OutcomeFor(id)
+	}
+	return o
+}
+
+func (a *App) noteOutcome(id string, o *pluginhost.InstanceOutcome) {
+	if o == nil {
+		return
+	}
+	a.voiceObsMu.Lock()
+	defer a.voiceObsMu.Unlock()
+	if _, opened := a.voiceOpened[id]; !opened {
+		return
+	}
+	if a.voiceOutcomes == nil {
+		a.voiceOutcomes = map[string]*pluginhost.InstanceOutcome{}
+	}
+	a.voiceOutcomes[id] = o
+}
+
+func (a *App) sayEngineFailure(id string, o *pluginhost.InstanceOutcome, n *voiceNotice) {
+	if why, failed := o.Failure(); failed {
+		a.tellFailure(n, id, why)
+	}
+}
+
+func (a *App) sayHostFault(id string, o *pluginhost.InstanceOutcome, n *voiceNotice) {
+	kind, faulted := o.HostFaultKind()
+	if !faulted || n == nil {
+		return
+	}
+	n.faultOnce.Do(func() {
+
+		ev := dashboard.VoiceEvent{SessionID: id, Type: "host_fault", Reason: hostFaultWords(kind)}
+		n.send(a, ev)
+	})
+}
+
+func hostFaultWords(k pluginhost.HostFaultKind) string {
+	switch k {
+	case pluginhost.FaultUnattributable:
+		return "the engine sent audio or events the host could not match to a session"
+	case pluginhost.FaultInconsistent:
+		return "the engine's account of the input did not match the host's"
+	case pluginhost.FaultRecord:
+		return "the host could not keep the session's record complete"
+	case pluginhost.FaultFormat:
+		return "the engine offered an audio format the host cannot carry"
+	case pluginhost.FaultAudio:
+		return "the audio connection to the engine broke"
+	case pluginhost.FaultTransport:
+		return "the host lost its connection to the engine"
+	}
+	return "the host could no longer trust the session"
+}
+
+func hostVoiceType(t string) bool {
+	switch t {
+	case "closed", "failed", "host_fault", "transcript_withheld", "reply_refused", "reply_fallback",
+		"drain_requested", "drain_refused", "drain_skipped", "receipt_refused":
+		return true
+	}
+	return false
+}
+
+type voiceNotice struct {
+	once, faultOnce sync.Once
+	mu              sync.Mutex
+	sends           []chan struct{}
+}
+
+func (n *voiceNotice) send(a *App, ev dashboard.VoiceEvent) {
+	done := make(chan struct{})
+	n.mu.Lock()
+	n.sends = append(n.sends, done)
+	n.mu.Unlock()
+	if !a.runBackground(func() { defer close(done); a.fanVoiceEvent(ev) }) {
+		close(done)
+	}
+}
+
+func (n *voiceNotice) sent() {
+	n.mu.Lock()
+	sends := append([]chan struct{}(nil), n.sends...)
+	n.mu.Unlock()
+	for _, done := range sends {
+		<-done
+	}
+}
+
+func (a *App) retireVoiceNotice(id string, n *voiceNotice) {
+	if n != nil {
+		n.sent()
+	}
+	if a.voiceRetiredSink != nil {
+		a.voiceRetiredSink(id)
+	}
+}
+
+func (a *App) noticeFor(id string) *voiceNotice {
+	a.voiceObsMu.Lock()
+	defer a.voiceObsMu.Unlock()
+	return a.voiceNotices[id]
+}
+
+func (a *App) tellFailure(n *voiceNotice, id, why string) {
+	if n == nil {
+		return
+	}
+	n.once.Do(func() {
+		voiceNoticeAdmitHeld(id)
+		if strings.TrimSpace(why) == "" {
+			why = "the engine reported a failure"
+		}
+		ev := dashboard.VoiceEvent{SessionID: id, Type: pluginhost.EventFailure, Reason: why}
+
+		n.send(a, ev)
+	})
 }
 
 func (a *App) heardWithNoInput(s *voiceStep) bool {
@@ -1385,6 +1888,12 @@ func (a *App) toThePage(s *voiceStep) bool {
 	if ev.Type == pluginhost.EventSpeakerObservation && !s.safe && a.observationForHeld(ev) {
 		return true
 	}
+	if s.shown && ev.Type == pluginhost.EventFailure {
+		if n := a.noticeFor(ev.SessionID); n != nil {
+			a.tellFailure(n, ev.SessionID, s.ve.Reason)
+			return false
+		}
+	}
 	if s.shown && !(s.hold && ev.Type == pluginhost.EventTranscriptFinal) {
 		if a.voiceControlSink != nil && playbackControl(ev.Type) {
 			a.deliverVoiceControl(s.ve)
@@ -1428,10 +1937,7 @@ func (a *App) takeFinal(s *voiceStep) {
 		a.rememberFinal(ev.SessionID, ev.Sequence, body.Text)
 		a.retainHeard(ev.SessionID, ev.Sequence, body.Text, s.ve, "delivered", "", nil)
 	}
-	answer := false
-	if m, ok := a.voiceModes.Load(ev.SessionID); ok {
-		answer, _ = m.(bool)
-	}
+	answer := a.sessionAnswers(ev.SessionID)
 
 	heard := heardUtterance{Source: s.source(), Text: body.Text, Speaker: body.Speaker, Answer: answer, SessionID: ev.SessionID, Sequence: ev.Sequence, Gen: a.voiceGen(ev.SessionID), Operator: true}
 	heard.Recognized, heard.Corrections = ev.corrected()
@@ -1452,23 +1958,29 @@ func (s *voiceStep) source() string {
 }
 
 func (a *App) holdForSpeaker(s *voiceStep, heard heardUtterance) {
+	a.holdOn(s, heard, a.usableVoiceHandle(s.ev.SessionID))
+}
+
+func (a *App) holdOn(s *voiceStep, heard heardUtterance, h *voiceHandle) {
 	ev := s.ev
-	if h := a.voiceHandle(ev.SessionID); h != nil && !h.inputDone.Load() {
-		a.holdFinal(h, &heldFinal{ve: s.ve, shown: s.shown, heard: heard, enqueue: s.enqueue})
+	if h != nil && !h.inputDone.Load() && a.holdFinal(h, &heldFinal{ve: s.ve, shown: s.shown, heard: heard, enqueue: s.enqueue}) {
 		if !s.pol.restricted() && !ev.segment().valid() {
 
 			a.decideHeld(h, ev.Sequence, "", nil, false, nil)
 		}
 		return
 	}
+
+	const why = "no session to hold the words for a decision"
+	a.retainHeard(ev.SessionID, ev.Sequence, heard.Text, s.ve, "withheld", why, nil)
 	a.speakerWithheldFinals.Add(1)
 	a.fanVoiceEvent(dashboard.VoiceEvent{SessionID: ev.SessionID, Sequence: ev.Sequence, Type: "transcript_withheld",
-		Reason: "no session to hold the words for a decision", Revision: s.pol.revision})
+		Reason: why, Revision: s.pol.revision})
 }
 
 func (a *App) answerFinal(s *voiceStep, heard heardUtterance) {
 	heard.trace.stamp(stageReleased)
-	h := a.voiceHandle(s.ev.SessionID)
+	h := a.usableVoiceHandle(s.ev.SessionID)
 	if h == nil {
 		a.startHeard(heard)
 		return
@@ -1611,6 +2123,10 @@ func voiceEventFor(ev voiceFrame, safe bool) (dashboard.VoiceEvent, bool) {
 	isFinal := ev.Type == pluginhost.EventTranscriptFinal
 
 	if ev.err != nil || safe && (isFinal || ev.Type == pluginhost.EventTranscriptPartial || ev.Type == pluginhost.EventSpeakerObservation) {
+		return dashboard.VoiceEvent{}, false
+	}
+
+	if hostVoiceType(ev.Type) {
 		return dashboard.VoiceEvent{}, false
 	}
 	body := struct {

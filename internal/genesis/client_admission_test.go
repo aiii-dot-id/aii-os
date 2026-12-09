@@ -13,6 +13,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/genesis/genesislive"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
+	"github.com/aiii-dot-id/aii-os/internal/version"
 )
 
 func TestFetchBundleRejectsOversizeResponse(t *testing.T) {
@@ -118,7 +119,7 @@ func TestValidateRing5ManifestCurrentnessAndBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = validateRing5Manifest(payload, bundle, key, now)
+			err = validateRing5Manifest(payload, bundle, key, now, version.Authored())
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}

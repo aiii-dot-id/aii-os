@@ -180,7 +180,9 @@ func (c *Client) geminiAuth(req *http.Request, cred Credential) error {
 		applyAuth(req, cred)
 		return nil
 	}
-	req.Header.Set("x-goog-api-key", cred.Token)
+	if cred.Token != "" {
+		req.Header.Set("x-goog-api-key", cred.Token)
+	}
 	return nil
 }
 
@@ -270,11 +272,8 @@ func (c *Client) chatGemini(ctx context.Context, messages []Message, opts ChatOp
 		return nil, err
 	}
 	req := geminiRequest{Contents: contents, GenerationConfig: geminiGeneration{
-		MaxOutputTokens: c.maxOutputTokens, Temperature: c.temperature, TopP: c.topP,
+		MaxOutputTokens: c.effectiveMaxOutputTokens(ctx), Temperature: c.temperature, TopP: c.topP,
 	}}
-	if req.GenerationConfig.MaxOutputTokens <= 0 {
-		req.GenerationConfig.MaxOutputTokens = DefaultMaxOutputTokens
-	}
 	switch {
 	case len(req.Contents) == 0:
 
@@ -303,7 +302,7 @@ func (c *Client) chatGemini(ctx context.Context, messages []Message, opts ChatOp
 	}
 
 	if c.thinkingMode != "off" {
-		thinking := geminiThinking{ThinkingLevel: strings.ToUpper(c.effortPlan().Wire), IncludeThoughts: c.thinkingMode == geminiThinkingShape && c.summaryPlan().Sent}
+		thinking := geminiThinking{ThinkingLevel: strings.ToUpper(c.effortPlan.Wire), IncludeThoughts: c.thinkingMode == geminiThinkingShape && c.summaryPlan().Sent}
 		if thinking != (geminiThinking{}) {
 			req.GenerationConfig.ThinkingConfig = &thinking
 		}
@@ -536,7 +535,11 @@ func readGeminiStream(r io.Reader, say func(string)) (*Response, error) {
 		turn.add(event)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read response stream: %w", err)
+		read := fmt.Errorf("read response stream: %w", err)
+		if cutByTransport(err) {
+			return nil, &StreamFailure{Generated: len(turn.parts) > 0, Transport: true, Err: read}
+		}
+		return nil, read
 	}
 	if limited.N == 0 {
 		return nil, fmt.Errorf("API response stream exceeds %d bytes", maxResponseBytes)

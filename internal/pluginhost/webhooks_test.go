@@ -66,3 +66,52 @@ func TestAGoogleOIDCWebhookIsDeclaredWithItsAccountAndNoSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestTimestampedHMACWebhookDeclarationsAreValidatedStrictly(t *testing.T) {
+	methods := []string{"events.in"}
+	settings := []SettingDecl{
+		{Key: "auth_token", Type: SettingSecret, Title: "Token"},
+		{Key: "push_account", Type: SettingString, Title: "Account"},
+	}
+	decl := func(sig string) string {
+		return `[{"path":"events","operation":"events.in","signature":` + sig + `}]`
+	}
+
+	// Both id form and body form parse cleanly.
+	goodID := decl(`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","prefix":"sha256=","secret_setting":"auth_token","timestamp_header":"X-Timestamp","delivery_id_header":"X-Delivery-Id","max_skew_seconds":600}`)
+	decls, err := ParseWebhooks([]byte(goodID), methods, settings)
+	if err != nil || len(decls) != 1 || decls[0].Signature.Scheme != SchemeHMACSHA256Timestamped || decls[0].Signature.EffectiveMaxSkewSeconds() != 600 {
+		t.Fatalf("valid id-form declaration: err=%v decls=%+v", err, decls)
+	}
+
+	goodBody := decl(`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Timestamp"}`)
+	decls, err = ParseWebhooks([]byte(goodBody), methods, settings)
+	if err != nil || len(decls) != 1 || decls[0].Signature.EffectiveMaxSkewSeconds() != DefaultWebhookMaxSkewSeconds || decls[0].Signature.DeliveryIDHeader != "" {
+		t.Fatalf("valid body-form declaration: err=%v decls=%+v", err, decls)
+	}
+
+	for name, tc := range map[string]struct{ sig, want string }{
+		"missing timestamp_header":          {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token"}`, "timestamp_header"},
+		"invalid timestamp_header":          {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"Bad Header"}`, "timestamp_header"},
+		"signature uses Content-Type":       {`{"scheme":"hmac-sha256-timestamped","header":"Content-Type","secret_setting":"auth_token","timestamp_header":"X-Ts"}`, "reserved"},
+		"signature uses content-type lower": {`{"scheme":"hmac-sha256-timestamped","header":"content-type","secret_setting":"auth_token","timestamp_header":"X-Ts"}`, "reserved"},
+		"timestamp uses Content-Type":       {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"Content-Type"}`, "reserved"},
+		"delivery_id uses Content-Type":     {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Ts","delivery_id_header":"content-type"}`, "reserved"},
+		"timestamp overlaps signature":      {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"x-sig"}`, "must differ"},
+		"invalid delivery_id_header":        {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Ts","delivery_id_header":"bad/id"}`, "delivery_id_header"},
+		"delivery_id overlaps signature":    {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Ts","delivery_id_header":"x-sig"}`, "must differ"},
+		"delivery_id overlaps timestamp":    {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Ts","delivery_id_header":"x-ts"}`, "must differ"},
+		"negative max_skew_seconds":         {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Ts","max_skew_seconds":-1}`, "max_skew_seconds"},
+		"max_skew_seconds over cap":         {`{"scheme":"hmac-sha256-timestamped","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Ts","max_skew_seconds":3601}`, "max_skew_seconds"},
+		"timestamp_header on hex scheme":    {`{"scheme":"hmac-sha256-hex","header":"X-Sig","secret_setting":"auth_token","timestamp_header":"X-Ts"}`, "hmac-sha256-timestamped only"},
+		"delivery_id_header on b64 scheme":  {`{"scheme":"hmac-sha256-base64","header":"X-Sig","secret_setting":"auth_token","delivery_id_header":"X-Id"}`, "hmac-sha256-timestamped only"},
+		"max_skew_seconds on twilio scheme": {`{"scheme":"twilio","header":"X-Twilio-Signature","secret_setting":"auth_token","max_skew_seconds":60}`, "hmac-sha256-timestamped only"},
+		"timestamp_header on token scheme":  {`{"scheme":"token","header":"X-Token","secret_setting":"auth_token","timestamp_header":"X-Ts"}`, "hmac-sha256-timestamped only"},
+		"timestamp_header on google-oidc":   {`{"scheme":"google-oidc","header":"Authorization","prefix":"Bearer ","email_setting":"push_account","timestamp_header":"X-Ts"}`, "hmac-sha256-timestamped only"},
+	} {
+		_, err := ParseWebhooks([]byte(decl(tc.sig)), methods, settings)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+}

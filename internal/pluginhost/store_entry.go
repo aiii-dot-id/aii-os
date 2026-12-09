@@ -30,7 +30,7 @@ func WorkMaterial(store string, work StoreWork) Material {
 	return m
 }
 
-func StoreRoom(store string, work StoreWork, others []StoreWork, measure func(string) (int64, error)) error {
+func StoreRoom(store string, work StoreWork, others []StoreWork, measure func(string) (free, total int64, err error), floor DiskFloor) error {
 	if measure == nil {
 		measure = freeDisk
 	}
@@ -42,17 +42,18 @@ func StoreRoom(store string, work StoreWork, others []StoreWork, measure func(st
 	for _, o := range others {
 		ahead += workRemaining(store, o)
 	}
-	free, err := measure(store)
+	free, total, err := measure(store)
 	if err != nil {
 
 		return nil
 	}
-	if free-ahead-need >= diskMargin {
+	keep := floor.Of(total)
+	if free-ahead-need >= keep {
 		return nil
 	}
 	return &MaterialWait{
 		Cause: fmt.Sprintf("the plugin store's volume has %s free; this needs %s more, the downloads ahead of it %s, and %s stays free",
-			humanBytes(free), humanBytes(need), humanBytes(ahead), humanBytes(diskMargin)),
+			humanBytes(free), humanBytes(need), humanBytes(ahead), humanBytes(keep)),
 		Remedy: "free space on the volume holding " + store + ", or name a store on another volume: aii machine store <dir>",
 		After:  time.Minute,
 	}

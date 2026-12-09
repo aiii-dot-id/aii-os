@@ -9,14 +9,22 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-func (a *Anchorer) adoptRegistered(dir string, ce *ConflictError, witnessKey *PublicKeyEnvelope, last *WitnessReceipt, heads *HeadVerifier, release func()) error {
+func (a *Anchorer) adoptRegistered(dir string, ce *ConflictError, witnessKey *PublicKeyEnvelope, last *WitnessReceipt, heads *HeadVerifier, release func(), ownOperation bool) error {
 	canonical, receipt, err := a.registeredEvidence(ce, witnessKey)
+	if errors.Is(err, ErrLaterReceiptForm) {
+
+		a.stand(ce, LaterRecordHeld)
+		return fmt.Errorf("anchor refused: %s: %w", LaterRecordHeld, ce)
+	}
 	if err != nil {
 		a.stand(ce, "the witness holds this identity's signing key under another enrolment, which was not adopted: "+err.Error())
 		return fmt.Errorf("anchor refused: the witness holds this identity's key under another enrolment, not adopted (%v): %w", err, ce)
 	}
-	if err := a.parked(dir); err != nil {
-		return err
+
+	if !ownOperation {
+		if err := a.parked(dir); err != nil {
+			return err
+		}
 	}
 	if err := a.guard().WitnessFiles(func() error { return writeEnvelopeFile(dir, a.key, canonical) }); err != nil {
 		return fmt.Errorf("the registered witness envelope could not be kept beside the ledger (the next pass asks again): %w", err)
@@ -34,7 +42,7 @@ func (a *Anchorer) adoptRegistered(dir string, ce *ConflictError, witnessKey *Pu
 		return nil
 	}
 
-	if err := a.standsUnder(heads, receipt); err != nil {
+	if err := a.standsUnder(heads, receipt, nil); err != nil {
 		var no *cannotStand
 		if errors.As(err, &no) {
 			conflict := &ConflictError{Local: true}
@@ -101,8 +109,6 @@ func (a *Anchorer) registeredEvidence(ce *ConflictError, witnessKey *PublicKeyEn
 		return nil, WitnessReceipt{}, errors.New("the refusal carries no receipt for the registered enrolment")
 	case r.IdentityID != id:
 		return nil, WitnessReceipt{}, fmt.Errorf("the refusal's receipt names %s, the registered enrolment %s", r.IdentityID, id)
-	case r.ContextSHA256 != "":
-		return nil, WitnessReceipt{}, fmt.Errorf("the refusal's receipt: %w", ErrLaterReceiptForm)
 	}
 	if err := verifyReceiptSignature(*r, witnessKey); err != nil {
 		return nil, WitnessReceipt{}, fmt.Errorf("the refusal's receipt does not verify under the witness key: %w", err)
@@ -113,6 +119,10 @@ func (a *Anchorer) registeredEvidence(ce *ConflictError, witnessKey *PublicKeyEn
 	}
 	if len(ids) > 1 || (len(ids) == 1 && ids[0] != id) {
 		return nil, WitnessReceipt{}, fmt.Errorf("the record names witness identity %s, not the registered %s", ids[0], id)
+	}
+
+	if r.ContextSHA256 != "" {
+		return nil, WitnessReceipt{}, fmt.Errorf("the refusal's receipt: %w", ErrLaterReceiptForm)
 	}
 	return canonical, *r, nil
 }

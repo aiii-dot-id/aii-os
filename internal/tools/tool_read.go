@@ -37,14 +37,14 @@ func (t *ReadTool) Description() string {
 }
 
 func readImage(path, mediaType string, width, height int, size int64) Result {
-	return Result{Output: fmt.Sprintf("%s is an image: %s, %d by %d pixels, %d bytes.", path, mediaType, width, height, size),
-		Image: &ResultImage{Path: path, MediaType: mediaType, Width: width, Height: height}}
+	said := fmt.Sprintf(" is an image: %s, %d by %d pixels, %d bytes.", mediaType, width, height, size)
+	return Result{Output: path + said, Trailer: said, Image: &ResultImage{Path: path, MediaType: mediaType, Width: width, Height: height}}
 }
 
 func readMedia(path, mediaType, kind string, size int64) Result {
 	noun := map[string]string{"pdf": "a PDF", "audio": "a sound", "video": "a video"}[kind]
-	return Result{Output: fmt.Sprintf("%s is %s: %s, %d bytes.", path, noun, mediaType, size),
-		Image: &ResultImage{Path: path, MediaType: mediaType}}
+	said := fmt.Sprintf(" is %s: %s, %d bytes.", noun, mediaType, size)
+	return Result{Output: path + said, Trailer: said, Image: &ResultImage{Path: path, MediaType: mediaType}}
 }
 
 func (t *ReadTool) Parameters() map[string]any {
@@ -137,7 +137,7 @@ func (t *ReadTool) Execute(ctx context.Context, args map[string]any) (Result, er
 	}
 	if skipped < offset-1 {
 		return failed(ReasonOffsetPastEnd, fmt.Sprintf(
-			"offset %d is past the end of %s, which has %d line(s)", offset, path, skipped)), nil
+			"offset %d is past the end of the file, which has %d line(s)", offset, skipped)), nil
 	}
 	page := t.page(ctx)
 
@@ -148,7 +148,7 @@ func (t *ReadTool) Execute(ctx context.Context, args map[string]any) (Result, er
 		}
 		if endedBefore == 0 && len(win) == 0 && !ended {
 			return failed(ReasonOffsetPastEnd, fmt.Sprintf(
-				"offset %d is past the end of %s, which has %d line(s)", offset, path, skipped)), nil
+				"offset %d is past the end of the file, which has %d line(s)", offset, skipped)), nil
 		}
 		if endedBefore > 0 || (endedBefore == 0 && ended && len(win) == 0 && byteOffset > 0) {
 			return failed(ReasonOffsetPastEnd, fmt.Sprintf(
@@ -175,11 +175,11 @@ func (t *ReadTool) Execute(ctx context.Context, args map[string]any) (Result, er
 		if !ended && len(win) == 0 {
 
 			if kept == 0 && offset == 1 {
-				return Result{Output: "[empty file]"}, nil
+				return Result{Output: "[empty file]", Trailer: "[empty file]"}, nil
 			}
 			if kept == 0 {
 				return failed(ReasonOffsetPastEnd, fmt.Sprintf(
-					"offset %d is past the end of %s, which has %d line(s)", offset, path, skipped)), nil
+					"offset %d is past the end of the file, which has %d line(s)", offset, skipped)), nil
 			}
 			break
 		}
@@ -205,14 +205,17 @@ func (t *ReadTool) Execute(ctx context.Context, args map[string]any) (Result, er
 		kept++
 	}
 	if cappedOut {
+		capped := fmt.Sprintf("\n[truncated at the byte cap — %s]", nextLine(offset+kept))
 		return Result{
-			Output:    out.String() + fmt.Sprintf("\n[truncated at the byte cap — %s]", nextLine(offset+kept)),
+			Output:    out.String() + capped,
+			Trailer:   capped,
 			Truncated: true,
 		}, nil
 	}
 	if limit > 0 && kept == limit && hasAnotherLine(r) {
 
-		return Result{Output: out.String() + fmt.Sprintf("\n[more lines — %s]", nextLine(offset+kept))}, nil
+		more := fmt.Sprintf("\n[more lines — %s]", nextLine(offset+kept))
+		return Result{Output: out.String() + more, Trailer: more}, nil
 	}
 	return Result{Output: out.String()}, nil
 }
@@ -225,7 +228,7 @@ func openRegular(path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("%s is %w (%s) — read serves files only", path, errNotRegular, st.Mode().Type())
+		return nil, nil, fmt.Errorf("the path is %w (%s) — read serves files only", errNotRegular, st.Mode().Type())
 	}
 	f, err := openNonBlocking(path)
 	if err != nil {
@@ -238,12 +241,64 @@ func openRegular(path string) (*os.File, os.FileInfo, error) {
 	}
 	if !fst.Mode().IsRegular() {
 		f.Close()
-		return nil, nil, fmt.Errorf("%s changed type while opening (%s) — refused", path, fst.Mode().Type())
+		return nil, nil, fmt.Errorf("the path changed type while opening (%s) — refused", fst.Mode().Type())
 	}
 	return f, fst, nil
 }
 
+var errNotDir = errors.New("not a directory")
+
+func openRoot(path string) (*os.File, os.FileInfo, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !st.IsDir() && !st.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("the path is %w (%s)", errNotRegular, st.Mode().Type())
+	}
+	f, err := openNonBlocking(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	fst, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if !fst.IsDir() && !fst.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, fmt.Errorf("the path changed type while opening (%s) — refused", fst.Mode().Type())
+	}
+	return f, fst, nil
+}
+
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	return err
+}
+
+func pathFree(err error) error {
+	switch e := err.(type) {
+	case *fs.PathError:
+		return fmt.Errorf("%s: %w", e.Op, e.Err)
+	case *os.LinkError:
+		return fmt.Errorf("%s: %w", e.Op, e.Err)
+	case interface{ Unwrap() []error }:
+		parts := e.Unwrap()
+		scrubbed := make([]error, 0, len(parts))
+		for _, p := range parts {
+			scrubbed = append(scrubbed, pathFree(p))
+		}
+		return errors.Join(scrubbed...)
+	}
+	return err
+}
+
 func osRefused(err error) string {
+	err = withoutPath(err)
 	if errors.Is(err, fs.ErrPermission) {
 		return err.Error() + " — the operating system refused it, not AII's wall"
 	}
@@ -306,11 +361,11 @@ func (t *ReadTool) pageWindow(r *bufio.Reader, win []byte, ended bool, offset, b
 			byteOffset, offset)), nil
 	}
 	if ended && len(win) <= page {
-		out := lineNumber(offset) + string(win)
+		out, end := lineNumber(offset)+string(win), ""
 		if hasAnotherLine(r) {
-			out += fmt.Sprintf("\n[end of line %d — %s]", offset, nextLine(offset+1))
+			end = fmt.Sprintf("\n[end of line %d — %s]", offset, nextLine(offset+1))
 		}
-		return Result{Output: out}, nil
+		return Result{Output: out + end, Trailer: end}, nil
 	}
 	cut := page
 	if cut > len(win) {
@@ -324,9 +379,10 @@ func (t *ReadTool) pageWindow(r *bufio.Reader, win []byte, ended bool, offset, b
 	if next > maxByteOffset {
 		hint = fmt.Sprintf("The line goes on, past byte %d, which is the last of a line this tool reads: read the rest another way, such as a shell tool.", maxByteOffset)
 	}
+	goesOn := fmt.Sprintf("\n[line %d continues: bytes %d–%d shown. %s]", offset, byteOffset, next, hint)
 	return Result{
-		Output: lineNumber(offset) + string(win[:cut]) + fmt.Sprintf(
-			"\n[line %d continues: bytes %d–%d shown. %s]", offset, byteOffset, next, hint),
+		Output:    lineNumber(offset) + string(win[:cut]) + goesOn,
+		Trailer:   goesOn,
 		Truncated: true,
 	}, nil
 }
@@ -391,7 +447,7 @@ func intArg(args map[string]any, name string, def int) (int, error) {
 
 		parsed, err := strconv.Atoi(strings.TrimSpace(n))
 		if err != nil {
-			return 0, fmt.Errorf("must be a whole number, got %q", n)
+			return 0, errors.New("must be a whole number, got text that is not one")
 		}
 		return parsed, nil
 	}
@@ -409,7 +465,7 @@ func boolArg(args map[string]any, name string) (bool, error) {
 			return b, nil
 		}
 	}
-	return false, fmt.Errorf("%s must be true or false, got %v", name, args[name])
+	return false, fmt.Errorf("%s must be true or false, got %T", name, args[name])
 }
 
 func stringArg(args map[string]any, name string) (string, error) {

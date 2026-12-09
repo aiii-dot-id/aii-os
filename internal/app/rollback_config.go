@@ -13,6 +13,7 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/hostcap"
+	"github.com/aiii-dot-id/aii-os/internal/install"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/updates"
 	"github.com/aiii-dot-id/aii-os/internal/version"
@@ -214,6 +215,42 @@ func anyStands(configPath, suffix string) bool {
 		}
 	}
 	return false
+}
+
+func hasRollbackConfigEvidence(dir string) (bool, error) {
+	spellings := []string{
+		filepath.Join(dir, install.ConfigDirName, install.ConfigFileName),
+		filepath.Join(dir, install.ConfigFileName),
+	}
+	fixedSuffixes := []string{configBeforeUpdate, configRolledBack, configRefusedOnce}
+	for _, cfgPath := range spellings {
+		for _, f := range rollbackFiles(cfgPath) {
+			for _, suffix := range fixedSuffixes {
+				_, err := os.Lstat(f.path + suffix)
+				if err == nil {
+					return true, nil
+				}
+				if !errors.Is(err, fs.ErrNotExist) {
+					return false, err
+				}
+			}
+			parent := filepath.Dir(f.path)
+			entries, err := os.ReadDir(parent)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			prefix := filepath.Base(f.path) + configKeptUnder
+			for _, e := range entries {
+				if v, ok := strings.CutPrefix(e.Name(), prefix); ok && !e.IsDir() && version.Valid(v) {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func RollBackOverRefusedConfig(configPath string) {

@@ -21,7 +21,6 @@
 <link rel="stylesheet" href="./components/os-note/os-note.css">
 <link rel="stylesheet" href="./components/outcome-row/outcome-row.css">
 <link rel="stylesheet" href="./views/home/home.css">
-<link rel="stylesheet" href="./components/note/note.css">
 <link rel="stylesheet" href="./components/in-words/in-words.css">
 <link rel="stylesheet" href="./components/ask/ask.css">
 <link rel="stylesheet" href="./components/reply-box/reply-box.css">
@@ -35,7 +34,6 @@
 <link rel="modulepreload" href="./components/chip/chip.js">
 <link rel="modulepreload" href="./components/in-words/in-words.js">
 <link rel="modulepreload" href="./components/model-switch/model-switch.js">
-<link rel="modulepreload" href="./components/note/note.js">
 <link rel="modulepreload" href="./components/os-note/os-note.js">
 <link rel="modulepreload" href="./components/outcome-row/outcome-row.js">
 <link rel="modulepreload" href="./components/reply-box/reply-box.js">
@@ -43,6 +41,8 @@
 <link rel="modulepreload" href="./components/tabs/tabs.js">
 <link rel="modulepreload" href="./components/top-bar/top-bar.js">
 <link rel="modulepreload" href="./custom.js">
+<link rel="modulepreload" href="./dom-morph.js">
+<link rel="modulepreload" href="./dom.js">
 <link rel="modulepreload" href="./interaction-display.js">
 <link rel="modulepreload" href="./interaction-view.js">
 <link rel="modulepreload" href="./overlay.js">
@@ -75,6 +75,7 @@
 <link rel="modulepreload" href="./theme.js">
 <link rel="modulepreload" href="./transport/channel.js">
 <link rel="modulepreload" href="./util.js">
+<link rel="modulepreload" href="./viewbar.js">
 <link rel="modulepreload" href="./views.js">
 <link rel="modulepreload" href="./views/attach.js">
 <link rel="modulepreload" href="./views/chat.js">
@@ -179,6 +180,7 @@
           <p class="c-reply__line" id="reply-line"></p>
         </div>
       </section>
+      <section class="view" id="view-note"><div class="stack" id="note-stack"></div></section>
       <section class="view" id="view-projects">
         <div class="proj-space" id="proj-space"></div>
 

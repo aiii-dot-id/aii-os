@@ -61,6 +61,8 @@ type ToolNameError struct {
 	Reason   string
 
 	Taken bool
+
+	Duplicate bool
 }
 
 func (e *ToolNameError) Error() string {
@@ -68,6 +70,8 @@ func (e *ToolNameError) Error() string {
 }
 
 func (e *ToolNameError) WaitsOnPackage() bool { return !e.Taken }
+
+func (e *ToolNameError) PackageFault() bool { return e.Duplicate }
 
 type ResponseContractError struct {
 	Requirement string

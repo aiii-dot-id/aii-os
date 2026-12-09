@@ -1,5 +1,3 @@
-//go:build !windows
-
 // Runs only through the unix browser-engine rig (browserengine_test.go,
 // same tag) — this file calls the board's helpers, so it shares its build row.
 

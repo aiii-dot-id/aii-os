@@ -8,10 +8,12 @@ import (
 	configdir "github.com/aiii-dot-id/aii-os/config"
 	"github.com/aiii-dot-id/aii-os/internal/agentmemory"
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
+	"github.com/aiii-dot-id/aii-os/internal/plugincatalog"
 	"github.com/aiii-dot-id/aii-os/internal/publicname"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,20 +26,14 @@ import (
 	"testing"
 )
 
-// The test binary is not aii, so the package's tests stand in for the
-// processes aii would start of itself. The worker lane is one of them, on
-// the rows that have one (lane_harness_desktop_test.go).
 func TestMain(m *testing.M) {
-	// NO TEST REACHES THE LIVE WITNESS. The shipped config names the hosted one, so a test that
-	// boots on defaultConfig asks it at its first witness pass, thirty seconds in, if it lasts
-	// that long. A test that needs a witness puts a witnesstest one in its config.
+
 	configdir.Config = withoutHostedWitness(configdir.Config)
-	// Nor is it the Vulkan probe: given that subcommand it would run this
-	// whole suite in a child the query's deadline then kills. The
-	// measurement's tests point the probe at a fixture of their own.
+
 	vulkanProbe = func() (string, []string, error) { return "", nil, errors.New("a test binary is not the Vulkan probe") }
-	// Capability lookups are offline by default in tests. Tests that need
-	// an answer configure their fixture URL and admit it through this guard.
+
+	runsAsRoot = func() bool { return false }
+
 	modalityGuard = func(context.Context, string) error { return firewall.ErrEgressBlocked }
 	selectedModelDiscovery = func(*App, context.Context, providerEntry, string) ([]string, map[string]modelMeta, error) {
 		return nil, nil, errors.New("native capability discovery is offline in test boot fixtures")
@@ -62,19 +58,31 @@ func TestMain(m *testing.M) {
 	accountRelaunch = func() func() error { return nil }
 
 	publicname.PrepareOffByDefaultForTest()
+
 	otherAgentStores = func() []agentmemory.Store { return nil }
+
+	plugincatalog.DefaultCatalogURL = offlineCatalogURL
+
+	catalogAsked := refusePublishedCatalog(http.DefaultTransport.(*http.Transport))
+
+	requested := refusePlatformRequests(http.DefaultTransport.(*http.Transport))
 	asked := watchPlatformDials()
+	platformDials = asked
 	code := m.Run()
 	if owner {
 		os.RemoveAll(root)
 	} else {
 		os.RemoveAll(machineDir)
 	}
-	// The binary fails for a dial, and a test's own failure keeps its exit. What
-	// the first dial saw was said when it happened, so a failing test or a
-	// package's timeout cannot hide it.
-	if n, _ := asked(); n > 0 {
-		fmt.Fprintf(os.Stderr, "FAIL: this test binary asked for %d connection(s) to the platform's own servers or the hosted witness, refused here. A test that boots an app names genesistest.Ring5Server as its firewall_url and is on no witness or a witnesstest one (safebootConfig does); only the test seam asks the platform, and no test asks the hosted witness. The first was said above when it happened.\n", n)
+
+	if n := catalogAsked(); n > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: this test binary asked the published catalog's host %d time(s), refused here. A test of the catalog names a catalog_url of its own. The first was said above when it happened.\n", n)
+		if code == 0 {
+			code = 1
+		}
+	}
+	if n, _ := asked(); n+requested() > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: this test binary asked for %d connection(s) to the platform's own servers or the hosted witness, refused here. A test that boots an app names genesistest.Ring5Server as its firewall_url and is on no witness or a witnesstest one (safebootConfig does); only the test seam asks the platform, and no test asks the hosted witness. The first was said above when it happened.\n", n+requested())
 		if code == 0 {
 			code = 1
 		}
@@ -82,9 +90,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// withoutHostedWitness is the shipped config on no witness. A shipped config
-// that no longer reads as this expects stops the binary, rather than leave its
-// tests free to dial.
 func withoutHostedWitness(shipped []byte) []byte {
 	hosted := []byte(`"url": "https://witness.aiii.id"`)
 	if bytes.Count(shipped, hosted) != 1 {
@@ -93,7 +98,6 @@ func withoutHostedWitness(shipped []byte) []byte {
 	return bytes.Replace(shipped, hosted, []byte(`"url": ""`), 1)
 }
 
-// A test's defaultConfig is on no witness, and the file that ships still names the hosted one.
 func TestADefaultConfigInATestIsOnNoWitness(t *testing.T) {
 	if got := defaultConfig().Witness.URL; got != "" {
 		t.Errorf("a test's defaultConfig is on the witness %q", got)
@@ -107,33 +111,122 @@ func TestADefaultConfigInATestIsOnNoWitness(t *testing.T) {
 	}
 }
 
-// machineRootEnv names, to a child this binary runs of itself, the directory
-// its machine directory is made in: its parent's, removed with it.
+const offlineCatalogURL = "https://127.0.0.1:1/aiios-plugins-test.md"
+
+func TestNoTestAppFetchesThePublishedCatalog(t *testing.T) {
+	u, err := url.Parse(plugincatalog.DefaultCatalogURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip := net.ParseIP(u.Hostname()); ip == nil || !ip.IsLoopback() {
+		t.Fatalf("a test app with no catalog_url fetches %s", plugincatalog.DefaultCatalogURL)
+	}
+	if err := firewall.FetchGuard(t.Context(), plugincatalog.DefaultCatalogURL); !errors.Is(err, firewall.ErrEgressBlocked) {
+		t.Fatalf("the fetch guard lets %s through (%v)", plugincatalog.DefaultCatalogURL, err)
+	}
+}
+
+const publishedCatalogHost = "raw.githubusercontent.com"
+
+var errPublishedCatalog = errors.New("a test asked the published catalog's host")
+
+const catalogControlHeader = "X-Aii-Test-Catalog-Control"
+
+var catalogControlRefusals atomic.Int64
+
+func refusePublishedCatalog(tr *http.Transport) func() int64 {
+	var n atomic.Int64
+	var first sync.Once
+	prev := tr.Proxy
+	tr.Proxy = func(r *http.Request) (*url.URL, error) {
+
+		if !strings.EqualFold(strings.TrimSuffix(r.URL.Hostname(), "."), publishedCatalogHost) {
+			if prev == nil {
+				return nil, nil
+			}
+			return prev(r)
+		}
+		if r.Header.Get(catalogControlHeader) == "1" {
+			catalogControlRefusals.Add(1)
+		} else {
+			n.Add(1)
+			first.Do(func() { fmt.Fprintln(os.Stderr, "A REFUSED REQUEST: "+r.URL.String()) })
+		}
+		return nil, errPublishedCatalog
+	}
+	return n.Load
+}
+
+func TestARequestToThePublishedCatalogIsRefusedBeforeItConnects(t *testing.T) {
+	for _, host := range []string{publishedCatalogHost, publishedCatalogHost + "."} {
+		before := catalogControlRefusals.Load()
+		client := firewall.GuardedClient(0, func(context.Context, string) error { return nil }, nil)
+		tr, ok := client.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("the guarded client's transport is %T, not a clone of the default", client.Transport)
+		}
+		tr.DialContext = func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("the control dials nothing")
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/aiii-dot-id/plugin-catalog/main/aiios-plugins-0.2.md", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(catalogControlHeader, "1")
+		resp, err := client.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if !errors.Is(err, errPublishedCatalog) {
+			t.Fatalf("a request to %s was not refused here: %v", host, err)
+		}
+		if got := catalogControlRefusals.Load(); got != before+1 {
+			t.Fatalf("the refusal of %s was not counted: %d, want %d", host, got, before+1)
+		}
+	}
+}
+
 const machineRootEnv = "AII_APP_TEST_MACHINE_ROOT"
 
-// platformServers are the servers a boot or a birth asks, and the hosted
-// witness the default configuration names: no test reaches it either
-// (safebootConfig is on no witness; a test that needs one uses witnesstest).
 var platformServers = map[string]bool{"genesis.aiii.id": true, "firewall.aiii.id": true, "bootstrap.aiii.id": true, "witness.aiii.id": true}
 
-// watchPlatformDials refuses and counts the connections this test binary asks of
-// the platform's servers through the default transport, which is what the
-// genesis client dials with. The transport stays the *http.Transport it
-// is (production code clones it); only its dial is wrapped. The test
-// seam's own round is not seen: it dials through a copy made before this
-// runs.
 func watchPlatformDials() func() (int64, string) {
 	return watchDials(http.DefaultTransport.(*http.Transport), platformServers, func(first string) {
 		fmt.Fprintln(os.Stderr, "A REFUSED DIAL: "+first)
 	})
 }
 
-// errPlatformDial is what a test binary's dial to a platform server gets: it
-// is counted, and it does not leave the machine.
+var platformDials func() (int64, string)
+
+type platformControl struct{}
+
+var platformControlRefusals atomic.Int64
+
+func refusePlatformRequests(tr *http.Transport) func() int64 {
+	var n atomic.Int64
+	var first sync.Once
+	prev := tr.Proxy
+	tr.Proxy = func(r *http.Request) (*url.URL, error) {
+		host := strings.ToLower(strings.TrimSuffix(r.URL.Hostname(), "."))
+		if !platformServers[host] {
+			if prev == nil {
+				return nil, nil
+			}
+			return prev(r)
+		}
+		if r.Context().Value(platformControl{}) != nil {
+			platformControlRefusals.Add(1)
+		} else {
+			n.Add(1)
+			first.Do(func() { fmt.Fprintln(os.Stderr, "A REFUSED DIAL: "+dialSeen(r.URL.Host)) })
+		}
+		return nil, errPlatformDial
+	}
+	return n.Load
+}
+
 var errPlatformDial = errors.New("this test binary does not dial the platform's servers")
 
-// watchDials refuses a transport's dials to the servers named, counts them, and
-// says what the first one saw as it happens.
 func watchDials(tr *http.Transport, servers map[string]bool, say func(first string)) func() (int64, string) {
 	var mu sync.Mutex
 	var n int64
@@ -163,9 +256,6 @@ func watchDials(tr *http.Transport, servers map[string]bool, say func(first stri
 
 var testOnAStack = regexp.MustCompile(`internal/app\.(Test[A-Za-z0-9_]+)`)
 
-// dialSeen is the address, the tests on a stack at that moment, and every
-// goroutine's stack. A transport dials on a goroutine of its own, whose stack
-// names no caller, so one stack would not say who asked.
 func dialSeen(addr string) string {
 	buf := make([]byte, 16<<20)
 	stacks := string(buf[:runtime.Stack(buf, true)])
@@ -178,9 +268,6 @@ func dialSeen(addr string) string {
 	return fmt.Sprintf("%s, with these tests on a stack: %s. Every goroutine at that dial:\n%s", addr, strings.Join(tests, ", "), stacks)
 }
 
-// THE GUARD REFUSES WHAT DIALLED, AND NAMES IT. A dial to a server it watches does not leave the
-// machine, and it says the address, the test running and the goroutine that asked, or a failure at
-// the end of a long binary points at nothing.
 func TestThePlatformGuardRefusesAndNamesWhatDialled(t *testing.T) {
 	var reached atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
@@ -216,9 +303,6 @@ func TestThePlatformGuardRefusesAndNamesWhatDialled(t *testing.T) {
 	}
 }
 
-// A DIAL IS SAID WHEN IT HAPPENS, AND THE BINARY FAILS FOR IT, AND A TEST'S OWN FAILURE DOES NOT HIDE
-// IT. Each case is this binary run again, on a local server only: a test that fails, one that
-// dials, and both.
 func TestARefusedDialIsSaidBesideAFailingTest(t *testing.T) {
 	if mode := os.Getenv(dialChildEnv); mode != "" {
 		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

@@ -18,9 +18,11 @@ Windows). `build-all.sh` runs all four.
 **These scripts are not run by CI, and CI publishes nothing.**
 `release.yml` is manual (`workflow_dispatch`, `contents: read`) and only
 checks that every target still compiles. A pushed tag builds and
-publishes nothing at all. The installers are built by hand and signing
-requires the publisher's platform-release key. Release
-assembly, verification and DRAFT staging are `release.sh`'s act.
+publishes nothing at all. The installers are built outside CI, and signing is a separate
+operator-confirmed ceremony using the platform_release key held by AIII
+(not run by CI or `release.sh`; today the key resides on the release
+host rather than on an air-gapped offline host). Release assembly,
+verification and DRAFT staging are `release.sh`'s act.
 
 A candidate is a closed set: `attach` (and `stage`, which runs it) refuses
 unless CANDIDATE.txt lists exactly the targets `aii-release assets` names,
@@ -154,9 +156,12 @@ Beside them is `aii-vulkan-probe`, the bounded process `aii` runs to read a
 GPU's Vulkan memory budget. It loads the system's `libvulkan.so.1`, which
 only the dynamic linker can do, so it is the one dynamic executable and the
 reason the package depends on `libc6`. The package also depends on
-`bubblewrap`: it is the wall an identity's shell and its native plugins run
-behind, and without it the shell is refused and a native plugin is not
-started. Missing, or on a host without a
+`bubblewrap`: it is the wall a non-root identity's shell runs behind when the
+sandbox is on, limiting what the shell can reach and write and which
+processes it can see (it sets no network rule for the shell), and the
+separate wall around native plugins, whose network reaches only the broker
+routes they are granted. Without it a walled shell call is refused and a
+native plugin is not started. Missing, or on a host without a
 Vulkan driver, it leaves Vulkan unknown. The Linux updater archives carry
 it too, at the archive root beside `aii` and `aii-app`, and the in-app
 updater installs both from there: out of the same signature-verified
@@ -199,7 +204,7 @@ Authenticode where a certificate exists.
 
 ## macOS
 
-`codesign`, `notarytool`, `stapler` and `hdiutil` are Apple tools, so
+`codesign`, `notarytool`, `stapler` and `diskutil` are Apple tools, so
 this half must run on macOS. The Go binaries are not so constrained.
 `BIN_DIR` accepts binaries cross-compiled elsewhere, which is the route
 to take when the Mac has no checkout or carries an older Go:

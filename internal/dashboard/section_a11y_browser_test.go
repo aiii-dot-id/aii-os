@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -9,15 +7,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/sections"
 )
 
-// THE SECTIONS ARE READ AS THE PAGE IS (step 22b): in each built-in section's frame,
-// About's four tabs and Status, every control a person can reach has a role and an
-// accessible name, a heading or a named region names the place, and Status has the live region its
-// changes are said in before any change comes; the frame itself is named and in the
-// Tab order. At a desktop's width and a phone's, in each engine. Each answer is the
-// view asked for: a tab that does not come is a failure, never the last tab's answer.
-// What is read is the visible markup, from inside the frame, with the component
-// checks' own rules for a role and a name (componentChecks); it does not read the
-// browser's accessibility tree, and nothing is spoken.
 const sectionsReadDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
@@ -39,7 +28,8 @@ const check = (ok, what) => { if (!ok) p.push(what); };
   for (const [hash, title, view] of [['#/settings/status', 'Status', 'view-status'], ['#/identity/who', 'About', 'view-identity'],
       ['#/identity/between', 'About', 'view-between'], ['#/identity/beliefs', 'About', 'view-memory'], ['#/identity/experiences', 'About', 'view-experiences']]) {
     location.hash = hash;
-    const came = await until(() => shown(frame(title)) && showing[title] === view && held[title]);
+    // Experiences is read once its one entry is drawn, not while its list is still coming.
+    const came = await until(() => shown(frame(title)) && showing[title] === view && held[title] && (view !== 'view-experiences' || /A long day\./.test(held[title])));
     const f = frame(title);
     if (!came) { p.push(hash + ': its section did not show ' + view + ' (it shows ' + (showing[title] || 'nothing') + ')'); continue; }
     check(f.title, hash + ': the frame has no name');
@@ -52,7 +42,7 @@ const check = (ok, what) => { if (!ok) p.push(what); };
     check(r.controls > 0, hash + ': no control a person can reach was read');
     check(!r.unnamed.length, hash + ': a control has no name: ' + r.unnamed.join(' | '));
     check(!r.unroled.length, hash + ': a control has no role: ' + r.unroled.join(' | '));
-    check(r.heading || r.region, hash + ': no heading or named region names the place');
+    check(r.heading || r.region, hash + ': no heading or named region names the place; read ' + r.controls + ' controls, and ' + (r.candidates || []).join(' | ') + '; sections ' + JSON.stringify(r.sections || []) + '; the view: ' + r.dom);
     if (title === 'Status') check(r.live.some(l => /status__answer\[polite\]/.test(l)), hash + ': Status has no live region for its answer before its first change: ' + r.live.join(' '));
     seen.push(hash + ' at ' + innerWidth + ' (' + r.view + '): ' + r.controls + ' controls; heading "' + r.heading + '"; region "' + r.region + '"; live ' + r.live.join(' '));
   }

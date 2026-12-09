@@ -9,15 +9,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
+	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
 type WriteTool struct {
 	deny func(ctx context.Context, path string) bool
 
 	kept func(ctx context.Context, path string) error
+
+	keptEntry func(ctx context.Context, path string) error
 
 	held func(ctx context.Context, path string, file os.FileInfo, by *os.File) error
 
@@ -54,15 +58,15 @@ func (t *WriteTool) Execute(ctx context.Context, args map[string]any) (Result, e
 	}
 	action, err := stringArg(args, "action")
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	recursive, err := boolArg(args, "recursive")
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	to, err := stringArg(args, "to")
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	switch action {
 	case "", "write", "delete":
@@ -74,11 +78,11 @@ func (t *WriteTool) Execute(ctx context.Context, args map[string]any) (Result, e
 			return Refusal(ReasonArgumentsRequired, "malformed arguments: missing required to for "+action), nil
 		}
 	default:
-		return Refusal(ReasonArgumentsRequired, fmt.Sprintf("action must be write, delete, move or copy, got %q", action)), nil
+		return Refusal(ReasonArgumentsRequired, "action must be write, delete, move or copy"), nil
 	}
 
 	if err := ctx.Err(); err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	switch action {
 	case "delete":
@@ -95,7 +99,7 @@ func (t *WriteTool) Execute(ctx context.Context, args map[string]any) (Result, e
 	}
 
 	if err := ctx.Err(); err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	measure := t.measure
 	if measure == nil {
@@ -106,12 +110,12 @@ func (t *WriteTool) Execute(ctx context.Context, args map[string]any) (Result, e
 		return Result{Error: prevErr.Error()}, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 
 	parents, err := makeParents(path)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	if t.window != nil {
 		t.window("parents", path)
@@ -122,7 +126,7 @@ func (t *WriteTool) Execute(ctx context.Context, args map[string]any) (Result, e
 		if stillMade(path, made) {
 			undo = os.Remove(path)
 		}
-		return refuseMade("", err, path, errors.Join(undo, unmake(parents))), nil
+		return refuseMade("", err, "file_path", errors.Join(undo, unmake(parents))), nil
 	}
 
 	if kept := t.madeKept(ctx, path, made != nil, parents); kept != nil {
@@ -130,17 +134,22 @@ func (t *WriteTool) Execute(ctx context.Context, args map[string]any) (Result, e
 		if stillMade(path, made) {
 			undo = os.Remove(path)
 		}
-		return refuseMade("", kept, path, errors.Join(undo, unmake(parents))), nil
+		return refuseMade("", kept, "file_path", errors.Join(undo, unmake(parents))), nil
 	}
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
-	if !same && (prevErr == nil || errors.Is(prevErr, fs.ErrNotExist)) {
+	switch {
+	case made != nil:
+
+		prevErr = fs.ErrNotExist
+	case !same && (measured != nil || prevErr == nil || errors.Is(prevErr, fs.ErrNotExist)):
+
 		prevErr = errReceiptMoved
 	}
 
-	return Result{Output: fmt.Sprintf("Wrote %d bytes to %s %s", len(content), path,
-		replacedNote(prevBytes, prevLines, prevErr, content)) + created(parents)}, nil
+	return Result{Output: fmt.Sprintf("Wrote %d bytes to file_path %s", len(content),
+		replacedNote(prevBytes, prevLines, prevErr, same, content)) + created(parents)}, nil
 }
 
 const writeReceiptMaxBytes int64 = 1 << 20
@@ -196,12 +205,16 @@ func previousFile(ctx context.Context, path string) (os.FileInfo, int64, int, er
 	return st, size, lines, nil
 }
 
-func replacedNote(prevBytes int64, prevLines int, prevErr error, content string) string {
+func replacedNote(prevBytes int64, prevLines int, prevErr error, same bool, content string) string {
 	switch {
 	case errors.Is(prevErr, fs.ErrNotExist):
 		return "(new file)"
+	case errors.Is(prevErr, errReceiptMoved):
+		return "(replaced an existing file; the path changed after measurement; counts unavailable)"
+	case prevErr != nil && same:
+		return fmt.Sprintf("(replaced a file that could not be scanned: %v)", pathFree(prevErr))
 	case prevErr != nil:
-		return fmt.Sprintf("(replaced a file that could not be read: %v)", prevErr)
+		return fmt.Sprintf("(replaced an existing file; prior measurement failed: %v)", pathFree(prevErr))
 	}
 	delta, lines := lineCount(content)-prevLines, "±0 lines"
 	switch {
@@ -232,7 +245,7 @@ func created(parents []string) string {
 	if len(parents) == 0 {
 		return ""
 	}
-	return " (created " + parents[0] + ")"
+	return " (created " + counted(len(parents), "parent directory", "parent directories") + ")"
 }
 
 func unmake(parents []string) error {
@@ -240,17 +253,39 @@ func unmake(parents []string) error {
 }
 
 func (t *WriteTool) madeKept(ctx context.Context, dst string, madeDst bool, parents []string) error {
-	if t.kept == nil {
-		return nil
-	}
-	return firewall.MadeKept(func(p string) error { return t.kept(ctx, p) }, dst, madeDst, len(parents) > 0)
+	return madeKeptBy(ctx, t.kept, dst, madeDst, parents)
 }
 
-func refuseMade(to string, kept error, dst string, undo error) Result {
+func madeKeptBy(ctx context.Context, kept func(context.Context, string) error, dst string, madeDst bool, parents []string) error {
+	if kept == nil {
+		return nil
+	}
+	return firewall.MadeKept(func(p string) error { return kept(ctx, p) }, dst, madeDst, len(parents) > 0)
+}
+
+func refuseMade(to string, kept error, made string, undo error) Result {
 	if undo != nil {
-		return Result{Error: fmt.Sprintf("access denied: %s%v; taking back what this call made at %s failed, and some of it may be left: %v", to, kept, dst, undo)}
+		return Result{Error: fmt.Sprintf("access denied: %s%v; taking back what this call made at %s failed, and some of it may be left: %v", to, kept, made, pathFree(undo))}
 	}
 	return Refusal(ReasonPathRefused, "access denied: "+to+kept.Error())
+}
+
+func rolledBack(ctx context.Context, why string, tried bool, undo, cleanup error) string {
+	if undo != nil {
+		logsink.WarnCtx(ctx, "tools.error", "write move: moving it back to file_path failed: %v", undo)
+	}
+	if cleanup != nil {
+		logsink.WarnCtx(ctx, "tools.error", "write move: folders made to hold to were not all removed: %v", cleanup)
+	}
+	switch {
+	case !tried:
+		return why + "; what lies at to is no longer what this call moved there, so it was not moved back, and where it is now is not known"
+	case undo != nil:
+		return why + "; moving it back to file_path failed, so it may still be at to"
+	case cleanup != nil:
+		return why + "; it was moved back to file_path, and nothing was moved, but folders this call made to hold to could not all be removed"
+	}
+	return why + "; it was moved back to file_path, and nothing was moved"
 }
 
 func (t *WriteTool) heldIn(ctx context.Context) func(string, os.FileInfo, *os.File) error {
@@ -262,38 +297,47 @@ func (t *WriteTool) heldIn(ctx context.Context) func(string, os.FileInfo, *os.Fi
 
 func (t *WriteTool) askAt(ctx context.Context, path string) error {
 	held := t.heldIn(ctx)
-	if held == nil {
+	admitted, bound := ctx.Value(admittedKey{}).(admittedEntry)
+	if held == nil && !bound {
 		return nil
 	}
 	st, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	return held(path, st, nil)
+	if held != nil {
+		if err := held(path, st, nil); err != nil {
+			return err
+		}
+	}
+	if bound {
+		return admitted.still(path, st)
+	}
+	return nil
 }
 
 func stopped(nothing string, err, undo error) Result {
 	if undo != nil {
-		return Result{Error: fmt.Sprintf("%s: %v; taking back the directories this call made failed, and some may be left: %v", nothing, err, undo)}
+		return Result{Error: fmt.Sprintf("%s: %v; taking back the directories this call made failed, and some may be left: %v", nothing, pathFree(err), pathFree(undo))}
 	}
-	return Result{Error: nothing + ": " + err.Error()}
+	return Result{Error: nothing + ": " + pathFree(err).Error()}
 }
 
 func refuseOr(err error) Result {
 	if heldKept(err) {
 		return Refusal(ReasonPathRefused, "access denied: "+err.Error())
 	}
-	return Result{Error: err.Error()}
+	return Result{Error: pathFree(err).Error()}
 }
 
-func refuseMadeOr(to string, err error, dst string, undo error) Result {
+func refuseMadeOr(to string, err error, made string, undo error) Result {
 	if heldKept(err) {
-		return refuseMade(to, err, dst, undo)
+		return refuseMade(to, err, made, undo)
 	}
 	if undo != nil {
-		return Result{Error: fmt.Sprintf("%v; taking back what this call made at %s failed, and some of it may be left: %v", err, dst, undo)}
+		return Result{Error: fmt.Sprintf("%v; taking back what this call made at %s failed, and some of it may be left: %v", pathFree(err), made, pathFree(undo))}
 	}
-	return Result{Error: err.Error()}
+	return Result{Error: pathFree(err).Error()}
 }
 
 type sourceKept struct{ error }
@@ -311,7 +355,8 @@ func side(err error) string {
 func heldKept(err error) bool {
 	var kept *SubstrateError
 	var unchecked *firewall.UncheckedError
-	return errors.As(err, &kept) || errors.As(err, &unchecked)
+	var login *LoginPlaceError
+	return errors.As(err, &kept) || errors.As(err, &unchecked) || errors.As(err, &login) || errors.Is(err, errNotAdmittedEntry) || errors.Is(err, errNothingAdmitted)
 }
 
 func stillMade(path string, made fs.FileInfo) bool {
@@ -366,12 +411,19 @@ func (t *WriteTool) survey(ctx context.Context, dir, dst string) (tree, error) {
 	return c, err
 }
 
-func (c tree) refusal(dir, done string) string {
+func (c tree) refusal(_, done string) string {
+	if why := c.reason(); why != "" {
+		return why + "; nothing was " + done
+	}
+	return ""
+}
+
+func (c tree) reason() string {
 	switch {
 	case c.denied > 0:
-		return fmt.Sprintf("%d path(s) inside %s are protected by the substrate floor; nothing was %s", c.denied, dir, done)
+		return fmt.Sprintf("%d path(s) inside file_path are kept by the host (on the substrate floor, or among the places the shell's wall keeps)", c.denied)
 	case c.unreadable > 0:
-		return fmt.Sprintf("%d path(s) inside %s could not be read; nothing was %s", c.unreadable, dir, done)
+		return fmt.Sprintf("%d path(s) inside file_path could not be read", c.unreadable)
 	}
 	return ""
 }
@@ -404,53 +456,53 @@ func (t *WriteTool) delete(ctx context.Context, path string, recursive bool) (Re
 	}
 	st, err := os.Lstat(path)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	if !st.IsDir() {
 		if err := ctx.Err(); err != nil {
-			return Result{Error: err.Error()}, nil
+			return Result{Error: pathFree(err).Error()}, nil
 		}
 		if err := t.askAt(ctx, path); err != nil {
 			return refuseOr(err), nil
 		}
 		if err := os.Remove(path); err != nil {
-			return Result{Error: err.Error()}, nil
+			return Result{Error: pathFree(err).Error()}, nil
 		}
 		what := "file"
 		if st.Mode()&fs.ModeSymlink != 0 {
 			what = "link"
 		}
-		return Result{Output: "deleted the " + what + " " + path}, nil
+		return Result{Output: "deleted the " + what + " at file_path"}, nil
 	}
 	c, err := t.survey(ctx, path, "")
 	if err != nil {
-		return Result{Error: "nothing was deleted: " + err.Error()}, nil
+		return Result{Error: "nothing was deleted: " + pathFree(err).Error()}, nil
 	}
 	if why := c.refusal(path, "deleted"); why != "" {
 		return Result{Error: why}, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{Error: "nothing was deleted: " + err.Error()}, nil
+		return Result{Error: "nothing was deleted: " + pathFree(err).Error()}, nil
 	}
 	if c.empty() {
 		if err := t.askAt(ctx, path); err != nil {
 			return refuseOr(err), nil
 		}
 		if err := os.Remove(path); err != nil {
-			return Result{Error: err.Error()}, nil
+			return Result{Error: pathFree(err).Error()}, nil
 		}
-		return Result{Output: "deleted the empty directory " + path}, nil
+		return Result{Output: "deleted the empty directory at file_path"}, nil
 	}
 	if !recursive {
-		return Result{Error: fmt.Sprintf("%s is a directory holding %s; pass recursive=true to delete it and everything in it", path, c)}, nil
+		return Result{Error: fmt.Sprintf("file_path is a directory holding %s; pass recursive=true to delete it and everything in it", c)}, nil
 	}
 	if err := t.askAt(ctx, path); err != nil {
 		return refuseOr(err), nil
 	}
 	if err := os.RemoveAll(path); err != nil {
-		return Result{Error: fmt.Sprintf("deleting %s failed part-way, and some of it may be gone: %v", path, err)}, nil
+		return Result{Error: fmt.Sprintf("deleting file_path failed part-way, and some of it may be gone: %v", pathFree(err))}, nil
 	}
-	return Result{Output: fmt.Sprintf("deleted %s and the %s under it", path, c)}, nil
+	return Result{Output: fmt.Sprintf("deleted file_path and the %s under it", c)}, nil
 }
 
 func (t *WriteTool) move(ctx context.Context, from, to string) (Result, error) {
@@ -459,7 +511,19 @@ func (t *WriteTool) move(ctx context.Context, from, to string) (Result, error) {
 	}
 	st, err := os.Lstat(from)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
+	}
+
+	_ = os.SameFile(st, st)
+
+	kept := t.kept
+	if st.Mode()&fs.ModeSymlink != 0 && t.kept != nil && t.keptEntry != nil {
+		kept = func(ctx context.Context, p string) error {
+			if p == to {
+				return t.keptEntry(ctx, p)
+			}
+			return t.kept(ctx, p)
+		}
 	}
 	if filepath.Clean(from) == filepath.Clean(to) {
 		return Result{Error: "file_path and to are the same path; nothing was moved"}, nil
@@ -468,23 +532,23 @@ func (t *WriteTool) move(ctx context.Context, from, to string) (Result, error) {
 	dst, dstErr := os.Lstat(to)
 	if st.IsDir() {
 		if within(resolveForContainment(from), resolveForContainment(to)) {
-			return Result{Error: fmt.Sprintf("%s is inside %s; a directory cannot move into itself", to, from)}, nil
+			return Result{Error: "to is inside file_path; a directory cannot move into itself"}, nil
 		}
 		if dstErr == nil {
-			return Result{Error: fmt.Sprintf("%s already exists; a directory moves to a new path", to)}, nil
+			return Result{Error: "to already exists; a directory moves to a new path"}, nil
 		}
 		if c, err = t.survey(ctx, from, to); err != nil {
-			return Result{Error: "nothing was moved: " + err.Error()}, nil
+			return Result{Error: "nothing was moved: " + pathFree(err).Error()}, nil
 		}
 		if why := c.refusal(from, "moved"); why != "" {
 			return Result{Error: why}, nil
 		}
 	} else if dstErr == nil && dst.IsDir() {
-		return Result{Error: fmt.Sprintf("%s is a directory; to names the new path itself, for example %s", to, filepath.Join(to, filepath.Base(from)))}, nil
+		return Result{Error: "to is a directory; to names the new path itself: the directory and the name it takes there"}, nil
 	}
 	parents, err := makeParents(to)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	if t.window != nil {
 		t.window("parents", to)
@@ -497,34 +561,40 @@ func (t *WriteTool) move(ctx context.Context, from, to string) (Result, error) {
 		return stopped("nothing was moved", err, unmake(parents)), nil
 	}
 	if err := t.askAt(ctx, from); err != nil {
-		return refuseMadeOr("", err, to, unmake(parents)), nil
+		return refuseMadeOr("", err, "to", unmake(parents)), nil
+	}
+
+	if kept != nil {
+		if err := kept(ctx, to); err != nil {
+			return refuseMadeOr("to ", err, "to", unmake(parents)), nil
+		}
 	}
 	across := ""
 	if err := rename(from, to); err != nil {
 		if !errors.Is(err, errCrossDevice) {
-			if kept := t.madeKept(ctx, to, false, parents); kept != nil {
-				return refuseMade("to ", kept, to, unmake(parents)), nil
+			if kept := madeKeptBy(ctx, kept, to, false, parents); kept != nil {
+				return refuseMade("to ", kept, "to", unmake(parents)), nil
 			}
-			return Result{Error: err.Error()}, nil
+			return Result{Error: pathFree(err).Error()}, nil
 		}
 
 		made, cerr := carry(ctx, from, to, st, c, dstErr != nil, t.heldIn(ctx))
-		if kept := t.madeKept(ctx, to, made != nil, parents); kept != nil {
+		if kept := madeKeptBy(ctx, kept, to, made != nil, parents); kept != nil {
 			var undo error
 			if stillMade(to, made) {
 				undo = os.RemoveAll(to)
 			}
-			return refuseMade("to ", kept, to, errors.Join(undo, unmake(parents))), nil
+			return refuseMade("to ", kept, "to", errors.Join(undo, unmake(parents))), nil
 		}
 		if heldKept(cerr) {
 			var undo error
 			if stillMade(to, made) {
 				undo = os.RemoveAll(to)
 			}
-			return refuseMade(side(cerr), cerr, to, errors.Join(undo, unmake(parents))), nil
+			return refuseMade(side(cerr), cerr, "to", errors.Join(undo, unmake(parents))), nil
 		}
 		if cerr != nil {
-			return Result{Error: fmt.Sprintf("%s and %s are on different filesystems, and copying failed: %v; %s is unchanged", from, to, cerr, from)}, nil
+			return Result{Error: fmt.Sprintf("file_path and to are on different filesystems, and copying failed: %v; file_path is unchanged", pathFree(cerr))}, nil
 		}
 
 		if err := t.askAt(ctx, from); err != nil {
@@ -532,39 +602,63 @@ func (t *WriteTool) move(ctx context.Context, from, to string) (Result, error) {
 			if stillMade(to, made) {
 				undo = os.RemoveAll(to)
 			}
-			return refuseMadeOr("", err, to, errors.Join(undo, unmake(parents))), nil
+			return refuseMadeOr("", err, "to", errors.Join(undo, unmake(parents))), nil
 		}
 		if err := os.RemoveAll(from); err != nil {
-			return Result{Error: fmt.Sprintf("copied %s to %s across filesystems, but could not remove %s: %v", from, to, from, err)}, nil
+			return Result{Error: fmt.Sprintf("copied file_path to the destination across filesystems, but could not remove file_path: %v", pathFree(err))}, nil
 		}
 		across = " (across filesystems: copied, then removed)"
 	} else if dstErr != nil {
 
-		if kept := t.madeKept(ctx, to, true, parents); kept != nil {
-			undo := fmt.Errorf("%s is no longer what this call moved there, and nothing was moved back", to)
-			if stillMade(to, st) {
+		if kept := madeKeptBy(ctx, kept, to, true, parents); kept != nil {
+			tried := stillMade(to, st)
+			var undo error
+			if tried {
 				undo = rename(to, from)
 			}
-			return refuseMade("to ", kept, to, errors.Join(undo, unmake(parents))), nil
+			cleanup := unmake(parents)
+			if tried && undo == nil && cleanup == nil {
+
+				return Refusal(ReasonPathRefused, rolledBack(ctx, "access denied: to "+kept.Error(), true, nil, nil)), nil
+			}
+			return Result{Error: rolledBack(ctx, "access denied: to "+kept.Error(), tried, undo, cleanup)}, nil
+		}
+
+		if st.IsDir() && t.deny != nil {
+			if after, serr := t.survey(ctx, to, from); serr != nil || after.refusal(from, "moved") != "" {
+				tried := stillMade(to, st)
+				var undo error
+				if tried {
+					undo = rename(to, from)
+				}
+				cleanup := unmake(parents)
+				why := "file_path changed after it was surveyed: " + after.reason()
+				if serr != nil {
+
+					logsink.WarnCtx(ctx, "tools.error", "write move: file_path could not be surveyed again after the move: %v", serr)
+					why = "file_path could not be surveyed again after the move"
+				}
+				return Result{Error: rolledBack(ctx, why, tried, undo, cleanup)}, nil
+			}
 		}
 	}
 	made := created(parents)
 	switch {
 	case st.IsDir() && c.empty():
-		return Result{Output: fmt.Sprintf("moved the empty directory %s to %s", from, to) + across + made}, nil
+		return Result{Output: "moved the empty directory at file_path to the destination" + across + made}, nil
 	case st.IsDir():
-		return Result{Output: fmt.Sprintf("moved %s to %s with the %s under it", from, to, c) + across + made}, nil
+		return Result{Output: fmt.Sprintf("moved file_path to the destination with the %s under it", c) + across + made}, nil
 	case dstErr == nil:
-		return Result{Output: fmt.Sprintf("moved %s to %s, replacing the file there", from, to) + across + made}, nil
+		return Result{Output: "moved file_path to the destination, replacing the file there" + across + made}, nil
 	}
-	return Result{Output: fmt.Sprintf("moved %s to %s", from, to) + across + made}, nil
+	return Result{Output: "moved file_path to the destination" + across + made}, nil
 }
 
 func carry(ctx context.Context, from, to string, st fs.FileInfo, c tree, fresh bool, held func(string, os.FileInfo, *os.File) error) (fs.FileInfo, error) {
 	switch {
 	case st.IsDir():
 		if c.other > 0 {
-			return nil, fmt.Errorf("%s holds %d FIFO(s), socket(s) or device(s), which no copy carries", from, c.other)
+			return nil, fmt.Errorf("file_path holds %d FIFO(s), socket(s) or device(s), which no copy carries", c.other)
 		}
 		return copyTree(ctx, from, to, held)
 	case st.Mode()&fs.ModeSymlink != 0:
@@ -577,10 +671,10 @@ func carry(ctx context.Context, from, to string, st fs.FileInfo, c tree, fresh b
 		}
 		return os.Lstat(to)
 	case st.Mode().IsRegular():
-		_, made, err := copyFile(ctx, from, to, st.Mode().Perm(), fresh, held)
+		_, made, err := copyFile(ctx, from, to, fresh, held)
 		return made, err
 	}
-	return nil, fmt.Errorf("%s is not a file, a directory or a link", from)
+	return nil, errors.New("file_path is not a file, a directory or a link")
 }
 
 func (t *WriteTool) copy(ctx context.Context, from, to string, recursive bool) (Result, error) {
@@ -589,7 +683,7 @@ func (t *WriteTool) copy(ctx context.Context, from, to string, recursive bool) (
 	}
 	st, err := os.Stat(from)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	if filepath.Clean(from) == filepath.Clean(to) {
 		return Result{Error: "file_path and to are the same path; nothing was copied"}, nil
@@ -599,25 +693,25 @@ func (t *WriteTool) copy(ctx context.Context, from, to string, recursive bool) (
 		root := resolveForContainment(from)
 		switch {
 		case !recursive:
-			return Result{Error: fmt.Sprintf("%s is a directory; pass recursive=true to copy it and everything in it", from)}, nil
+			return Result{Error: "file_path is a directory; pass recursive=true to copy it and everything in it"}, nil
 		case within(root, resolveForContainment(to)):
-			return Result{Error: fmt.Sprintf("%s is inside %s; a directory cannot be copied into itself", to, from)}, nil
+			return Result{Error: "to is inside file_path; a directory cannot be copied into itself"}, nil
 		case dstErr == nil:
-			return Result{Error: fmt.Sprintf("%s already exists; a directory is copied to a new path", to)}, nil
+			return Result{Error: "to already exists; a directory is copied to a new path"}, nil
 		}
 		c, err := t.survey(ctx, root, to)
 		if err != nil {
-			return Result{Error: "nothing was copied: " + err.Error()}, nil
+			return Result{Error: "nothing was copied: " + pathFree(err).Error()}, nil
 		}
 		if why := c.refusal(from, "copied"); why != "" {
 			return Result{Error: why}, nil
 		}
 		if c.other > 0 {
-			return Result{Error: fmt.Sprintf("%s holds %d FIFO(s), socket(s) or device(s), which no copy carries; nothing was copied", from, c.other)}, nil
+			return Result{Error: fmt.Sprintf("file_path holds %d FIFO(s), socket(s) or device(s), which no copy carries; nothing was copied", c.other)}, nil
 		}
 		parents, err := makeParents(to)
 		if err != nil {
-			return Result{Error: err.Error()}, nil
+			return Result{Error: pathFree(err).Error()}, nil
 		}
 		made, cerr := copyTree(ctx, root, to, t.heldIn(ctx))
 		if kept := t.madeKept(ctx, to, made != nil, parents); kept != nil {
@@ -625,32 +719,32 @@ func (t *WriteTool) copy(ctx context.Context, from, to string, recursive bool) (
 			if stillMade(to, made) {
 				undo = os.RemoveAll(to)
 			}
-			return refuseMade("to ", kept, to, errors.Join(undo, unmake(parents))), nil
+			return refuseMade("to ", kept, "to", errors.Join(undo, unmake(parents))), nil
 		}
 		if heldKept(cerr) {
 			var undo error
 			if stillMade(to, made) {
 				undo = os.RemoveAll(to)
 			}
-			return refuseMade(side(cerr), cerr, to, errors.Join(undo, unmake(parents))), nil
+			return refuseMade(side(cerr), cerr, "to", errors.Join(undo, unmake(parents))), nil
 		}
 		if cerr != nil {
-			return Result{Error: fmt.Sprintf("copying %s failed: %v", from, cerr)}, nil
+			return Result{Error: fmt.Sprintf("copying file_path failed: %v", pathFree(cerr))}, nil
 		}
-		return Result{Output: fmt.Sprintf("copied %s to %s with the %s under it", from, to, c) + created(parents)}, nil
+		return Result{Output: fmt.Sprintf("copied file_path to the destination with the %s under it", c) + created(parents)}, nil
 	}
 	if !st.Mode().IsRegular() {
-		return Result{Error: fmt.Sprintf("%s is not a regular file; nothing was copied", from)}, nil
+		return Result{Error: "file_path is not a regular file; nothing was copied"}, nil
 	}
 	if dstErr == nil && dst.IsDir() {
-		return Result{Error: fmt.Sprintf("%s is a directory; to names the new path itself, for example %s", to, filepath.Join(to, filepath.Base(from)))}, nil
+		return Result{Error: "to is a directory; to names the new path itself: the directory and the name it takes there"}, nil
 	}
 	if dstErr == nil && os.SameFile(st, dst) {
 		return Result{Error: "file_path and to are the same file; nothing was copied"}, nil
 	}
 	parents, err := makeParents(to)
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	if t.window != nil {
 		t.window("parents", to)
@@ -658,32 +752,32 @@ func (t *WriteTool) copy(ctx context.Context, from, to string, recursive bool) (
 	if err := ctx.Err(); err != nil {
 		return stopped("nothing was copied", err, unmake(parents)), nil
 	}
-	n, made, err := copyFile(ctx, from, to, st.Mode().Perm(), dstErr != nil, t.heldIn(ctx))
+	n, made, err := copyFile(ctx, from, to, dstErr != nil, t.heldIn(ctx))
 	if heldKept(err) {
 		var undo error
 		if stillMade(to, made) {
 			undo = os.Remove(to)
 		}
-		return refuseMade(side(err), err, to, errors.Join(undo, unmake(parents))), nil
+		return refuseMade(side(err), err, "to", errors.Join(undo, unmake(parents))), nil
 	}
 	if kept := t.madeKept(ctx, to, made != nil, parents); kept != nil {
 		var undo error
 		if stillMade(to, made) {
 			undo = os.Remove(to)
 		}
-		return refuseMade("to ", kept, to, errors.Join(undo, unmake(parents))), nil
+		return refuseMade("to ", kept, "to", errors.Join(undo, unmake(parents))), nil
 	}
 	if err != nil {
-		return Result{Error: err.Error()}, nil
+		return Result{Error: pathFree(err).Error()}, nil
 	}
 	was := "new file"
 	if made == nil {
 		was = "replaced a file"
 	}
-	return Result{Output: fmt.Sprintf("copied %s to %s (%d bytes; %s)", from, to, n, was) + created(parents)}, nil
+	return Result{Output: fmt.Sprintf("copied file_path to the destination (%d bytes; %s)", n, was) + created(parents)}, nil
 }
 
-func copyFile(ctx context.Context, from, to string, perm os.FileMode, fresh bool, held func(string, os.FileInfo, *os.File) error) (int64, fs.FileInfo, error) {
+func copyFile(ctx context.Context, from, to string, fresh bool, held func(string, os.FileInfo, *os.File) error) (int64, fs.FileInfo, error) {
 	in, src, err := openRegular(from)
 	if err != nil {
 		return 0, nil, err
@@ -698,6 +792,7 @@ func copyFile(ctx context.Context, from, to string, perm os.FileMode, fresh bool
 	if err := ctx.Err(); err != nil {
 		return 0, nil, err
 	}
+	perm := src.Mode().Perm()
 	out, made, err := openForCopy(to, perm, fresh, held)
 	if err != nil {
 		return 0, made, err
@@ -707,11 +802,15 @@ func copyFile(ctx context.Context, from, to string, perm os.FileMode, fresh bool
 		effect = "was created for the copy"
 	}
 	n, err := io.Copy(out, ctxReader{ctx, in})
+	if err == nil && made != nil && runtime.GOOS != "windows" {
+
+		err = out.Chmod(perm)
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return n, made, fmt.Errorf("%w; %s %s and holds %d of the %d bytes of %s", err, to, effect, n, src.Size(), from)
+		return n, made, fmt.Errorf("%w; to %s and holds %d of the %d bytes of file_path", pathFree(err), effect, n, src.Size())
 	}
 	return n, made, nil
 }
@@ -729,7 +828,7 @@ func copyTree(ctx context.Context, from, to string, held func(string, os.FileInf
 	}
 	made, err = handleStat(to)
 	if err != nil {
-		return nil, fmt.Errorf("%w; %s was created and is left as it is", err, to)
+		return nil, fmt.Errorf("%w; to was created and is left as it is", pathFree(err))
 	}
 	defer func() {
 		if err == nil {
@@ -737,12 +836,12 @@ func copyTree(ctx context.Context, from, to string, held func(string, os.FileInf
 		}
 		if now, serr := handleStat(to); serr != nil || !os.SameFile(made, now) {
 			made = nil
-			err = fmt.Errorf("%w; the partial copy at %s was not removed: it is no longer the directory this copy made", err, to)
+			err = fmt.Errorf("%w; the partial copy at to was not removed: it is no longer the directory this copy made", pathFree(err))
 		} else if rerr := os.RemoveAll(to); rerr != nil {
-			err = fmt.Errorf("%w; removing the partial copy at %s failed: %v", err, to, rerr)
+			err = fmt.Errorf("%w; removing the partial copy at to failed: %v", pathFree(err), pathFree(rerr))
 		} else {
 			made = nil
-			err = fmt.Errorf("%w; the partial copy was removed", err)
+			err = fmt.Errorf("%w; the partial copy was removed", pathFree(err))
 		}
 	}()
 	return made, filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
@@ -774,7 +873,7 @@ func copyTree(ctx context.Context, from, to string, held func(string, os.FileInf
 			}
 			return os.Symlink(target, dst)
 		}
-		_, _, err = copyFile(ctx, p, dst, info.Mode().Perm(), true, held)
+		_, _, err = copyFile(ctx, p, dst, true, held)
 		return err
 	})
 }

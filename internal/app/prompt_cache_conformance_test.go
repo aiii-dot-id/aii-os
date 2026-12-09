@@ -30,13 +30,8 @@ var updatePromptCache = flag.Bool("update-prompt-cache", false, "rewrite testdat
 
 const m3ResetNote = "[Earlier provider reasoning was reset because its context changed."
 
-// m3Reasoning names the reasoning the fake returns with its answer to the
-// session's nth request: a thinking block's signature, a reasoning item's
-// encrypted content, a thought signature, or reasoning_content.
 func m3Reasoning(n int) string { return fmt.Sprintf("m3-reasoning-%03d", n) }
 
-// m3Call is one tool call the fake asks for; m3Reply is its answer to one
-// request: calls, or the turn's answer when there are none.
 type m3Call struct{ name, args string }
 
 type m3Reply struct {
@@ -44,17 +39,11 @@ type m3Reply struct {
 	text  string
 }
 
-// m3Turn is one resident turn of the script: the operator's words and the
-// answer to each request the turn makes, its tool rounds first.
 type m3Turn struct {
 	words  string
 	rounds []m3Reply
 }
 
-// m3Script is an ordinary working session: twelve operator turns, eight of
-// them with tool rounds (eleven rounds, one of them two calls), touching a
-// file, the record, recall and a work session, so that what moves between
-// requests is what moves in real use.
 func m3Script(dir string) []m3Turn {
 	plan := filepath.Join(dir, "plan.md")
 	draft := filepath.Join(dir, "draft.md")
@@ -93,34 +82,25 @@ func m3Script(dir string) []m3Turn {
 	}
 }
 
-// m3Part is one part of a request as the provider reads it, and its bytes.
 type m3Part struct {
 	label string
 	bytes []byte
 }
 
-// m3Request is one request of the session: where it stands, its parts in
-// the order the provider reads them, the cache markers it carries (by
-// path, with the marker as sent), and its top-level members.
 type m3Request struct {
 	turn, round int
-	reply       int // the session's ordinal of this request, which names its answer's reasoning
+	reply       int
 	body        []byte
 	parts       []m3Part
 	marks       map[string]string
 	members     map[string]json.RawMessage
 }
 
-// m3Dialect is one wire dialect, on the shipped entry that speaks it.
 type m3Dialect struct {
-	name  string // its row in the recorded file
-	entry string // the shipped providers.json entry its client is resolved from
-	model string // the model asked for; "" is the entry's default_model
-	// replays: a round's reasoning rides the later calls of its turn on
-	// this entry: the provider's own blocks on the native dialects
-	// (anthropic.go, chatgpt.go and gemini.go replay NativeContent), raw
-	// reasoning on the chat dialect only where the entry sets
-	// replay_reasoning (client.go, withReplay).
+	name  string
+	entry string
+	model string
+
 	replays bool
 	setup   func(t *testing.T, e *providerEntry)
 	answer  func(w http.ResponseWriter, n int, model string, r m3Reply)
@@ -136,11 +116,11 @@ func m3Dialects() []m3Dialect {
 			answer: m3AnswerMessages, read: m3ReadMessages, marks: m3MessagesMarks},
 		{name: "openai-chat", entry: "Local server", model: "m3-local-model", replays: true, setup: m3LocalServer,
 			answer: m3AnswerChat, read: m3ReadChat, marks: m3PlainChatMarks},
-		{name: "openai-chat-explicit-cache", entry: "OpenAI", replays: false, setup: m3Key,
+		{name: "openai-chat-explicit-cache", entry: "OpenAI", replays: false, setup: m3ChatKey,
 			answer: m3AnswerChat, read: m3ReadChat, marks: m3ExplicitChatMarks},
 		{name: "responses", entry: "ChatGPT (Plus/Pro)", replays: true, setup: m3CodexCredential,
 			answer: m3AnswerResponses, read: m3ReadResponses, marks: m3ResponsesMarks},
-		{name: "responses-api-key", entry: "OpenAI", replays: true, setup: m3ResponsesKey,
+		{name: "responses-api-key", entry: "OpenAI", replays: true, setup: m3Key,
 			answer: m3AnswerResponses, read: m3ReadResponses, marks: m3ResponsesMarks},
 		{name: "gemini", entry: "Google Gemini", replays: true, setup: m3Key,
 			answer: m3AnswerGemini, read: m3ReadGemini, marks: m3GeminiMarks},
@@ -185,14 +165,11 @@ func TestEveryDialectKeepsTheCachedPrefixAcrossAScriptedSession(t *testing.T) {
 	}
 }
 
-// m3Session is what one dialect's session sent: its resident requests in
-// order, the words of each turn, and the requests no resident turn made.
 type m3Session struct {
 	app      *App
 	requests []m3Request
 	words    []string
-	// current is, by turn, the index of the part that holds the turn's
-	// words: the last part of the turn's first request.
+
 	current []int
 	others  int
 }
@@ -201,9 +178,7 @@ func m3RunSession(t *testing.T, d m3Dialect) *m3Session {
 	t.Helper()
 	a, dir := dispatchApp(t)
 	t.Cleanup(func() { stopApp(t, a) })
-	// The scripted session answers each turn once: the work's own
-	// continuation (2026-11-06) is switched off here, as the chain tests
-	// do, so the prefix is measured across the turns the script makes.
+
 	off := false
 	a.cfgMu.Lock()
 	a.cfg.Agency.TurnContinuation = &off
@@ -228,8 +203,7 @@ func m3RunSession(t *testing.T, d m3Dialect) *m3Session {
 			return
 		}
 		mu.Lock()
-		// A resident turn's request carries the turn block; anything else
-		// (a facility pass) is answered and kept out of the session.
+
 		if !bytes.Contains(body, []byte(conversation.TurnOpen)) {
 			others++
 			mu.Unlock()
@@ -255,7 +229,7 @@ func m3RunSession(t *testing.T, d m3Dialect) *m3Session {
 		before := len(bodies)
 		mu.Unlock()
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-		ctx = interaction.WithSaid(ctx, interaction.SaidTyped) // as the chat door marks what the operator types
+		ctx = interaction.WithSaid(ctx, interaction.SaidTyped)
 		if err := a.acquireTurn(ctx); err != nil {
 			cancel()
 			t.Fatalf("%s: turn %d: %v", d.name, i+1, err)
@@ -301,7 +275,7 @@ func m3Client(t *testing.T, d m3Dialect, model, endpoint string) *llm.Client {
 	d.setup(t, &entry)
 	writeTestProviders(t, dir, entry)
 	r := New(&Config{LLM: LLMConfig{Provider: entry.Name, Model: entry.DefaultModel, TimeoutSeconds: 10, Retries: -1}, SourcePath: filepath.Join(dir, "config.json")})
-	t.Cleanup(r.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, r) })
 	cc, _, err := r.resolveLLM()
 	if err != nil {
 		t.Fatalf("%s: resolve %q: %v", d.name, d.entry, err)
@@ -313,7 +287,6 @@ func m3Client(t *testing.T, d m3Dialect, model, endpoint string) *llm.Client {
 	return llm.New(&cc)
 }
 
-// m3DialectOf is the dialect a row is for.
 func m3DialectOf(d m3Dialect) llm.Dialect {
 	switch {
 	case strings.HasPrefix(d.name, "anthropic"):
@@ -326,8 +299,6 @@ func m3DialectOf(d m3Dialect) llm.Dialect {
 	return llm.DialectGemini
 }
 
-// m3Model is the model a row asks for: its own, or its entry's
-// default_model as shipped.
 func m3Model(t *testing.T, d m3Dialect) string {
 	t.Helper()
 	if d.model != "" {
@@ -342,20 +313,13 @@ func m3Model(t *testing.T, d m3Dialect) string {
 	return ""
 }
 
-// m3Key gives an entry that takes a key a fixture one, so nothing reads
-// the environment for it.
 func m3Key(t *testing.T, e *providerEntry) { e.APIKey = "m3-fixture-key" }
 
-// m3ResponsesKey is the OpenAI entry on a key, with the Responses shape
-// selected on it, as an operator selects it on the provider's card.
-func m3ResponsesKey(t *testing.T, e *providerEntry) {
+func m3ChatKey(t *testing.T, e *providerEntry) {
 	e.APIKey = "m3-fixture-key"
-	e.APIType = "responses"
+	e.APIType = "openai"
 }
 
-// m3LocalServer is the operator's own server, as a local thinking model is
-// set up: its reasoning goes back within the turn (replay_reasoning), the
-// one way the chat dialect carries it.
 func m3LocalServer(t *testing.T, e *providerEntry) {
 	e.APIKey = "m3-fixture-key"
 	e.ReplayReasoning = true
@@ -379,8 +343,6 @@ func m3ClaudeCredential(t *testing.T, e *providerEntry) {
 	e.CredentialOptions["keychain_service"] = "aii-os-test-absent-" + path
 }
 
-// m3CodexCredential gives the ChatGPT subscription entry a fixture original
-// of its credential: a token that names its account as the vendor's does.
 func m3CodexCredential(t *testing.T, e *providerEntry) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "auth.json")
@@ -396,9 +358,6 @@ func m3CodexCredential(t *testing.T, e *providerEntry) {
 	}
 	e.CredentialOptions["file"] = path
 }
-
-// The fake's answers, one dialect each. Every answer carries reasoning
-// named by its request (m3Reasoning), as a thinking model's does.
 
 func m3AnswerMessages(w http.ResponseWriter, n int, model string, r m3Reply) {
 	content := []map[string]any{{"type": "thinking", "thinking": "", "signature": m3Reasoning(n)}}
@@ -455,7 +414,7 @@ func m3AnswerGemini(w http.ResponseWriter, n int, model string, r m3Reply) {
 	for i, c := range r.calls {
 		part := map[string]any{"functionCall": map[string]any{"name": c.name, "args": json.RawMessage(c.args)}}
 		if i == 0 {
-			part["thoughtSignature"] = m3Reasoning(n) // the signature rides a step's first call
+			part["thoughtSignature"] = m3Reasoning(n)
 		}
 		parts = append(parts, part)
 	}
@@ -477,10 +436,6 @@ func m3WriteEvent(w http.ResponseWriter, v any) {
 	fmt.Fprintf(w, "data: %s\n\n", b)
 }
 
-// Reading a request: its parts in the order the provider reads them, and
-// its cache markers.
-
-// m3Members is a request body's top-level members, as sent.
 func m3Members(t *testing.T, body []byte) map[string]json.RawMessage {
 	t.Helper()
 	var m map[string]json.RawMessage
@@ -490,7 +445,6 @@ func m3Members(t *testing.T, body []byte) map[string]json.RawMessage {
 	return m
 }
 
-// m3Elements is a JSON array's elements, each as sent.
 func m3Elements(t *testing.T, raw json.RawMessage) []json.RawMessage {
 	t.Helper()
 	if len(raw) == 0 {
@@ -503,9 +457,6 @@ func m3Elements(t *testing.T, raw json.RawMessage) []json.RawMessage {
 	return out
 }
 
-// m3Settings is a request's other top-level members — its model, its
-// output and thinking settings, its cache key — as one part, read first: a
-// provider keys its cache on them too, and none of them is appended to.
 func m3Settings(t *testing.T, m map[string]json.RawMessage, parts ...string) m3Part {
 	t.Helper()
 	rest := map[string]json.RawMessage{}
@@ -517,7 +468,6 @@ func m3Settings(t *testing.T, m map[string]json.RawMessage, parts ...string) m3P
 	return m3Part{"settings", m3Encode(t, rest)}
 }
 
-// m3Label names a message by its index and what it is.
 func m3Label(prefix string, i int, raw json.RawMessage) string {
 	var m struct{ Role, Type string }
 	_ = json.Unmarshal(raw, &m)
@@ -528,16 +478,6 @@ func m3Label(prefix string, i int, raw json.RawMessage) string {
 	return fmt.Sprintf("%s[%d] (%s)", prefix, i, what)
 }
 
-// m3ReadMessages reads the Messages dialect in the provider's own order:
-// tools, then the system blocks, then the messages. Its cache markers are
-// read out and the parts compared without them, because the dialect moves
-// the tail marker on every request (anthropic.go, "Auto caches the growing
-// conversation tail") and a replayed block re-encodes its members around a
-// marker (replay.go, anthContent.MarshalJSON): a block is compared as its
-// members, in one order, without the marker. The subscription's billing
-// block is compared as a placeholder: its checksum covers the whole body
-// and its prompt id is new on every request (claude_wire.go, claudeBilling
-// and signClaudeBody), so it is new bytes on every request by design.
 func m3ReadMessages(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	t.Helper()
 	m := m3Members(t, body)
@@ -559,8 +499,6 @@ func m3ReadMessages(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	return parts, marks
 }
 
-// m3Canonical is raw re-encoded with its members in one order and every
-// cache_control member taken out, each recorded in marks by its path.
 func m3Canonical(t *testing.T, raw json.RawMessage, path string, marks map[string]string) []byte {
 	t.Helper()
 	if len(raw) == 0 {
@@ -604,9 +542,6 @@ func m3Encode(t *testing.T, v any) []byte {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
-// m3ReadChat reads the chat dialect as sent: the system message, the
-// tools, then the other messages. Its cache markers are the breakpoints in
-// a message's parts (cache.go, applyOpenAICache).
 func m3ReadChat(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	t.Helper()
 	m := m3Members(t, body)
@@ -636,9 +571,6 @@ func m3ReadChat(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	return parts, marks
 }
 
-// m3ReadResponses reads the Responses dialect as sent: the instructions,
-// the tools, then the input items. It carries no marker; its cache is
-// routed by prompt_cache_key, a top-level member.
 func m3ReadResponses(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	t.Helper()
 	m := m3Members(t, body)
@@ -649,9 +581,6 @@ func m3ReadResponses(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	return parts, map[string]string{}
 }
 
-// m3ReadGemini reads generateContent as sent: the system instruction, the
-// tools, then the contents. It carries no cache setting (cache.go: "the
-// Gemini API caches a repeated prefix by itself").
 func m3ReadGemini(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	t.Helper()
 	m := m3Members(t, body)
@@ -662,9 +591,6 @@ func m3ReadGemini(t *testing.T, body []byte) ([]m3Part, map[string]string) {
 	return parts, map[string]string{}
 }
 
-// m3HoldPrefix holds every request of the session to the one before it:
-// within a turn, the whole of it; across turns, everything up to the end of
-// the previous turn's words.
 func m3HoldPrefix(t *testing.T, d m3Dialect, s *m3Session) {
 	t.Helper()
 	for i := 1; i < len(s.requests); i++ {
@@ -680,7 +606,11 @@ func m3HoldPrefix(t *testing.T, d m3Dialect, s *m3Session) {
 			need, why = m3Offset(prev.parts, c)+at+len(words), "everything up to the end of the previous turn's words"
 		}
 		same, label, inner := m3Common(prev.parts, next.parts)
-		if same < need {
+		if same < need && label == "settings" {
+
+			t.Errorf("%s: turn %d request %d does not keep %s (turn %d request %d): the first byte that differs is byte %d of the cached prefix, %d bytes into settings, and %d bytes were to be kept; the settings members that differ: %s",
+				d.name, next.turn, next.round, why, prev.turn, prev.round, same, inner, need, m3SettingsDiff(t, prev.parts, next.parts))
+		} else if same < need {
 			t.Errorf("%s: turn %d request %d does not keep %s (turn %d request %d): the first byte that differs is byte %d of the cached prefix, %d bytes into %s, and %d bytes were to be kept.\nbefore: %s\nafter:  %s",
 				d.name, next.turn, next.round, why, prev.turn, prev.round, same, inner, label, need,
 				m3Around(prev.parts, same), m3Around(next.parts, same))
@@ -688,11 +618,44 @@ func m3HoldPrefix(t *testing.T, d m3Dialect, s *m3Session) {
 	}
 }
 
-// m3Length is the length of a request's parts read as one stream, a byte
-// between parts.
+func m3SettingsDiff(t *testing.T, a, b []m3Part) string {
+	t.Helper()
+	read := func(parts []m3Part) map[string]json.RawMessage {
+		for _, p := range parts {
+			if p.label == "settings" {
+				var m map[string]json.RawMessage
+				if err := json.Unmarshal(p.bytes, &m); err != nil {
+					t.Fatalf("settings: %v", err)
+				}
+				return m
+			}
+		}
+		return nil
+	}
+	ma, mb := read(a), read(b)
+	var out []string
+	for k, va := range ma {
+		switch vb, ok := mb[k]; {
+		case !ok:
+			out = append(out, k+" (only before)")
+		case !bytes.Equal(va, vb):
+			out = append(out, k+" (changed)")
+		}
+	}
+	for k := range mb {
+		if _, ok := ma[k]; !ok {
+			out = append(out, k+" (only after)")
+		}
+	}
+	if len(out) == 0 {
+		return "none by member (the encoding differs)"
+	}
+	slices.Sort(out)
+	return strings.Join(out, ", ")
+}
+
 func m3Length(parts []m3Part) int { return m3Offset(parts, len(parts)) }
 
-// m3Offset is where part i starts in that stream.
 func m3Offset(parts []m3Part, i int) int {
 	n := 0
 	for _, p := range parts[:i] {
@@ -701,8 +664,6 @@ func m3Offset(parts []m3Part, i int) int {
 	return n
 }
 
-// m3Common is how many bytes two requests share from the start, and the
-// part (and the offset in it) where they first differ.
 func m3Common(a, b []m3Part) (int, string, int) {
 	n := 0
 	for i := range a {
@@ -722,7 +683,6 @@ func m3Common(a, b []m3Part) (int, string, int) {
 	return n, "(nothing: the earlier request is a prefix of the later)", 0
 }
 
-// m3Around is the stream's bytes either side of offset, for a failure.
 func m3Around(parts []m3Part, offset int) string {
 	var stream []byte
 	for _, p := range parts {
@@ -736,9 +696,6 @@ func m3Around(parts []m3Part, offset int) string {
 	return strconv.Quote(string(stream[from:offset])) + " | " + strconv.Quote(string(stream[offset:to]))
 }
 
-// m3ComposedStable is the stable part of the system text the session's
-// identity is composed with (prompt.Prompt.StableLen): what the dialects
-// mark, key or split on.
 func m3ComposedStable(t *testing.T, s *m3Session) string {
 	t.Helper()
 	ws, err := s.app.buildWorkState(t.Context())
@@ -755,16 +712,6 @@ func m3ComposedStable(t *testing.T, s *m3Session) string {
 	return p.Text[:p.StableLen]
 }
 
-// m3MessagesMarks holds the Messages dialect's cache markers to the places
-// anthropic.go names: the last tool (it "extends the cached span over the
-// (frozen) tool schemas"), the system's stable block ("the system prompt
-// splits at the composer's cache seam ... into a stable block marked
-// cache_control:ephemeral and a volatile block after it"), in auto mode the
-// last block before the current message (THE HISTORY BOUNDARY: "It takes
-// the fourth slot: tools, the system's stable block, this, and the tail"),
-// and the tail, the last block that can carry one. The tail takes the
-// entry's tail_ttl, the others its ttl; nothing else carries a marker, and
-// never more than four.
 func m3MessagesMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	t.Helper()
 	stable := m3ComposedStable(t, s)
@@ -809,8 +756,7 @@ func m3MessagesMarks(t *testing.T, d m3Dialect, s *m3Session) {
 			fmt.Sprintf("tools[%d]", len(tools)-1): marker(policy.TTL),
 			fmt.Sprintf("system[%d]", stableAt):    marker(policy.TTL),
 		}
-		// The current message is the turn's words; its part index is past
-		// the tools and the system.
+
 		current := s.current[r.turn-1] - 3
 		last := func(upTo int) string {
 			for i := upTo - 1; i >= 0; i-- {
@@ -850,11 +796,6 @@ func m3Marks(m map[string]string) string {
 	return strings.Join(lines, "\n")
 }
 
-// m3PlainChatMarks: a chat entry with no cache policy sends what it always
-// sent, the system text as a string and no cache member (cache.go,
-// applyOpenAICache: "Generic compatible servers keep their original
-// string-message shape unless their model contract explicitly declares
-// support for cache breakpoints").
 func m3PlainChatMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	t.Helper()
 	for _, r := range s.requests {
@@ -874,13 +815,6 @@ func m3PlainChatMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	}
 }
 
-// m3ExplicitChatMarks: on a model that declares cache breakpoints the
-// system message is split at the stable seam and the stable part carries
-// the breakpoint (cache.go, applyOpenAICache, "Up to three stable
-// boundaries plus the vendor's implicit tail"); the request is routed by a
-// key that is the digest of that stable part (stablePrefixKey), with the
-// vendor's implicit mode and its 30-minute retention. All of it holds still
-// for the session.
 func m3ExplicitChatMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	t.Helper()
 	stable := m3ComposedStable(t, s)
@@ -904,11 +838,6 @@ func m3ExplicitChatMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	}
 }
 
-// m3ResponsesMarks: the Responses dialect routes its cache by a key that
-// follows the stable part of the system prompt where the entry states none
-// (chatgpt.go: "the key follows the stable part of the system prompt").
-// The output cap goes to the public API on a key and never to the ChatGPT
-// backend, which refuses it.
 func m3ResponsesMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	t.Helper()
 	stable := m3ComposedStable(t, s)
@@ -929,7 +858,6 @@ func m3ResponsesMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	}
 }
 
-// m3GeminiMarks: a Gemini request carries no cache setting at all.
 func m3GeminiMarks(t *testing.T, d m3Dialect, s *m3Session) {
 	t.Helper()
 	for _, r := range s.requests {
@@ -942,7 +870,7 @@ func m3GeminiMarks(t *testing.T, d m3Dialect, s *m3Session) {
 func m3ReasoningRow(t *testing.T, d m3Dialect, s *m3Session) string {
 	t.Helper()
 	carried, resets := 0, 0
-	var expect []int // the replies whose reasoning this request should carry
+	var expect []int
 	for i, r := range s.requests {
 		if bytes.Contains(r.body, []byte("m3-reasoning-")) {
 			carried++
@@ -971,4 +899,21 @@ func m3ReasoningRow(t *testing.T, d m3Dialect, s *m3Session) string {
 		}
 	}
 	return fmt.Sprintf("%-28s %8d %8d %7d\n", d.name, len(s.requests), carried, resets)
+}
+
+func TestTheSettingsThatDifferAreNamedWithoutTheirValues(t *testing.T) {
+	part := func(s string) []m3Part { return []m3Part{{"settings", []byte(s)}, {"input", []byte(`[]`)}} }
+	got := m3SettingsDiff(t, part(`{"model":"m-1","store":false,"prompt_cache_key":"k-1"}`),
+		part(`{"model":"m-1","store":true,"reasoning":{"effort":"low"}}`))
+	if want := "prompt_cache_key (only before), reasoning (only after), store (changed)"; got != want {
+		t.Errorf("m3SettingsDiff = %q, want %q", got, want)
+	}
+	for _, value := range []string{"k-1", "low", "true", "false"} {
+		if strings.Contains(got, value) {
+			t.Errorf("m3SettingsDiff carries the value %q: %q", value, got)
+		}
+	}
+	if got := m3SettingsDiff(t, part(`{"a":1}`), part(`{"a": 1}`)); got != "none by member (the encoding differs)" {
+		t.Errorf("same members, other encoding: %q", got)
+	}
 }

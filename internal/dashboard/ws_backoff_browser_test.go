@@ -1,8 +1,7 @@
-//go:build !windows
-
 package dashboard
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -230,7 +229,7 @@ run((assert)=>{
   assert(window.__think===false, 'host cancellation did not restore the idle action');
   assert((window.__chatLines||[]).length===noticesBeforeCancel, 'successful Stop added a confirmation banner');
   sockets[0].recv({type:'response',stream:true});
-  sockets[0].recv({type:'error',message:'fixture turn failed'});
+  sockets[0].recv({type:'error',turn_failure:'turn',message:'fixture turn failed'});
   assert(window.__think===false, 'turn failure did not restore the idle action');
 
   ws.wake();
@@ -372,7 +371,7 @@ func TestInactiveDashboardDoesNoRecoveryWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateJS := []byte(`export const S = {connected:false,reconnectTimer:null,identityExists:false,view:'home',thinking:false};`)
-	runPageInEngines(t, wsIdleRecoveryPage, wsPageModules(wsJS, stateJS))
+	runPageInEnginesAtHost(t, "remote.dashboard.invalid", wsIdleRecoveryPage, wsPageModules(wsJS, stateJS))
 }
 
 func TestAuthenticationReplyCannotPromptAfterThePageHides(t *testing.T) {
@@ -439,11 +438,222 @@ run(assert=>{
  ws.connect();const socket=sockets[0];socket.open();
  const continuity=()=>socket.sent.filter(f=>f.query==='continuity').length;
  assert(continuity()===0,'unborn page asked for continuity');
- const status=name=>socket.onmessage({data:JSON.stringify({type:'status',stats:{name}})});
- status('(not born)');assert(continuity()===0,'unborn status asked for continuity');
+ const status=(name,born=true)=>socket.onmessage({data:JSON.stringify({type:'status',stats:{born,name}})});
+ status('',false);assert(continuity()===0,'unborn status asked for continuity');
  status('Fixture');assert(continuity()===1,'birth did not request continuity');
  status('Fixture');assert(continuity()===1,'ordinary stats repeatedly requested continuity');
  assert(S.identityExists,'birth state was not retained');
 });</script>`
 	runPageInEngines(t, page, wsPageModules(wsJS, []byte(`export const S={connected:false,identityExists:false,view:'chat'};`)))
+}
+
+// Loopback origins reach this machine even when the OS has no default route
+// and the browser reports navigator.onLine === false. Visible
+// loopback tabs keep their armed timer, reconnect at bounded frequency (one
+// outstanding timer, 10s plateau), check GET /auth/token, and submit POST
+// /auth/token, while hidden tabs still suspend unconditionally.
+func TestLoopbackDashboardRecoversWhileBrowserReportsOffline(t *testing.T) {
+	wsJS, err := staticFS.ReadFile("static/ws.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateJS := []byte(`export const S = { connected: false, reconnectTimer: null, identityExists: true, view: 'home', tokenPrompted: false, wsEverOpened: false, thinking: false };`)
+	page := `<!doctype html><html><head></head><body>
+<div id="dashboard-auth"></div>
+<button id="send-btn"></button><button id="mic"></button>
+<script type="module">
+import { run } from '/__harness.js';
+import { S } from '/state.js';
+
+const origSetTimeout = window.setTimeout.bind(window);
+const flush = () => new Promise(r => origSetTimeout(r, 0));
+
+let visible = true, online = true, authStatus = 200;
+let authGetCount = 0, authPostCount = 0, lastPostBody = '';
+Object.defineProperty(document, 'visibilityState', { get: () => visible ? 'visible' : 'hidden' });
+Object.defineProperty(navigator, 'onLine', { get: () => online });
+Math.random = () => 0.5;
+
+window.fetch = async (url, init = {}) => {
+  const method = (init.method || 'GET').toUpperCase();
+  if (url === '/auth/token' && method === 'GET') {
+    authGetCount++;
+    return { status: authStatus, ok: authStatus === 200, headers: new Headers() };
+  }
+  if (url === '/auth/token' && method === 'POST') {
+    authPostCount++;
+    lastPostBody = String(init.body ?? '');
+    const h = new Headers({ 'Aii-Page-Key': 'page-key-loopback' });
+    return { status: 200, ok: true, headers: h, text: async () => '' };
+  }
+  return { status: 200, ok: true, headers: new Headers(), text: async () => '' };
+};
+
+const timers = [], sockets = [];
+let seq = 0;
+window.setTimeout = (fn, delay, ...args) => {
+  const entry = { id: ++seq, fn: () => fn(...args), delay };
+  timers.push(entry);
+  return entry.id;
+};
+window.clearTimeout = id => {
+  const i = timers.findIndex(t => t.id === id);
+  if (i >= 0) timers.splice(i, 1);
+};
+
+class Socket {
+  constructor(url) { this.url = url; this.readyState = 0; this.sent = []; sockets.push(this); }
+  send(m) { this.sent.push(JSON.parse(m)); }
+  open() { this.readyState = 1; this.onopen?.({}); }
+  close() { this.readyState = 3; }
+  fail(code) { this.readyState = 3; this.onclose?.({ code }); }
+}
+Socket.CONNECTING = 0; Socket.OPEN = 1; Socket.CLOSING = 2; Socket.CLOSED = 3;
+window.WebSocket = Socket;
+
+const ws = await import('/ws.js');
+
+run(async assert => {
+  assert(location.hostname === '127.0.0.1', 'expected loopback hostname, got ' + location.hostname);
+
+  ws.connect();
+  assert(sockets.length === 1, 'initial connect did not create socket');
+  sockets[0].open();
+  sockets[0].fail();
+  await flush();
+  assert(timers.length === 1 && timers[0].delay === 1000 && authGetCount === 1,
+    'initial loss did not arm 1000ms timer and check GET /auth/token: timers=' + timers.length + ' authGetCount=' + authGetCount);
+
+  // Browser reports offline on loopback: armed timer stays and dials reconnect.
+  online = false;
+  window.dispatchEvent(new Event('offline'));
+  assert(timers.length === 1, 'offline event cancelled armed retry timer on loopback');
+  const armed = timers.shift();
+  armed.fn();
+  assert(sockets.length === 2, 'armed loopback retry did not dial reconnect while offline');
+
+  // Reconnect fails while offline and GET /auth/token answers 401 twice -> mounts #dashboard-signin.
+  authStatus = 401;
+  sockets[1].fail();
+  await flush();
+  assert(authGetCount === 3, 'recoverAuthentication did not read GET /auth/token twice while offline: ' + authGetCount);
+  const signinBox = document.getElementById('dashboard-signin');
+  assert(signinBox !== null, 'manual sign-in box did not mount after two 401 reads while offline');
+  assert(timers.length === 1, '401 loss while offline did not keep one retry timer');
+
+  // Submitting #dashboard-signin form while offline sends POST /auth/token and reconnects.
+  const form = signinBox.querySelector('form');
+  const input = form.querySelector('input');
+  assert(form !== null && input !== null, 'missing form or input inside #dashboard-signin');
+  input.value = 'ABCD2345EFGH';
+  authStatus = 200;
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await flush();
+  assert(authPostCount === 1 && lastPostBody === 'ABCD2345EFGH',
+    'form submit while offline did not POST /auth/token: count=' + authPostCount + ' body=' + lastPostBody);
+  assert(document.getElementById('dashboard-signin') === null, 'successful sign-in did not clear #dashboard-signin');
+  assert(sockets.length === 3, 'successful sign-in while offline did not trigger wake() reconnect: sockets=' + sockets.length);
+  sockets[2].open();
+  assert(timers.length === 0, 'open socket kept a retry timer');
+
+  // Sustained fake-clock run while offline: one outstanding timer and 10s plateau, then recovery without a click.
+  const wantDelays = [1000, 2000, 4000, 8000, ...Array(16).fill(10000)];
+  for (let i = 0; i < wantDelays.length; i++) {
+    sockets.at(-1).fail();
+    await flush();
+    assert(timers.length === 1, 'plateau step ' + i + ' left ' + timers.length + ' timers');
+    assert(timers[0].delay === wantDelays[i], 'plateau step ' + i + ' delay=' + timers[0].delay + ' want ' + wantDelays[i]);
+    const next = timers.shift();
+    next.fn();
+    assert(sockets.length === 4 + i, 'plateau step ' + i + ' did not dial reconnect');
+  }
+  sockets.at(-1).open();
+  sockets.at(-1).fail();
+  await flush();
+  assert(timers.length === 1 && timers[0].delay === 1000,
+    'open after offline plateau did not reset delay to 1000ms: timers=' + JSON.stringify(timers.map(t => t.delay)));
+
+  // Hiding the loopback tab still suspends unconditionally.
+  visible = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert(timers.length === 0, 'hiding loopback tab left retry timer armed');
+  const beforeHiddenGets = authGetCount;
+  visible = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  sockets.at(-1).open();
+  visible = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  const getsWhileHidden = authGetCount;
+  sockets.at(-1).fail();
+  await flush();
+  assert(timers.length === 0 && authGetCount === getsWhileHidden && beforeHiddenGets <= getsWhileHidden,
+    'hidden loopback loss scheduled retry or fetched auth');
+});
+</script></body></html>`
+	runPageInEngines(t, page, wsPageModules(wsJS, stateJS))
+}
+
+// THE PAGE READS ITS OWN COMPUTER AS THE SERVER DOES. onThisComputer is
+// given location.hostname, which the browser's address parser has written:
+// each case is typed as an address could be, the engine must write it as the
+// case says, and onThisComputer and IsLoopback must agree on what it wrote,
+// IPv4-mapped IPv6 and a near miss of each form included.
+func TestOnThisComputerMatchesServerIsLoopback(t *testing.T) {
+	type hostCase struct {
+		Typed string `json:"typed"`
+		Host  string `json:"host"`
+		Want  bool   `json:"want"`
+	}
+	cases := []hostCase{
+		{"LOCALHOST", "localhost", true},
+		{"localhost.", "localhost.", false},
+		{"127.0.0.1", "127.0.0.1", true},
+		{"127.0.0.0", "127.0.0.0", true},
+		{"127.255.255.254", "127.255.255.254", true},
+		{"127.1", "127.0.0.1", true},
+		{"0x7f000001", "127.0.0.1", true},
+		{"126.255.255.255", "126.255.255.255", false},
+		{"128.0.0.1", "128.0.0.1", false},
+		{"192.168.1.1", "192.168.1.1", false},
+		{"127.example.invalid", "127.example.invalid", false},
+		{"[0:0:0:0:0:0:0:1]", "[::1]", true},
+		{"[::2]", "[::2]", false},
+		{"[::ffff:127.0.0.1]", "[::ffff:7f00:1]", true},
+		{"[0:0:0:0:0:ffff:127.255.255.254]", "[::ffff:7fff:fffe]", true},
+		{"[::ffff:192.168.1.1]", "[::ffff:c0a8:101]", false},
+		{"[::ffff:126.255.255.255]", "[::ffff:7eff:ffff]", false},
+		{"[::ffff:128.0.0.1]", "[::ffff:8000:1]", false},
+		{"[::ffff:0.127.0.1]", "[::ffff:7f:1]", false},
+		{"remote.dashboard.invalid", "remote.dashboard.invalid", false},
+	}
+	for _, tc := range cases {
+		if got := IsLoopback(tc.Host); got != tc.Want {
+			t.Fatalf("IsLoopback(%q) = %v, want %v", tc.Host, got, tc.Want)
+		}
+	}
+	rawCases, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsJS, err := staticFS.ReadFile("static/ws.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateJS := []byte(`export const S = { connected: false, reconnectTimer: null, identityExists: false, view: 'home' };`)
+	page := `<!doctype html><html><head></head><body>
+<button id="send-btn"></button><button id="mic"></button>
+<script type="module">
+import { run } from '/__harness.js';
+import { onThisComputer } from '/ws.js';
+const cases = ` + string(rawCases) + `;
+run(assert => {
+  for (const tc of cases) {
+    const host = new URL('http://' + tc.typed + '/').hostname;
+    assert(host === tc.host, JSON.stringify(tc.typed) + ' is written ' + JSON.stringify(host) + ', want ' + JSON.stringify(tc.host));
+    const got = onThisComputer(host);
+    assert(got === tc.want, 'onThisComputer(' + JSON.stringify(host) + ') = ' + got + ', want ' + tc.want);
+  }
+});
+</script></body></html>`
+	runPageInEngines(t, page, wsPageModules(wsJS, stateJS))
 }

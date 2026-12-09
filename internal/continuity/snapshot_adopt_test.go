@@ -65,12 +65,12 @@ func keptAt(t *testing.T, dir string, record uint64, encrypted bool) keptSnapsho
 // archive, and prove. The last pass's statement named the third, so a
 // signed snapshot is taken, and the start after it has nothing to do.
 func TestTheFirstStartSignsWhatItsOwnRecordProvesAndNothingElse(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	live(t, a, 1)
 	appendFixtureEvent(t, a, keyPath, "adopt_a")
-	a.continuity.runMaintenance(t.Context())
+	makeEarlierPlainSnapshot(t, a)
 	plain := keptAt(t, dir, a.ledger.LastSeq(), false)
 
 	// The record and the database as they stand now: what the history is
@@ -91,7 +91,7 @@ func TestTheFirstStartSignsWhatItsOwnRecordProvesAndNothingElse(t *testing.T) {
 	}
 	nextSecond()
 	appendFixtureEvent(t, a, keyPath, "adopt_lost")
-	a.continuity.runMaintenance(t.Context())
+	makeEarlierPlainSnapshot(t, a)
 	forked := keptAt(t, dir, forkSeq+1, false)
 
 	// Put back to forkSeq, and live on: record forkSeq+1 is another one now.
@@ -198,11 +198,11 @@ func TestTheFirstStartSignsWhatItsOwnRecordProvesAndNothingElse(t *testing.T) {
 // SO, and nothing more is taken. A start that is SAFE or whose pass is
 // switched off signs nothing.
 func TestTheStatementIsMarkedSignedWhenItsSnapshotIsSigned(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	appendFixtureEvent(t, a, keyPath, "adopt_one")
-	a.continuity.runMaintenance(t.Context())
+	makeEarlierPlainSnapshot(t, a)
 	k := keptAt(t, dir, a.ledger.LastSeq(), false)
 	asBeforeSigning(t, a, dir, k)
 	statedBeforeSigning(t, a, k)

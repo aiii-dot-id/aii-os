@@ -3,16 +3,50 @@
 package oswall
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
 
+type LayerError struct {
+	Path string
+	Mode fs.FileMode
+	Err  error
+}
+
+func (e *LayerError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("%s: %v", e.Path, e.Err)
+	}
+	return fmt.Sprintf("%s: %s cannot be masked", e.Path, layerModeKind(e.Mode))
+}
+
+func (e *LayerError) Unwrap() error { return e.Err }
+
+func layerModeKind(mode fs.FileMode) string {
+	switch {
+	case mode&fs.ModeSymlink != 0:
+		return "a symbolic link"
+	case mode&fs.ModeNamedPipe != 0:
+		return "a named pipe"
+	case mode&fs.ModeSocket != 0:
+		return "a socket"
+	case mode&fs.ModeDevice != 0:
+		return "a device"
+	default:
+		return "a non-regular entry"
+	}
+}
+
 type Layer struct {
 	Path   string
 	Source string
 	Write  bool
+	Mode   string
 }
 
 func Bind(path string, write bool) Layer { return Layer{Path: path, Source: path, Write: write} }
@@ -32,7 +66,7 @@ func Sort(layers []Layer) {
 	})
 }
 
-func Args(layers []Layer, shown func(string) bool) []string {
+func Args(layers []Layer, shown func(string) bool) ([]string, error) {
 	var args, readOnly []string
 	for _, l := range layers {
 		if l.Path == "" {
@@ -54,18 +88,26 @@ func Args(layers []Layer, shown func(string) bool) []string {
 		}
 		info, err := os.Lstat(l.Path)
 		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
 		case err != nil:
+			return nil, &LayerError{Path: l.Path, Err: err}
 		case info.IsDir():
+			if l.Mode != "" {
+				args = append(args, "--perms", l.Mode)
+			}
 			args = append(args, "--tmpfs", l.Path)
 			readOnly = append(readOnly, l.Path)
 		case info.Mode().IsRegular():
 			args = append(args, "--ro-bind", os.DevNull, l.Path)
+		default:
+			return nil, &LayerError{Path: l.Path, Mode: info.Mode()}
 		}
 	}
 	for _, dir := range readOnly {
 		args = append(args, "--remount-ro", dir)
 	}
-	return args
+	return args, nil
 }
 
 func View(paths []string, write bool) []string {

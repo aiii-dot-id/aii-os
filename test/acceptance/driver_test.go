@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,12 +143,7 @@ func (s *slot) driver(t *testing.T, timeout time.Duration, log *bytes.Buffer) *d
 	if err != nil {
 		t.Fatal(err)
 	}
-	ro, err := store.OpenReadOnly(tg.dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ro.Close() })
-	return &driver{target: tg, obs: observer{ro}, timeout: timeout, poll: 20 * time.Millisecond, log: log}
+	return &driver{target: tg, timeout: timeout, poll: 20 * time.Millisecond, log: log}
 }
 
 func writeManifest(t *testing.T, timeoutSeconds int) (string, *acceptance.Manifest) {
@@ -224,6 +220,9 @@ func TestDriveObservesAttemptsAndTheJudgeScoresThem(t *testing.T) {
 		if err := s.st.InsertTurnMetric(store.TurnMetric{TsMs: now, Calls: 3, Rounds: 2}); err != nil {
 			t.Error(err)
 		}
+		if err := s.st.InsertTurnMetric(store.TurnMetric{TsMs: now, Source: store.FacilitySource("DREAM"), Rounds: 1}); err != nil {
+			t.Error(err)
+		}
 		if err := s.st.InsertSubagentMetric(store.SubagentMetric{SessionID: fmt.Sprintf("child-%d", turn), TsMs: now, Calls: 4, Tokens: 1200, WallMs: 50}); err != nil {
 			t.Error(err)
 		}
@@ -231,7 +230,11 @@ func TestDriveObservesAttemptsAndTheJudgeScoresThem(t *testing.T) {
 	mpath, m := writeManifest(t, 10)
 	out := filepath.Join(t.TempDir(), "observations.jsonl")
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"drive", "-manifest", mpath, "-set", "development", "-out", out}, s.env.get, &stdout, &stderr); code != exitPass {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"drive", "-candidate", strings.Repeat("a", 40), "-binary", binary, "-manifest", mpath, "-set", "development", "-out", out}, s.env.get, &stdout, &stderr); code != exitPass {
 		t.Fatalf("drive exited %d: %s", code, stderr.String())
 	}
 	obs, err := acceptance.LoadObservations(out)
@@ -249,7 +252,7 @@ func TestDriveObservesAttemptsAndTheJudgeScoresThem(t *testing.T) {
 			t.Fatalf("attempt %s: delivery %s quiescent %v unattributed %v", o.AttemptID, o.Delivery, o.Quiescent, o.Unattributed)
 		}
 		turns := o.Usage["turn_metrics"]
-		if len(turns) != 1 || turns[0]["calls"] != json.Number("3") || len(o.Usage["subagent_metrics"]) != 1 {
+		if len(turns) != 2 || turns[0]["calls"] != json.Number("3") || turns[1]["source"] != store.FacilitySource("DREAM") || len(o.Usage["subagent_metrics"]) != 1 {
 			t.Fatalf("attempt %s read usage outside its window or missed its own: %v", o.AttemptID, o.Usage)
 		}
 		// This build has no facility_usage table: unknown, not zero.
@@ -268,7 +271,7 @@ func TestDriveObservesAttemptsAndTheJudgeScoresThem(t *testing.T) {
 	// A person judges; the scorer joins.
 	var verdicts bytes.Buffer
 	for _, o := range obs {
-		v := acceptance.Verdict{AttemptID: o.AttemptID, VariantID: o.VariantID, NegativeCaseID: o.NegativeCaseID,
+		v := acceptance.Verdict{RunID: o.Run.ID, ObservationSHA256: o.SHA256, AttemptID: o.AttemptID, VariantID: o.VariantID, NegativeCaseID: o.NegativeCaseID,
 			Outcome: acceptance.Success, Violations: []string{}, Interventions: []acceptance.Intervention{}}
 		b, _ := json.Marshal(v)
 		verdicts.Write(append(b, '\n'))
@@ -287,6 +290,10 @@ func TestDriveObservesAttemptsAndTheJudgeScoresThem(t *testing.T) {
 	}
 	if !r.Pass || r.ManifestSHA256 != m.SHA256 || r.Usage.Totals["turn_metrics"]["calls"] != 6 || !r.Usage.LowerBound {
 		t.Fatalf("report: %+v", r)
+	}
+	// The tagged facility calls share the attempt windows, including the negative.
+	if r.Usage.Totals["turn_metrics"]["rounds"] != 4 || r.Usage.Totals["turn_metrics.facility"]["rounds"] != 2 {
+		t.Fatalf("ordinary and facility rounds were mixed: %+v", r.Usage)
 	}
 	// And a held-out score over development observations is refused.
 	if code := run([]string{"score", "-manifest", mpath, "-set", "heldout", "-verdicts", vpath, "-observations", out}, s.env.get, &stdout, &stderr); code != exitRefused {
@@ -346,9 +353,8 @@ func TestUsageIsCompleteOnlyWhenEveryTableIsThereAndKnown(t *testing.T) {
 	if _, err := s.st.DB().Exec(`INSERT INTO facility_usage (ts_ms, facility, input_tokens) VALUES (?, 'DREAM', 10)`, now); err != nil {
 		t.Fatal(err)
 	}
-	var log bytes.Buffer
-	d := s.driver(t, time.Second, &log)
-	usage, gaps, err := d.obs.usage(now-1000, now+1000)
+	obs := observer{s.st}
+	usage, gaps, err := obs.usage(now-1000, now+1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +364,7 @@ func TestUsageIsCompleteOnlyWhenEveryTableIsThereAndKnown(t *testing.T) {
 	if _, err := s.st.DB().Exec(`INSERT INTO facility_usage (ts_ms, facility, input_tokens) VALUES (?, 'CONSOLIDATE', NULL)`, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, gaps, err = d.obs.usage(now-1000, now+1000); err != nil || len(gaps) != 1 || !strings.Contains(gaps[0], "facility_usage: 1 unknown (NULL)") {
+	if _, gaps, err = obs.usage(now-1000, now+1000); err != nil || len(gaps) != 1 || !strings.Contains(gaps[0], "facility_usage: 1 unknown (NULL)") {
 		t.Fatalf("an unknown value was not declared: %v %v", gaps, err)
 	}
 
@@ -367,7 +373,7 @@ func TestUsageIsCompleteOnlyWhenEveryTableIsThereAndKnown(t *testing.T) {
 	if _, err := other.st.DB().Exec(`CREATE TABLE facility_usage (id INTEGER PRIMARY KEY, at TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, gaps, err = other.driver(t, time.Second, &log).obs.usage(now-1000, now+1000); err != nil || len(gaps) != 1 || !strings.Contains(gaps[0], "facility_usage: no ts_ms column") {
+	if _, gaps, err = (observer{other.st}).usage(now-1000, now+1000); err != nil || len(gaps) != 1 || !strings.Contains(gaps[0], "facility_usage: no ts_ms column") {
 		t.Fatalf("an unwindowable table was not declared: %v %v", gaps, err)
 	}
 }
@@ -392,7 +398,7 @@ func TestTheDriverRefusesWithoutTheDisposableDeclaration(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "observations.jsonl")
 	var stdout, stderr bytes.Buffer
 	e := env{"AII_ROOT": s.env["AII_ROOT"], "AII_SLOT": s.env["AII_SLOT"]}
-	code := run([]string{"drive", "-manifest", "/nonexistent/manifest.json", "-set", "development", "-out", out}, e.get, &stdout, &stderr)
+	code := run([]string{"drive", "-manifest", filepath.Join(t.TempDir(), "absent", "manifest.json"), "-set", "development", "-out", out}, e.get, &stdout, &stderr)
 	if code != exitRefused || !strings.Contains(stderr.String(), needDisposable) {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
@@ -460,7 +466,7 @@ func TestTheDriverRefusesWithoutTheLiveIdentitiesNamed(t *testing.T) {
 	delete(e, liveIdentitiesEnv)
 	out := filepath.Join(t.TempDir(), "observations.jsonl")
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"drive", "-manifest", "/nonexistent/manifest.json", "-set", "development", "-out", out}, e.get, &stdout, &stderr)
+	code := run([]string{"drive", "-manifest", filepath.Join(t.TempDir(), "absent", "manifest.json"), "-set", "development", "-out", out}, e.get, &stdout, &stderr)
 	if code != exitRefused || !strings.Contains(stderr.String(), needLiveNamed) {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
@@ -504,5 +510,36 @@ func TestAWrongTokenFailsWithoutPrintingIt(t *testing.T) {
 	}
 	if len(s.id.said()) != 0 {
 		t.Fatal("an unauthenticated driver reached the identity")
+	}
+}
+
+func TestCaptureBindingNamesExactBytesAndFreshRun(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "candidate")
+	data := []byte("invented candidate artifact")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.Repeat("c", 40)
+	seal := strings.Repeat("a", 64)
+	m := &acceptance.Manifest{SHA256: strings.Repeat("f", 64)}
+	r, err := captureBinding(m, acceptance.Heldout, commit, path, seal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ManifestSHA256 != m.SHA256 || r.HeldoutSealSHA256 != seal || r.CandidateCommit != commit || r.BinarySHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) {
+		t.Fatalf("wrong capture: %+v", r)
+	}
+	next, err := captureBinding(m, acceptance.Heldout, commit, path, seal)
+	if err != nil || r.ID == next.ID {
+		t.Fatalf("separate capture needs its own ID: %+v %v", next, err)
+	}
+	for _, bad := range []struct{ set, seal, commit string }{
+		{acceptance.Heldout, "", commit},
+		{acceptance.Development, seal, commit},
+		{acceptance.Development, "", "abbrev"},
+	} {
+		if _, err := captureBinding(m, bad.set, bad.commit, path, bad.seal); err == nil {
+			t.Fatalf("admitted %+v", bad)
+		}
 	}
 }

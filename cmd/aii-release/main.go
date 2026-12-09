@@ -4,8 +4,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
+	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 	"github.com/aiii-dot-id/aii-os/internal/updates"
 )
 
@@ -13,7 +17,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr *os.File) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: aii-release payload|verify|assets|programs|archive-files|complete|licenses|capabilities|status-payload|catalog-payload|catalog-verify|ledger-shapes [flags]")
+		fmt.Fprintln(stderr, "usage: aii-release payload|verify|signer-cert-payload|bundle-release-sig|assets|programs|archive-files|complete|licenses|capabilities|status-payload|catalog-payload|catalog-verify|ledger-shapes|ring5-floor [flags]")
 		return 2
 	}
 	switch args[0] {
@@ -21,6 +25,10 @@ func run(args []string, stdout, stderr *os.File) int {
 		return runPayload(args[1:], stdout, stderr)
 	case "verify":
 		return runVerify(args[1:], stdout, stderr)
+	case "signer-cert-payload":
+		return runSignerCertPayload(args[1:], stdout, stderr)
+	case "bundle-release-sig":
+		return runBundleReleaseSig(args[1:], stdout, stderr)
 	case "assets":
 		return runAssets(args[1:], stdout, stderr)
 	case "programs":
@@ -41,8 +49,10 @@ func run(args []string, stdout, stderr *os.File) int {
 		return runCatalogVerify(args[1:], stdout, stderr)
 	case "ledger-shapes":
 		return ledgerShapes(args[1:], stdout, stderr, besideLedger)
+	case "ring5-floor":
+		return runRing5Floor(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "aii-release: unknown verb %q (payload, verify, assets, programs, archive-files, complete, licenses, capabilities, status-payload, catalog-payload, catalog-verify, ledger-shapes)\n", args[0])
+		fmt.Fprintf(stderr, "aii-release: unknown verb %q (payload, verify, signer-cert-payload, bundle-release-sig, assets, programs, archive-files, complete, licenses, capabilities, status-payload, catalog-payload, catalog-verify, ledger-shapes, ring5-floor)\n", args[0])
 		return 2
 	}
 }
@@ -83,13 +93,18 @@ func runPayload(args []string, stdout, stderr *os.File) int {
 }
 
 func runVerify(args []string, stdout, stderr *os.File) int {
+	return runVerifyWithClock(args, stdout, stderr, time.Now, nil)
+}
+
+func runVerifyWithClock(args []string, stdout, stderr *os.File, now func() time.Time, shippedList *rootlist.List) int {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	kind := fs.String("kind", "release", "release (an update archive) or evidence (a sealed bundle)")
 	artifact := fs.String("artifact", "", "the release archive (required)")
-	sig := fs.String("sig", "", "its detached .platform.sig (required)")
-	rootPath := fs.String("root", "", "pinned platform_release root envelope (default: the shipped root)")
-	trustDir := fs.String("trust-dir", "", "revocation snapshot directory (default: the shipped snapshot)")
+	sig := fs.String("sig", "", "its detached .release.sig or .platform.sig (required)")
+	rootPath := fs.String("root", "", "pinned platform_release root envelope (default: the shipped root list)")
+	trustDir := fs.String("trust-dir", "", "revocation snapshot directory (default: the shipped snapshot directly)")
+	atFlag := fs.String("at", "", "RFC3339 instant to judge certificate chain validity (default: current time)")
 	version := fs.String("version", "", "expected version (required)")
 	platform := fs.String("platform", "", "expected platform (required)")
 	arch := fs.String("arch", "", "expected arch (required)")
@@ -101,6 +116,16 @@ func runVerify(args []string, stdout, stderr *os.File) int {
 		fs.Usage()
 		return 2
 	}
+	statusAt := now().UTC()
+	certAt := statusAt
+	if *atFlag != "" {
+		parsed, err := time.Parse(time.RFC3339, *atFlag)
+		if err != nil {
+			fmt.Fprintf(stderr, "aii-release: -at must be RFC3339: %v\n", err)
+			return 2
+		}
+		certAt = parsed.UTC()
+	}
 	archiveBytes, err := os.ReadFile(*artifact)
 	if err != nil {
 		fmt.Fprintf(stderr, "aii-release: %v\n", err)
@@ -111,18 +136,32 @@ func runVerify(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "aii-release: %v\n", err)
 		return 1
 	}
-	root, err := packagefmt.PinnedOrShipped(*rootPath, packagefmt.KeyTypePlatformRelease)
-	if err != nil {
-		fmt.Fprintf(stderr, "aii-release: platform root: %v\n", err)
-		return 1
+	var (
+		list   *rootlist.List
+		pinned *sigenvelope.PublicKeyEnvelope
+	)
+	if *rootPath != "" {
+		pinned, err = packagefmt.LoadPinnedRootShape(*rootPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "aii-release: platform root: %v\n", err)
+			return 1
+		}
+	} else {
+		list = shippedList
+		if list == nil {
+			list = packagefmt.ShippedPlatformReleaseRoots()
+		}
 	}
 	want := updates.ReleasePayload{Version: *version, Platform: *platform, Arch: *arch, SourceRev: *sourceRev}
-	var verr error
+	var (
+		res  updates.VerifyResult
+		verr error
+	)
 	switch *kind {
 	case "release":
-		verr = updates.VerifyRelease(sigBytes, archiveBytes, root, *trustDir, want)
+		res, verr = updates.VerifyRelease(sigBytes, archiveBytes, list, pinned, *trustDir, want, certAt, statusAt)
 	case "evidence":
-		verr = updates.VerifyEvidence(sigBytes, archiveBytes, root, *trustDir, want)
+		res, verr = updates.VerifyEvidence(sigBytes, archiveBytes, list, pinned, *trustDir, want, certAt, statusAt)
 	default:
 		fmt.Fprintf(stderr, "aii-release: -kind must be release or evidence, not %q\n", *kind)
 		return 2
@@ -131,7 +170,78 @@ func runVerify(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "NOT VERIFIED: %v\n", verr)
 		return 1
 	}
-	fmt.Fprintf(stdout, "VERIFIED %s %s %s/%s\n", *kind, *version, *platform, *arch)
+	fmt.Fprintf(
+		stdout,
+		"VERIFIED %s %s %s/%s cert_at=%s status_source=%s status_signer=%s trust_epoch=%d status_issue_date=\"issue date unavailable in v1\"\n",
+		*kind, *version, *platform, *arch,
+		certAt.Format(time.RFC3339), res.StatusSource, res.StatusSignerKey, res.StatusTrustEpoch,
+	)
+	return 0
+}
+
+func runSignerCertPayload(args []string, stdout, stderr *os.File) int {
+	fs := flag.NewFlagSet("signer-cert-payload", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	signerPath := fs.String("signer", "", "release_signer public key envelope JSON (required)")
+	notBefore := fs.String("not-before", "", "certificate not_before RFC3339 timestamp (required)")
+	notAfter := fs.String("not-after", "", "certificate not_after RFC3339 timestamp (required)")
+	purposesCSV := fs.String("purposes", "", "comma-separated purposes from {release,release.evidence_bundle,plugin.catalog,plugin.platform_release} (required)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *signerPath == "" || *notBefore == "" || *notAfter == "" || *purposesCSV == "" {
+		fs.Usage()
+		return 2
+	}
+	signerRaw, err := os.ReadFile(*signerPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "aii-release: %v\n", err)
+		return 1
+	}
+	var purposes []string
+	for _, p := range strings.Split(*purposesCSV, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			purposes = append(purposes, p)
+		}
+	}
+	out, err := updates.MarshalSignerCertPayload(signerRaw, *notBefore, *notAfter, purposes)
+	if err != nil {
+		fmt.Fprintf(stderr, "aii-release: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, string(out))
+	return 0
+}
+
+func runBundleReleaseSig(args []string, stdout, stderr *os.File) int {
+	fs := flag.NewFlagSet("bundle-release-sig", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	certPath := fs.String("cert", "", "signed release.signer_certificate envelope (required)")
+	sigPath := fs.String("sig", "", "signed artifact signature envelope (required)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *certPath == "" || *sigPath == "" {
+		fs.Usage()
+		return 2
+	}
+	certBytes, err := os.ReadFile(*certPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "aii-release: %v\n", err)
+		return 1
+	}
+	sigBytes, err := os.ReadFile(*sigPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "aii-release: %v\n", err)
+		return 1
+	}
+	out, err := updates.MarshalReleaseSigBundle(certBytes, sigBytes)
+	if err != nil {
+		fmt.Fprintf(stderr, "aii-release: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, string(out))
 	return 0
 }
 

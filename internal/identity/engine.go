@@ -95,6 +95,7 @@ type hostStore interface {
 	InteractionIncarnation() string
 	PageNotices() ([]store.OutboxMessage, error)
 	AddOutboxNoticeWithWork(id, content string, work *store.WorkItem) (bool, error)
+	AddTimerNoticeWithWork(id, content string, work *store.WorkItem, sched store.TimerFiringSchedule) (added bool, stale bool, err error)
 }
 
 func (e *Engine) UndeliveredMessages() ([]store.OutboxMessage, error) {

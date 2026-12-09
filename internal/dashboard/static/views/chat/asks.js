@@ -35,7 +35,7 @@ export function asksConnectionLost() {
 
 const timeNow = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 function draw(a, into) {
-  const card = ask.render({ ask: a, name: S.stats?.name && S.stats.name !== 'Unnamed' ? S.stats.name : '', onAnswer: press => answer(card, a, press), into });
+  const card = ask.render({ ask: a, name: S.stats?.name || '', onAnswer: press => answer(card, a, press), into });
   card.classList.add('msg', 'ask');
   card.dataset.askId = a.id;
   askOf.set(card, a);

@@ -65,13 +65,19 @@ func (a *App) applyLogOverlay(controlPath string) {
 
 type reloadSum struct {
 	config, providers [sha256.Size]byte
+	providersErr      string
 }
 
 type reloadMemory struct {
 	mu sync.Mutex
 
 	seen    reloadSum
+	attempt uint64
 	applied bool
+
+	settledProvidersSet bool
+	settledProviders    [sha256.Size]byte
+	settledProvidersErr string
 
 	refusals  int
 	named     LLMConfig
@@ -92,23 +98,34 @@ func (m *reloadMemory) clock() time.Time {
 	return time.Now()
 }
 
-func (m *reloadMemory) due(sum reloadSum, asked bool, began time.Time) (run, changed bool) {
+func (m *reloadMemory) due(sum reloadSum, asked bool, began time.Time) (run, changed bool, attempt uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.seen != sum {
 		m.seen, m.applied = sum, false
-		return true, true
+		m.attempt++
+		return true, true, m.attempt
 	}
 	if asked || !m.applied {
-		return true, false
+		m.attempt++
+		return true, false, m.attempt
 	}
-	return m.refusals > 0 && !began.Before(m.retryAt), false
+	if m.refusals > 0 && !began.Before(m.retryAt) {
+		m.attempt++
+		return true, false, m.attempt
+	}
+	return false, false, 0
 }
 
-func (m *reloadMemory) standing() (named LLMConfig, refusals int, since time.Time, saved bool) {
+func (m *reloadMemory) endIfChanged(attempt uint64, sum reloadSum, fresh LLMConfig) (named LLMConfig, refusals int, since time.Time, saved bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.named, m.refusals, m.refusedAt, m.saved
+	if m.attempt != attempt || m.seen != sum || m.refusals == 0 || sameLLM(fresh, m.named) {
+		return LLMConfig{}, 0, time.Time{}, false
+	}
+	named, refusals, since, saved = m.named, m.refusals, m.refusedAt, m.saved
+	m.refusals, m.saved = 0, false
+	return named, refusals, since, saved
 }
 
 func (m *reloadMemory) waiting(began time.Time) bool {
@@ -117,9 +134,12 @@ func (m *reloadMemory) waiting(began time.Time) bool {
 	return m.refusals > 0 && began.Before(m.retryAt)
 }
 
-func (m *reloadMemory) refused(named LLMConfig, began time.Time, beat, ceiling time.Duration) (first bool, next time.Duration) {
+func (m *reloadMemory) refused(attempt uint64, sum reloadSum, named LLMConfig, began time.Time, beat, ceiling time.Duration) (first bool, next time.Duration, recorded bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.attempt != attempt || m.seen != sum {
+		return false, 0, false
+	}
 	now := m.clock()
 	if m.refusals == 0 {
 		m.named, m.refusedAt, m.saved = named, now, false
@@ -127,7 +147,7 @@ func (m *reloadMemory) refused(named LLMConfig, began time.Time, beat, ceiling t
 	m.refusals++
 	end := began.Add(refusedRetryWait(m.refusals, beat, ceiling))
 	m.retryAt = end.Add(-beat / 2)
-	return m.refusals == 1, max(end.Sub(now), 0).Round(time.Second)
+	return m.refusals == 1, max(end.Sub(now), 0).Round(time.Second), true
 }
 
 func (m *reloadMemory) ownSave() {
@@ -142,25 +162,36 @@ func (m *reloadMemory) soon() {
 	m.retryAt = time.Time{}
 }
 
-func (m *reloadMemory) end() (refusals int, since time.Time) {
+func (m *reloadMemory) settle(attempt uint64, sum reloadSum, settleConfig, trackProviders, clearRefusal bool) (isCurrent, moved, first bool, refusals int, since time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	refusals, since = m.refusals, m.refusedAt
-	m.refusals, m.saved = 0, false
-	return refusals, since
-}
-
-func (m *reloadMemory) settle(sum reloadSum) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.seen == sum {
+	if m.attempt != attempt || m.seen != sum {
+		return false, false, false, 0, time.Time{}
+	}
+	if settleConfig {
 		m.applied = true
 	}
+	if clearRefusal {
+		refusals, since = m.refusals, m.refusedAt
+		m.refusals, m.saved = 0, false
+	}
+	if !trackProviders {
+		return true, false, false, refusals, since
+	}
+	first = !m.settledProvidersSet
+	moved = m.settledProvidersSet && (m.settledProviders != sum.providers || m.settledProvidersErr != sum.providersErr)
+	m.settledProvidersSet = true
+	m.settledProviders = sum.providers
+	m.settledProvidersErr = sum.providersErr
+	return true, moved, first, refusals, since
 }
 
-func (m *reloadMemory) spelled(named, held []string) {
+func (m *reloadMemory) spelled(attempt uint64, sum reloadSum, named, held []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.attempt != attempt || m.seen != sum {
+		return
+	}
 	m.roots = nil
 	if !slices.Equal(named, held) {
 		m.roots = slices.Clone(named)
@@ -193,11 +224,21 @@ func (l LLMConfig) refusedRetryMax() time.Duration {
 	return time.Duration(l.RefusedRetryMaxSeconds) * time.Second
 }
 
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func llmRuntimeChanged(fresh, current LLMConfig) bool {
 	fresh.RefusedRetryMaxSeconds, current.RefusedRetryMaxSeconds = 0, 0
 	fresh.ModelListTimeoutSeconds, current.ModelListTimeoutSeconds = 0, 0
 	fresh.ModelListCacheSeconds, current.ModelListCacheSeconds = 0, 0
-	return fresh != current
+	fresh.Failover, current.Failover = nil, nil
+	streamMoved := !boolPtrEqual(fresh.Stream, current.Stream)
+	fresh.Stream, current.Stream = nil, nil
+	return streamMoved || !reflect.DeepEqual(fresh, current)
 }
 
 func refusedRetryWait(refusals int, beat, ceiling time.Duration) time.Duration {
@@ -224,7 +265,7 @@ func (a *App) followFilesystem(cfg Config) {
 	if a.toolReg == nil {
 		return
 	}
-	placesMoved, rootsMoved := a.applySubstrate(cfg), false
+	placesMoved, rootsMoved := a.applySubstrate(a.configSnapshot), false
 	if named := a.reloads.rootsSpelled(); named != nil {
 
 		a.cfgMu.Lock()
@@ -236,12 +277,27 @@ func (a *App) followFilesystem(cfg Config) {
 		}
 		a.cfgMu.Unlock()
 	}
+	if rootsMoved {
+
+		placesMoved = a.applySubstrate(a.configSnapshot) || placesMoved
+	}
 	if placesMoved || rootsMoved {
 		a.loadRing5()
 	}
 	if rootsMoved && a.dashboard != nil {
 		a.dashboard.BroadcastConfig()
 	}
+}
+
+func providersDataUnchanged(providerPath string, data []byte, readErr error, wantSum [32]byte, decoded *providerRegistry) bool {
+	if readErr != nil || sha256.Sum256(data) != wantSum {
+		return false
+	}
+	if decoded == nil {
+		return true
+	}
+	reg, err := decodeProviders(providerPath, data)
+	return err == nil && reflect.DeepEqual(reg, decoded)
 }
 
 func (a *App) reload(asked bool) {
@@ -257,36 +313,28 @@ func (a *App) reload(asked bool) {
 		return
 	}
 	sum := reloadSum{config: sha256.Sum256(data)}
-	var providerPath string
-	var providerData []byte
-	var providerErr error
-	if a.llmSwap != nil {
-		providerPath = a.providersPath()
-		if providerData, providerErr = readProvidersBytes(providerPath); providerErr == nil {
-			sum.providers = sha256.Sum256(providerData)
-		}
-	}
-	run, changed := a.reloads.due(sum, asked, began)
+	providerPath, providerData, providerErr := a.readProvidersForReload(&sum)
+	run, changed, attempt := a.reloads.due(sum, asked, began)
 	if !run {
 		a.followFilesystem(current)
+		a.retryFailoverList()
 		return
 	}
+	reloadStep("afterDue")
 	fresh, err := decodeConfig(current.SourcePath, data)
 	if err != nil {
 		logsink.Warn("config.error", "unreadable, keeping current: %v", err)
 
-		a.reloads.end()
-		a.reloads.settle(sum)
+		a.reloads.settle(attempt, sum, true, false, true)
 		return
 	}
 	loaded := *fresh
 
 	if sameWritten(current, *fresh) && maps.Equal(current.cognitionHeld, fresh.cognitionHeld) {
-		*fresh = current
+		keepSameWritten(fresh, current)
 	}
 
-	if named, refusals, since, saved := a.reloads.standing(); refusals > 0 && !sameLLM(fresh.LLM, named) {
-		a.reloads.end()
+	if named, refusals, since, saved := a.reloads.endIfChanged(attempt, sum, fresh.LLM); refusals > 0 {
 		if sameLLM(fresh.LLM, current.LLM) {
 			by := "config.json states the running one again"
 			if saved {
@@ -312,6 +360,7 @@ func (a *App) reload(asked bool) {
 
 	retryCeiling := fresh.LLM.refusedRetryMax()
 	llmRefused := false
+	firstRefusal := false
 	if a.llmSwap != nil && waiting {
 		llmChanged, llmRefused = false, true
 		fresh.LLM = current.LLM
@@ -323,7 +372,7 @@ func (a *App) reload(asked bool) {
 		if err == nil {
 			sayUnusedOverrides(fresh.Overrides, providers)
 			a.cfgMu.RLock()
-			providerChanged := !a.providerRuntimeMatches(providers)
+			providerChanged := !a.matchesProviderRuntime(providers, asked)
 			a.cfgMu.RUnlock()
 			llmChanged = llmChanged || providerChanged
 		}
@@ -345,8 +394,9 @@ func (a *App) reload(asked bool) {
 			fresh.LLM = current.LLM
 			llmRefused = true
 
-			first, next := a.reloads.refused(named, began, a.watcherInterval(), retryCeiling)
-			if first || asked {
+			first, next, recorded := a.reloads.refused(attempt, sum, named, began, a.watcherInterval(), retryCeiling)
+			firstRefusal = first
+			if recorded && (first || asked) {
 				over := ""
 				if !sameLLM(named, current.LLM) {
 					over = " A save of this host's own configuration (a setting changed on the page, by voice or by a plugin) writes the running llm section over it in config.json; that ends the tries, and is said here when it happens."
@@ -370,9 +420,9 @@ func (a *App) reload(asked bool) {
 	a.cfgMu.Lock()
 	latest, fileErr := ReadConfig(current.SourcePath)
 	providersUnchanged := true
-	if providers != nil {
-		reg, err := loadProvidersFile(providerPath)
-		providersUnchanged = err == nil && reflect.DeepEqual(reg, providers)
+	if a.llmSwap != nil && providerErr == nil {
+		curData, curErr := readExistingProvidersBytes(providerPath)
+		providersUnchanged = providersDataUnchanged(providerPath, curData, curErr, sum.providers, providers)
 	}
 	if fileErr != nil || !reflect.DeepEqual(latest, &loaded) || !reflect.DeepEqual(*a.cfg, current) || !providersUnchanged {
 		a.cfgMu.Unlock()
@@ -406,7 +456,7 @@ func (a *App) reload(asked bool) {
 		}
 		if sandboxSwitched {
 
-			if err := a.moveSandbox(*fresh, fresh.Tools.SandboxOff); err != nil {
+			if err := a.moveSandbox(func() Config { return *fresh }, fresh.Tools.SandboxOff); err != nil {
 				logsink.Warn("config.refusal", "tools.sandbox_off not applied: %v", err)
 				sandboxSwitched = false
 			}
@@ -423,7 +473,7 @@ func (a *App) reload(asked bool) {
 		}
 
 		if a.toolReg != nil && a.toolReg.SandboxOff() && !a.accessTokenInForce() {
-			a.holdSandboxOn(*fresh, errSandboxHeldNoToken)
+			a.holdSandboxOn(func() Config { return *fresh }, errSandboxHeldNoToken)
 			a.loadRing5()
 		}
 	}
@@ -524,40 +574,27 @@ func (a *App) reload(asked bool) {
 		a.settleNamedVoices(fresh.Speech.OperatorSpeakers)
 	}
 
-	a.applyAgency(*fresh)
-	rhythmChanged := fresh.Agency.RhythmSeconds != current.Agency.RhythmSeconds && a.timeFac != nil
-	if rhythmChanged {
-		if err := a.armRhythm(fresh.Agency.RhythmSeconds); err != nil {
-			logsink.Warn("config.refusal", "metabolism rhythm not re-armed, it keeps its cadence until the next boot: %v", err)
-			rhythmChanged = false
-		}
-	}
+	agencyApplied, rhythmChanged, cognitionChanged := a.applyLiveNormalEffectsLocked(current, *fresh, cognitionMoved(current, *fresh))
+	agencyChanged = agencyChanged && agencyApplied
 
-	cognitionChanged := cognitionMoved(current, *fresh)
-	if cognitionChanged {
-		a.applyCognition(*fresh)
-	}
+	providersMoved := a.llmSwap != nil && providers != nil && a.failoverSawProviders(sum.providers)
+	failoverTicket := a.reloadFailoverTicketLocked(current.LLM, fresh.LLM, llmChanged, providersMoved)
 	a.cfgMu.Unlock()
+	a.applyOrRetryFailover(*fresh, failoverTicket)
 	if !reflect.DeepEqual(current.Speech.Mode, fresh.Speech.Mode) {
 		a.voiceModeCommitted(current.Speech.Mode, fresh.Speech.Mode)
 	}
 
 	reloadStep("published")
-	a.replacePolicy()
+	a.reconcileReloadedPolicy()
 	if holdTurn {
 		a.releaseTurn()
 	}
 
-	refusals, since := 0, time.Time{}
-	if !llmRefused {
-		refusals, since = a.reloads.end()
-	}
-	if !tokenRefused {
-		a.reloads.settle(sum)
-		if a.toolReg != nil {
-			_, held := a.toolReg.Roots()
-			a.reloads.spelled(rootsNamed, held)
-		}
+	isCurrent, providersFileMoved, firstProviders, refusals, since := a.reloads.settle(attempt, sum, !tokenRefused, a.llmSwap != nil, !llmRefused)
+	if !tokenRefused && isCurrent && a.toolReg != nil {
+		_, held := a.toolReg.Roots()
+		a.reloads.spelled(attempt, sum, rootsNamed, held)
 	}
 
 	if llmChanged {
@@ -580,7 +617,7 @@ func (a *App) reload(asked bool) {
 		logsink.Info("config.decision", "memory.meaning_source applied live -> %q (the source is chosen again at its next use)", fresh.Memory.MeaningSource)
 	}
 	if !reflect.DeepEqual(fresh.Genesis.AgentMemory, current.Genesis.AgentMemory) {
-		logsink.Info("config.decision", "genesis.agent_memory changed: a birth reads it, and Copy notes in Settings → Sandbox reads it when pressed; nothing else reads it, and it waits for no boot")
+		logsink.Info("config.decision", "genesis.agent_memory changed: Copy notes in Settings → Plugins and permissions reads it when pressed; nothing else reads it, and it waits for no boot")
 	}
 	if !reflect.DeepEqual(fresh.Logs.Group, current.Logs.Group) || !reflect.DeepEqual(fresh.Logs.Taps, current.Logs.Taps) {
 		logsink.Info("config.decision", "logs.group and logs.taps applied live")
@@ -590,7 +627,7 @@ func (a *App) reload(asked bool) {
 		a.pokePluginSweep()
 	}
 	if catalogChanged {
-		logsink.Info("config.decision", "plugins.catalog_url and plugins.catalog_refresh_minutes applied live -> %q, every %d minutes (the catalog refreshes now)", fresh.Plugins.CatalogURL, plugincatalog.HeldRefreshMinutes(fresh.Plugins.CatalogRefreshMinutes))
+		logsink.Info("config.decision", "plugins.catalog_url and plugins.catalog_refresh_minutes applied live -> %s, every %d minutes (the catalog refreshes now)", plugincatalog.Destination(fresh.Plugins.CatalogURL), plugincatalog.HeldRefreshMinutes(fresh.Plugins.CatalogRefreshMinutes))
 		a.catalog.Poke()
 	}
 	if maintenanceChanged {
@@ -639,8 +676,12 @@ func (a *App) reload(asked bool) {
 	if savedForNextBoot {
 		logsink.Info("config.decision", "other settings changed and are SAVED FOR NEXT BOOT — this process keeps the values it started with")
 	}
-	if a.dashboard != nil && !reflect.DeepEqual(current, *fresh) {
+	providersNotice := a.llmSwap != nil && isCurrent && (providersFileMoved || (llmRefused && (firstRefusal || asked)) || refusals > 0 || (firstProviders && providers != nil && len(providers.broken) > 0))
+	if a.dashboard != nil && (!reflect.DeepEqual(current, *fresh) || providersNotice) {
 		a.dashboard.BroadcastConfig()
+	}
+	if a.dashboard != nil && providersNotice {
+		a.dashboard.BroadcastProviderDirectory(a.providerDirectoryCached)
 	}
 	if a.dashboard != nil && !reflect.DeepEqual(current.Speech.OperatorSpeakers, fresh.Speech.OperatorSpeakers) {
 		a.dashboard.BroadcastAsks()
@@ -648,6 +689,19 @@ func (a *App) reload(asked bool) {
 	if a.dashboard != nil && sandboxMoved {
 		a.dashboard.BroadcastSandbox()
 	}
+}
+
+func (a *App) readProvidersForReload(sum *reloadSum) (providerPath string, providerData []byte, providerErr error) {
+	if a.llmSwap == nil {
+		return "", nil, nil
+	}
+	providerPath = a.providersPath()
+	if providerData, providerErr = readExistingProvidersBytes(providerPath); providerErr == nil {
+		sum.providers = sha256.Sum256(providerData)
+	} else {
+		sum.providersErr = providerErr.Error()
+	}
+	return providerPath, providerData, providerErr
 }
 
 func cognitionMoved(before, after Config) bool {
@@ -678,6 +732,39 @@ func (a *App) applyAgency(cfg Config) {
 	a.applyResidentLimits(a.residentLimitsFor(cfg))
 }
 
+func (a *App) applyLiveNormalEffectsLocked(current, fresh Config, applyCognition bool) (agencyApplied, rhythmChanged, cognitionApplied bool) {
+	a.mode.mu.RLock()
+	if a.mode.mode != ModeSafe {
+		a.applyAgency(fresh)
+		agencyApplied = true
+	}
+	a.mode.mu.RUnlock()
+	if _, safe := a.SafeMode(); safe {
+		return agencyApplied, false, false
+	}
+	rhythmChanged = fresh.Agency.RhythmSeconds != current.Agency.RhythmSeconds && a.timeFac != nil
+	if rhythmChanged {
+		if err := a.armRhythm(fresh.Agency.RhythmSeconds); err != nil {
+			logsink.Warn("config.refusal", "metabolism rhythm not re-armed, it keeps its cadence until the next boot: %v", err)
+			rhythmChanged = false
+		}
+	}
+	if applyCognition {
+		a.mode.mu.RLock()
+		if a.mode.mode != ModeSafe {
+			briefChanged := a.applyCognitionMemory(fresh)
+			a.mode.mu.RUnlock()
+			if _, safe := a.SafeMode(); !safe {
+				a.applyCognitionAlarms(fresh, briefChanged)
+			}
+			cognitionApplied = true
+		} else {
+			a.mode.mu.RUnlock()
+		}
+	}
+	return agencyApplied, rhythmChanged, cognitionApplied
+}
+
 func sameLLM(a, b LLMConfig) bool { return reflect.DeepEqual(a, b) }
 
 func sameWritten(a, b Config) bool {
@@ -689,8 +776,16 @@ func sameWritten(a, b Config) bool {
 	return err == nil && bytes.Equal(x, y)
 }
 
+func keepSameWritten(fresh *Config, current Config) {
+	qw, sr := fresh.agencyQueueWorkersStated, fresh.agencySubagentMaxToolRoundsStated
+	*fresh = current
+	fresh.agencyQueueWorkersStated, fresh.agencySubagentMaxToolRoundsStated = qw, sr
+}
+
 func blankLiveAppliable(c *Config) {
 	c.contactsPresent = false
+	c.agencyQueueWorkersStated = false
+	c.agencySubagentMaxToolRoundsStated = false
 	c.stated = nil
 	c.cognitionHeld = nil
 	c.Logs.Level = ""

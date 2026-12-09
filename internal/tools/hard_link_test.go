@@ -332,10 +332,13 @@ func TestALinkIntoADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing
 	}
 
 	const said = "the host could not check token.json, a place it keeps (permission denied), so it cannot tell any path apart from it until your operator clears that; secrets, in your home, is a link that leads where the host cannot look: deleting it clears this"
+	// The model's call is told the link apart from the host's words
+	// The sentence says what it is, and its name follows.
+	const told = "access denied: the host could not check token.json, a place it keeps (permission denied), so it cannot tell any path apart from it until your operator clears that; a link in your home leads where the host cannot look: deleting it clears this"
 	refused := func(what string, res Result) {
 		t.Helper()
-		if !res.Refused || res.Error != "access denied: "+said {
-			t.Errorf("%s while the link is there: refused, naming the link, in these words:\n got %+v\nwant %q", what, res, "access denied: "+said)
+		if !res.Refused || res.Error != told || res.Output != `"secrets"` || res.Foreign == "" {
+			t.Errorf("%s while the link is there: refused, naming the link apart, in these words:\n got %+v\nwant %q and secrets", what, res, told)
 		}
 	}
 	refused("a read of the home's note", modelCall(t, r, "read", map[string]any{"file_path": "notes.md"}))
@@ -346,8 +349,10 @@ func TestALinkIntoADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing
 	refused("a move of the link", modelCall(t, r, "write", map[string]any{"file_path": "secrets", "action": "move", "to": "moved"}))
 	refused("a read of the link", modelCall(t, r, "read", map[string]any{"file_path": "secrets"}))
 	refused("a listing of the link", modelCall(t, r, "ls", map[string]any{"path": "secrets"}))
-	if why := r.shellRefusal("rm secrets"); why != said {
-		t.Errorf("the shell's check refuses every word while the link is there, naming it:\n got %q\nwant %q", why, said)
+	// The shell's wall says it as the admission does, the link framed apart
+	// Its record keeps the sentence, then the name.
+	if why, want := r.shellRefusal("rm secrets"), strings.TrimPrefix(told, "access denied: ")+"\n"+`"secrets"`; why != want {
+		t.Errorf("the shell's check refuses every word while the link is there, naming it apart:\n got %q\nwant %q", why, want)
 	}
 	if _, _, err := r.Admit("plugin delete", link); err == nil || err.Error() != said {
 		t.Errorf("the door a plugin's files go through stays refused for the link: %v", err)
@@ -357,7 +362,7 @@ func TestALinkIntoADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing
 	}
 
 	res := modelCall(t, r, "write", map[string]any{"file_path": "secrets", "action": "delete"})
-	if res.Refused || res.Error != "" || res.Output != "deleted the link "+link {
+	if res.Refused || res.Error != "" || res.Output != "deleted the link at file_path" {
 		t.Fatalf("the identity's delete of exactly its link is let through: %+v", res)
 	}
 	if _, err := os.Lstat(link); err == nil {
@@ -381,7 +386,7 @@ func TestALinkIntoADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing
 	}
 	t.Cleanup(func() { os.Chmod(link, 0o700) })
 	const closed = "access denied: the host could not check token.json, a place it keeps (permission denied), so it cannot tell any path apart from it until your operator clears that; " +
-		"secrets/google, in your home, is where the host cannot look"
+		"a path in your home is where the host cannot look"
 	for what, args := range map[string]map[string]any{
 		"a read of the home's note":   {"file_path": "notes.md"},
 		"a delete of the directory":   {"file_path": "secrets", "action": "delete"},
@@ -392,7 +397,7 @@ func TestALinkIntoADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing
 		if args["action"] == nil {
 			tool = "read"
 		}
-		if res := modelCall(t, r, tool, args); !res.Refused || res.Error != closed {
+		if res := modelCall(t, r, tool, args); !res.Refused || res.Error != closed || res.Output != `"secrets/google"` {
 			t.Errorf("%s with a directory at mode 000 above the place: refused, naming it, nothing let through:\n got %+v\nwant %q", what, res, closed)
 		}
 	}
@@ -444,6 +449,7 @@ func TestALinkAtADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing.T
 	}
 
 	const said = "access denied: the host could not check token.json, a place it keeps (permission denied), so it cannot tell any path apart from it until your operator clears that; secrets, in your home, is a link that leads where the host cannot look: deleting it clears this"
+	const told = "access denied: the host could not check token.json, a place it keeps (permission denied), so it cannot tell any path apart from it until your operator clears that; a link in your home leads where the host cannot look: deleting it clears this"
 	for what, c := range map[string]struct {
 		tool string
 		args map[string]any
@@ -457,19 +463,19 @@ func TestALinkAtADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing.T
 		"a move of the link":                        {"write", map[string]any{"file_path": "secrets", "action": "move", "to": "moved"}},
 		"a listing of the link":                     {"ls", map[string]any{"path": "secrets"}},
 	} {
-		if res := modelCall(t, r, c.tool, c.args); !res.Refused || res.Error != said {
-			t.Errorf("%s while the link is there: refused, naming the link, in these words:\n got %+v\nwant %q", what, res, said)
+		if res := modelCall(t, r, c.tool, c.args); !res.Refused || res.Error != told || res.Output != `"secrets"` {
+			t.Errorf("%s while the link is there: refused, naming the link apart, in these words:\n got %+v\nwant %q and secrets", what, res, told)
 		}
 	}
-	if why := r.shellRefusal("rm secrets"); "access denied: "+why != said {
-		t.Errorf("the shell's check refuses every word while the link is there, naming it:\n got %q\nwant %q", why, said)
+	if why, want := r.shellRefusal("rm secrets"), told+"\n"+`"secrets"`; "access denied: "+why != want {
+		t.Errorf("the shell's check refuses every word while the link is there, naming it apart:\n got %q\nwant %q", why, want)
 	}
 	if _, _, err := r.Admit("plugin delete", link); err == nil || "access denied: "+err.Error() != said {
 		t.Errorf("the door a plugin's files go through stays refused for the link: %v", err)
 	}
 
 	res := modelCall(t, r, "write", map[string]any{"file_path": "secrets", "action": "delete"})
-	if res.Refused || res.Error != "" || res.Output != "deleted the link "+link {
+	if res.Refused || res.Error != "" || res.Output != "deleted the link at file_path" {
 		t.Fatalf("the identity's delete of exactly its link is let through: %+v", res)
 	}
 	if _, err := os.Lstat(link); err == nil {
@@ -487,8 +493,8 @@ func TestALinkAtADirectoryTheHostCannotSearchIsTheIdentitysToDelete(t *testing.T
 	if err := os.Symlink(shut, link); err != nil {
 		t.Fatal(err)
 	}
-	const stopped = "access denied: the host could not check token.json, a place it keeps (permission denied), so it cannot tell any path apart from it until your operator clears that; secrets/google, in your home, is where the host cannot look"
-	if res := modelCall(t, r, "read", map[string]any{"file_path": "notes.md"}); !res.Refused || res.Error != stopped {
+	const stopped = "access denied: the host could not check token.json, a place it keeps (permission denied), so it cannot tell any path apart from it until your operator clears that; a path in your home is where the host cannot look"
+	if res := modelCall(t, r, "read", map[string]any{"file_path": "notes.md"}); !res.Refused || res.Error != stopped || res.Output != `"secrets/google"` {
 		t.Errorf("with a link at a closed directory outside the home: refused, naming where the check stopped:\n got %+v\nwant %q", res, stopped)
 	}
 	if res := modelCall(t, r, "write", map[string]any{"file_path": "secrets", "action": "delete"}); !res.Refused {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/bbb"
 	"github.com/aiii-dot-id/aii-os/internal/pluginworker"
@@ -18,7 +19,7 @@ func Run(args []string) int {
 	fs := flag.NewFlagSet("aii-plugin-worker", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	memoryMax := fs.Uint64("memory-max", pluginworker.DefaultMemoryMaxBytes,
-		"guest memory ceiling in bytes (default: the 64 MiB envelope)")
+		"guest linear-memory ceiling in bytes (default: the 64 MiB envelope)")
 	invokeTimeout := fs.Duration("invoke-timeout", bbb.DefaultInvokeTimeout,
 		"deadline per plugin-invoke; on expiry the guest is killed and the worker exits for restart")
 	forward := fs.Bool("forward", false,
@@ -130,7 +131,11 @@ func Run(args []string) int {
 		resp, err := m.Invoke(ctx, frame)
 		cancel()
 		if err != nil {
-			fatalf("invoke", "%v", err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				fatalf("invoke", "%s: %v", invokeTimeoutRefusal(*invokeTimeout), err)
+			} else {
+				fatalf("invoke", "%v", err)
+			}
 			return bbb.ExitInvocation
 		}
 		if len(resp) == 0 {
@@ -148,4 +153,19 @@ func Run(args []string) int {
 func fatalf(stage, format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "aii-plugin-worker: event=fatal stage=%s detail=%q\n",
 		stage, fmt.Sprintf(format, args...))
+}
+
+func formatWorkerBound(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return fmt.Sprintf("%d s", d/time.Second)
+	}
+	return d.String()
+}
+
+func invokeTimeoutRefusal(limit time.Duration) string {
+	if limit == bbb.DefaultInvokeTimeout {
+		return fmt.Sprintf("invocation exceeded fixed %s bound (%s broker HTTP ceiling plus %s allowance)",
+			formatWorkerBound(limit), formatWorkerBound(bbb.MaxHTTPTimeout), formatWorkerBound(bbb.DefaultInvokeTimeout-bbb.MaxHTTPTimeout))
+	}
+	return fmt.Sprintf("invocation exceeded %s bound", formatWorkerBound(limit))
 }

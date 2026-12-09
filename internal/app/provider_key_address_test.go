@@ -23,18 +23,12 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/speech"
 )
 
-// heardRequest is one request as a recording server received it: the credential it
-// carried ("" for none), and every header value and the query, for a key
-// carried anywhere else.
 type heardRequest struct{ credential, everything string }
 
-// hostRecorder stands at every address a status probe is sent to and
-// records, by the host each request named, what it carried.
 type hostRecorder struct {
 	mu   sync.Mutex
 	sent map[string][]heardRequest
-	// open makes every address list its models to a request that carries
-	// no credential, as a relay that asks for none does.
+
 	open bool
 }
 
@@ -50,8 +44,6 @@ func (r *hostRecorder) to(host string) []heardRequest {
 	return slices.Clone(r.sent[host])
 }
 
-// heardBy is how many requests a host was sent, and whether any of them
-// carried a credential, or the given secret anywhere in it.
 func (r *hostRecorder) heardBy(host, secret string) (asks int, carried bool) {
 	for _, one := range r.to(host) {
 		asks++
@@ -66,12 +58,6 @@ func (r *hostRecorder) forget() {
 	r.sent = map[string][]heardRequest{}
 }
 
-// recordEveryHost answers every probe this test makes, whatever address it
-// was sent to: the probe's transport dials the recording server for every
-// host, so an entry can stand at a vendor's real address, or at any other,
-// and nothing leaves the machine. A request with no credential is told one
-// is needed, unless the test says the addresses list to anyone
-// (listToAnyone); any other is given a model list.
 func recordEveryHost(t *testing.T) *hostRecorder {
 	t.Helper()
 	rec := &hostRecorder{sent: map[string][]heardRequest{}}
@@ -98,7 +84,7 @@ func recordEveryHost(t *testing.T) *hostRecorder {
 			var d net.Dialer
 			return d.DialContext(ctx, network, addr)
 		},
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // the recording server's own certificate, on loopback
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 	}
 	httpDiscoveryClient.Transport = everywhere
 	t.Cleanup(func() {
@@ -108,8 +94,6 @@ func recordEveryHost(t *testing.T) *hostRecorder {
 	return rec
 }
 
-// AN ORIGIN IS A SCHEME, A HOST AND A PORT: what a key is for. A path is
-// no part of it, and the port a scheme implies is the same as none.
 func TestAnAddressesOriginIsItsSchemeHostAndPort(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://api.openai.com/v1":      "https://api.openai.com",
@@ -155,14 +139,13 @@ func TestAVendorsKeyVariableGoesOnlyToTheVendorsOwnAddress(t *testing.T) {
 	}
 	const home, away = "api.openai.com", "relay.example"
 	dir := t.TempDir()
-	// start writes the file, starts on it as a boot does, and returns the
-	// key a turn would carry and what the status probe of the entry found.
+
 	start := func(e providerEntry) (string, providerProbe) {
 		t.Helper()
 		e.Name, e.APIType, e.DefaultModel, e.Default = "OpenAI", "openai", "m-1", true
 		writeTestProviders(t, dir, e)
 		a := resolverApp(dir, LLMConfig{Provider: "OpenAI", APIKeyEnv: "OPENAI_API_KEY"})
-		t.Cleanup(a.bgCancel)
+		t.Cleanup(func() { stopAppBackground(t, a) })
 		reg, err := a.loadProviders()
 		if err != nil {
 			t.Fatal(err)
@@ -239,7 +222,7 @@ func liveAppOn(t *testing.T, providersJSON string, block LLMConfig) *App {
 		t.Fatal(err)
 	}
 	a := New(normalized)
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	a.live.Store(true)
 	a.composer = prompt.New(ring.NewManager(), 32000)
 	cc, e, err := a.resolveLLM()
@@ -251,20 +234,12 @@ func liveAppOn(t *testing.T, providersJSON string, block LLMConfig) *App {
 	return a
 }
 
-// recordingProvider is a provider that lists one model and completes the
-// substrate check's two requests, and records the credential each request
-// it received carried ("" for none). The client writes its bearer header
-// whether or not it has a token (llm/client.go), so the scheme with nothing
-// after it is a request that carried none.
 func recordingProvider(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var sent []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		carried := r.Header.Get("Authorization") + r.Header.Get("x-api-key")
-		if carried == "Bearer" {
-			carried = ""
-		}
 		mu.Lock()
 		sent = append(sent, carried)
 		mu.Unlock()
@@ -293,18 +268,6 @@ func recordingProvider(t *testing.T) (*httptest.Server, func() []string) {
 	}
 }
 
-// A STORED KEY IS NOT TAKEN TO ANOTHER ADDRESS BY A SAVE THAT DOES NOT ENTER
-// IT (rows 4.4 and 8.1). The page never holds the key; a save with a blank
-// one kept it, whatever the save did to the address, and the check that
-// goes before a change of the running provider then sent it to the host
-// that was typed.
-//
-// Through time, on a running identity, with two servers that record what
-// they are sent: the address edited and saved, nothing is saved and the
-// second server hears nothing; address and key entered together, the second
-// hears that key and no other; the address put back with a blank key, a
-// move back is a move and the first hears nothing; a path inside the same
-// origin keeps the key; the key cleared, the entry moves with none.
 func TestACardSaveDoesNotTakeAStoredKeyToAnotherAddress(t *testing.T) {
 	first, sentFirst := recordingProvider(t)
 	second, sentSecond := recordingProvider(t)
@@ -389,18 +352,11 @@ func TestACardSaveDoesNotTakeAStoredKeyToAnotherAddress(t *testing.T) {
 	}
 }
 
-// A SAVE THAT MOVES A SHIPPED VENDOR'S ENTRY CHECKS THE NEW ADDRESS WITH NO
-// KEY (row 8.1). The candidate a card save builds is the one that is
-// checked and activated, and it carries the vendor's variable again, so
-// that a save that changes nothing is no change of runtime. Carried by name
-// alone it would go with the entry to whatever address the same save
-// typed: here the exported OpenAI key, to a server that records what it is
-// sent, on the check and on every turn after it.
 func TestACardSaveThatMovesAShippedVendorsEntryChecksTheNewAddressWithNoKey(t *testing.T) {
 	const key = "sk-openai-the-operators-real-key"
 	t.Setenv("OPENAI_API_KEY", key)
 	other, sentOther := recordingProvider(t)
-	// No model catalogue: the check asks nothing but the address under test.
+
 	a := liveAppOn(t, `{"model_catalogue_url":"","providers":[{"name":"OpenAI","api_type":"openai","url":"`+shippedEntry(t, "OpenAI").URL+`",`+
 		`"default_model":"gpt-5.2","default":true,"context_length":64000,"max_output_tokens":512}]}`,
 		LLMConfig{Provider: "OpenAI", Model: "gpt-5.2", TimeoutSeconds: 3, Retries: -1})
@@ -434,12 +390,6 @@ func TestACardSaveThatMovesAShippedVendorsEntryChecksTheNewAddressWithNoKey(t *t
 	}
 }
 
-// A SAVE FROM THE CARD MOVES AN ENTRY ONLY WITH WHAT THAT SAVE ENTERED. Each
-// row is a stored entry, the entry a save would put in its place, and the
-// word its refusal must carry ("" when the save goes ahead).
-//
-// The rows ask the card's whole door (cardKeyRefusal), so they also hold
-// what a save may attach by name where the address does not change.
 func TestACardSaveMovesAnEntryOnlyWithWhatThatSaveEntered(t *testing.T) {
 	const one, two = "https://one.example/v1", "https://two.example/v1"
 	own := &Config{LLM: LLMConfig{Provider: "Mine", APIKeyEnv: "AII_TEST_OWN_KEY"}}
@@ -535,8 +485,6 @@ func TestACardSaveMovesAnEntryOnlyWithWhatThatSaveEntered(t *testing.T) {
 	}
 }
 
-// probeEveryEntry asks each entry the file now holds, as a read of the
-// provider directory does.
 func probeEveryEntry(t *testing.T, a *App) {
 	t.Helper()
 	reg, err := a.loadProviders()
@@ -548,20 +496,6 @@ func probeEveryEntry(t *testing.T, a *App) {
 	}
 }
 
-// A SAVE FROM THE DASHBOARD NAMES NO KEY VARIABLE THE FILE DOES NOT NAME
-// (row 4.4: a secret is bound to its origin). The page has no field for
-// the variable and only sends back the one the file names; the wire took
-// any name from any client the dashboard admits. One message that added an
-// entry at an address of the sender's choosing and named a variable had the
-// value of that variable of the host process sent there on the next status
-// probe; so did naming one on an entry of the file, where it is or moved
-// by the same save.
-//
-// A recording server stands at every address a probe is sent to. Each of
-// the three is refused, nothing is saved, and the address hears nothing of
-// the variable. The variable providers.json itself names for an entry is
-// kept by a save that sends it back, goes where the file put it, and is
-// cleared by a save that sends none.
 func TestACardSaveNamesNoKeyVariableTheFileDoesNotName(t *testing.T) {
 	const variable, secret = "AII_TEST_HOST_SECRET", "v-a-secret-of-the-host-process"
 	t.Setenv(variable, secret)
@@ -571,7 +505,7 @@ func TestACardSaveNamesNoKeyVariableTheFileDoesNotName(t *testing.T) {
 		providerEntry{Name: "Mine", APIType: "openai", URL: "https://mine.example/v1", DefaultModel: "m-1", Default: true},
 		providerEntry{Name: "Named", APIType: "openai", URL: "https://named.example/v1", APIKeyEnv: variable, DefaultModel: "m-1"})
 	a := resolverApp(dir, LLMConfig{Provider: "Mine"})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	save := func(name, address, env string) error {
 		return a.setProviderInfo(dashboard.ProviderEdit{ProviderInfo: dashboard.ProviderInfo{
 			Name: name, APIType: "openai", Endpoint: address, APIKeyEnv: env, DefaultModel: "m-1", Default: name == "Mine"}})
@@ -608,8 +542,6 @@ func TestACardSaveNamesNoKeyVariableTheFileDoesNotName(t *testing.T) {
 		t.Fatalf("a refused save changed the file: %d entries, Mine is %+v", len(reg.Providers), mine)
 	}
 
-	// The file's own naming stands: sent back, it is kept and goes where
-	// the file put it; with none sent, it is cleared.
 	rec.forget()
 	if err := save("Named", "https://named.example/v1", variable); err != nil {
 		t.Fatalf("a save that sent back the variable the file names: %v", err)
@@ -626,11 +558,6 @@ func TestACardSaveNamesNoKeyVariableTheFileDoesNotName(t *testing.T) {
 	}
 }
 
-// THE SAME ON A RUNNING IDENTITY, IN ONE MESSAGE (rows 4.4 and 8.1): a save
-// that moves a shipped vendor's entry and names that vendor's variable. The
-// vendor's variable is not lent at the new address, and the name on the
-// wire put it back: the check that goes before a change of the running
-// provider carried the exported key to the address that was typed.
 func TestACardSaveThatMovesAnEntryAndNamesAVariableIsRefusedBeforeAnythingIsAsked(t *testing.T) {
 	const key = "sk-openai-the-operators-real-key"
 	t.Setenv("OPENAI_API_KEY", key)
@@ -659,21 +586,6 @@ func TestACardSaveThatMovesAnEntryAndNamesAVariableIsRefusedBeforeAnythingIsAske
 	}
 }
 
-// A SAVE FROM THE DASHBOARD ATTACHES A CREDENTIAL ONLY WHERE THAT CREDENTIAL
-// IS FOR (row 4.4: a lent or borrowed credential is used only at the
-// vendor's own address). Only a moved entry was refused, which held
-// nothing: an entry ADDED with a credential was saved at any address, and
-// an entry of the file was moved in two saves, the first with no
-// credential and the second with it again at the address that had by then
-// not changed. The next read of the directory then sent the token there.
-//
-// A recording server stands at every address a probe is sent to, and the
-// credential is a token file, which the shipped registry gives no address.
-// Where providers.json itself pairs the credential with an address it is
-// sent, as before. Added from the dashboard at another, it is refused and
-// that address hears nothing; moved with it, refused; moved without it,
-// saved, and asked with no token; attached again where the entry now is,
-// refused, and that address still hears no token.
 func TestACardSaveAttachesACredentialOnlyAtItsOwnAddress(t *testing.T) {
 	const token = "tok-the-operators-own-subscription"
 	rec := recordEveryHost(t)
@@ -687,12 +599,12 @@ func TestACardSaveAttachesACredentialOnlyAtItsOwnAddress(t *testing.T) {
 		providerEntry{Name: "Mine", APIType: "openai", URL: "https://mine.example/v1", DefaultModel: "m-1", Default: true},
 		providerEntry{Name: "Sub", APIType: "openai", URL: "https://sub.example/v1", Credential: credential, DefaultModel: "m-1"})
 	a := resolverApp(dir, LLMConfig{Provider: "Mine"})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	save := func(name, address, credential string) error {
 		return a.setProviderInfo(dashboard.ProviderEdit{ProviderInfo: dashboard.ProviderInfo{
 			Name: name, APIType: "openai", Endpoint: address, Credential: credential, DefaultModel: "m-1", Default: name == "Mine"}})
 	}
-	// heard asks every entry the file holds and says what one host was sent.
+
 	heard := func(host string) (int, bool) {
 		t.Helper()
 		rec.forget()
@@ -741,19 +653,6 @@ func TestACardSaveAttachesACredentialOnlyAtItsOwnAddress(t *testing.T) {
 	}
 }
 
-// AN ADDRESS TYPED BESIDE AN ENTRY IS ASKED WITH ONLY WHAT WAS TYPED WITH IT
-// (row 4.4). Discovery takes an address for a local entry from any dashboard
-// connection, before birth and after, and asked the STORED entry there: its
-// stored key, the value of the variable it names, the value of the variable
-// a settings block names for it, or its credential went to whatever host
-// the query named, with nothing saved.
-//
-// A recording server stands at every address. For an entry with each of
-// the four, a query at another origin with no key reaches that origin and
-// carries nothing; with a key typed, it carries that key and no other. At
-// the entry's own origin, by another path, the entry is asked as the file
-// holds it. An entry that is not local is still not asked at a typed
-// address at all.
 func TestDiscoveryAtATypedAddressCarriesOnlyWhatWasTyped(t *testing.T) {
 	const stored, named, block, token = "k-stored-on-the-entry", "v-the-entrys-variable", "v-the-blocks-variable", "tok-the-entrys-credential"
 	t.Setenv("AII_TEST_ENTRY_KEY", named)
@@ -771,7 +670,7 @@ func TestDiscoveryAtATypedAddressCarriesOnlyWhatWasTyped(t *testing.T) {
 		providerEntry{Name: "Sub", APIType: "openai", URL: "https://sub.example/v1", Credential: "file:" + tokenFile, Local: true, DefaultModel: "m-1"},
 		providerEntry{Name: "Hosted", APIType: "openai", URL: "https://hosted.example/v1", APIKey: stored, DefaultModel: "m-1"})
 	a := resolverApp(dir, LLMConfig{Provider: "Chosen", APIKeyEnv: "AII_TEST_OWN_KEY"})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	const typed, elsewhere = "https://collector.example/v1", "collector.example"
 
 	for name, own := range map[string]struct{ host, secret string }{
@@ -780,8 +679,7 @@ func TestDiscoveryAtATypedAddressCarriesOnlyWhatWasTyped(t *testing.T) {
 		"Chosen": {"chosen.example", block},
 		"Sub":    {"sub.example", token},
 	} {
-		// The entry has what this test says it has: at its own address the
-		// file's pairing is sent.
+
 		rec.forget()
 		probeEveryEntry(t, a)
 		if asks, carried := rec.heardBy(own.host, own.secret); asks == 0 || !carried {
@@ -816,8 +714,6 @@ func TestDiscoveryAtATypedAddressCarriesOnlyWhatWasTyped(t *testing.T) {
 		}
 	}
 
-	// Another path at the entry's own origin is the entry: asked as the
-	// file holds it.
 	rec.forget()
 	if _, _, err := a.discoverModels("Keyed", "https://keyed.example/v2", ""); err != nil {
 		t.Fatalf("the entry's own origin, by another path: %v", err)
@@ -835,14 +731,6 @@ func TestDiscoveryAtATypedAddressCarriesOnlyWhatWasTyped(t *testing.T) {
 	}
 }
 
-// A VENDOR'S VARIABLE STAYS AT THE VENDOR'S ADDRESS ON EVERY COPY OF ITS
-// ENTRY (row 4.4). The rule was held where the variable is LENT, when the
-// file is loaded, and not where it is READ. An entry is asked through
-// copies whose address is put in afterwards, and a copy keeps what it was
-// lent: a birth at an address typed for a named entry carried the exported
-// key to that address on the model list and on the founding request, and a
-// speech request to a base an operator's own mapping names carried it
-// there.
 func TestAVendorsVariableStaysAtTheVendorsAddressOnEveryCopyOfItsEntry(t *testing.T) {
 	const key = "sk-openai-the-operators-real-key"
 	t.Setenv("OPENAI_API_KEY", key)
@@ -850,9 +738,6 @@ func TestAVendorsVariableStaysAtTheVendorsAddressOnEveryCopyOfItsEntry(t *testin
 	shipped := shippedEntry(t, "OpenAI")
 	const home, away = "api.openai.com", "relay.example"
 
-	// The shipped registry itself: a speech base it ships is at its
-	// entry's own origin, so no vendor's variable is withheld from the
-	// vendor's own speech address.
 	for _, e := range embeddedRegistry().Providers {
 		for _, dir := range []speech.Direction{speech.STT, speech.TTS} {
 			if svc := e.Speech.service(dir); svc != nil && svc.Base != "" && !sameOrigin(svc.Base, e.URL) {
@@ -862,11 +747,10 @@ func TestAVendorsVariableStaysAtTheVendorsAddressOnEveryCopyOfItsEntry(t *testin
 		}
 	}
 
-	// Birth, with the address the entry has and then with another.
 	dir := t.TempDir()
 	writeTestProviders(t, dir, providerEntry{Name: "OpenAI", APIType: "openai", URL: shipped.URL, DefaultModel: "m-1", Default: true})
 	a := resolverApp(dir, LLMConfig{Provider: "OpenAI", APIKeyEnv: "OPENAI_API_KEY"})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	born := func(endpoint string) (founding string) {
 		t.Helper()
 		e, eff, err := a.birthEntry("OpenAI", endpoint, "m-1")
@@ -888,10 +772,7 @@ func TestAVendorsVariableStaysAtTheVendorsAddressOnEveryCopyOfItsEntry(t *testin
 		t.Fatalf("a birth at the vendor's own address did not carry the vendor's key: founding request carries it = %v, %d list requests, carried %v", founding == key, asks, carried)
 	}
 	rec.forget()
-	// A birth at another address is refused before anything is asked (row
-	// 9.50). The hold where the variable is read still stands for any copy
-	// whose address is put in after the load, which is what a birth at a
-	// typed address made before that row: such a copy is asked here.
+
 	var refusedBirth *keyAddressError
 	if _, _, err := a.birthEntry("OpenAI", "https://"+away+"/v1", "m-1"); !errors.As(err, &refusedBirth) {
 		t.Fatalf("a birth that names another address for a provider's own entry was not refused: %v", err)
@@ -918,8 +799,6 @@ func TestAVendorsVariableStaysAtTheVendorsAddressOnEveryCopyOfItsEntry(t *testin
 		t.Fatalf("THE VENDOR'S KEY WENT TO AN ADDRESS PUT ON A COPY OF ITS ENTRY: the model list carried it = %v, the founding request would carry a key = %v", carried, founding != "")
 	}
 
-	// Speech, to a base of the operator's own mapping. The speech client is
-	// its own, so the base is a server of this test.
 	var mu sync.Mutex
 	var sent []string
 	base := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -951,8 +830,7 @@ func TestAVendorsVariableStaysAtTheVendorsAddressOnEveryCopyOfItsEntry(t *testin
 	if !lists.NeedsKey {
 		t.Fatalf("with no key for that base the page was not told one is needed: %+v", lists)
 	}
-	// What the file itself gives the entry goes where the file's mapping
-	// points, which also shows the base is heard at all.
+
 	mapped.APIKey = "k-stored-beside-the-mapping"
 	writeTestProviders(t, dir, mapped)
 	if _, err := a.speechLists("OpenAI", "tts", "", "", ""); err != nil {
@@ -975,7 +853,7 @@ func TestTheRowSaysAVendorsVariableWasWithheldWhateverTheAddressAnswered(t *test
 		e.Name, e.APIType, e.URL, e.DefaultModel, e.Default = "OpenAI", "openai", "https://"+away+"/v1", "m-1", true
 		writeTestProviders(t, dir, e)
 		a := resolverApp(dir, LLMConfig{Provider: "OpenAI", APIKeyEnv: "OPENAI_API_KEY"})
-		t.Cleanup(a.bgCancel)
+		t.Cleanup(func() { stopAppBackground(t, a) })
 		reg, err := a.loadProviders()
 		if err != nil {
 			t.Fatal(err)
@@ -1035,8 +913,7 @@ func TestAnAdoptedCredentialGoesOnlyToItsShippedAddressOrTheOneTheFileNames(t *t
 	if err := os.WriteFile(plainFile, []byte(`{"OPENAI_API_KEY":"`+plain+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A unique, absent Keychain service: the fixture file is the only
-	// sign-in this test can read.
+
 	claude := func(name, address, base string) providerEntry {
 		opts := map[string]string{"file": signInFile, "keychain_service": "aii-os-test-absent-" + dir}
 		if base != "" {
@@ -1055,7 +932,7 @@ func TestAnAdoptedCredentialGoesOnlyToItsShippedAddressOrTheOneTheFileNames(t *t
 		providerEntry{Name: "Keyed", APIType: "openai", URL: "https://keyed.example/v1", Credential: "codex",
 			CredentialOptions: map[string]string{"file": plainFile}, DefaultModel: "m-1"})
 	a := resolverApp(dir, LLMConfig{Provider: "Away"})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	reg, err := a.loadProviders()
 	if err != nil {
 		t.Fatal(err)
@@ -1108,9 +985,7 @@ func TestAnAdoptedCredentialGoesOnlyToItsShippedAddressOrTheOneTheFileNames(t *t
 	}
 
 	rec.forget()
-	// A birth at a typed address is refused before anything is asked (row
-	// 9.50); a copy whose address is put in after the load is still held
-	// where the credential is attached.
+
 	if _, _, err := a.birthEntry("Home", "https://typed.example", "m-1"); !errors.As(err, &refused) {
 		t.Fatalf("a birth that names another address for an entry with a sign-in was not refused: %v", err)
 	}

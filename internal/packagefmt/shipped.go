@@ -100,7 +100,24 @@ func ShippedRoots() TrustRoots {
 			PublisherCertifier: shippedRoot(keyTypePublisherCertifier),
 		}
 	})
-	return shippedOnce.roots
+	r := shippedOnce.roots
+	r.PlatformReleaseList = ShippedPlatformReleaseRoots()
+	r.PlatformRelease = r.PlatformReleaseList.Current()
+	return r
+}
+
+func LoadPlatformReleaseTrust(path string) (*rootlist.List, *sigenvelope.PublicKeyEnvelope, error) {
+	if path == "" {
+		return ShippedPlatformReleaseRoots(), nil, nil
+	}
+	env, err := LoadPinnedRoot(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ValidatePlatformReleaseRootShape(env); err != nil {
+		return nil, nil, err
+	}
+	return nil, env, nil
 }
 
 func PinnedOrShipped(path, keyType string) (*sigenvelope.PublicKeyEnvelope, error) {

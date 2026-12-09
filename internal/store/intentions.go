@@ -11,7 +11,7 @@ func (s *Store) ListIntentions() ([]Intention, error) {
 	rows, err := s.db.Query(
 		`SELECT id, statement, state, COALESCE(outcome, ''), created_seq, updated_seq
 		 FROM intentions
-		 ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, updated_seq DESC`,
+		 ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_seq DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func (s *Store) VerdictCounts() (served, partial, unserved int, err error) {
 		COALESCE(SUM(CASE WHEN outcome LIKE 'served:%' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN outcome LIKE 'partial:%' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN outcome LIKE 'unserved:%' THEN 1 ELSE 0 END), 0)
-		FROM intentions WHERE outcome IS NOT NULL AND outcome != ''`).
+		FROM intentions WHERE state IN ('completed','abandoned') AND outcome IS NOT NULL AND outcome != ''`).
 		Scan(&served, &partial, &unserved)
 	return
 }
@@ -130,4 +130,30 @@ func (s *Store) activePrioritiesLocked() ([]string, error) {
 		out = append(out, statement)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) PriorityGroups() (active, paused []string, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.priorityGroupsLocked()
+}
+
+func (s *Store) priorityGroupsLocked() (active, paused []string, err error) {
+	rows, err := s.db.Query(`SELECT state, statement FROM intentions WHERE state IN ('active', 'paused') ORDER BY updated_seq DESC`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state, statement string
+		if err := rows.Scan(&state, &statement); err != nil {
+			return nil, nil, err
+		}
+		if state == "paused" {
+			paused = append(paused, statement)
+		} else {
+			active = append(active, statement)
+		}
+	}
+	return active, paused, rows.Err()
 }

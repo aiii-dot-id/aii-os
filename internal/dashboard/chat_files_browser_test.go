@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -266,7 +264,7 @@ run(async assert=>{
  assert(chip().textContent.includes('the model will be shown it'),'a larger bound did not update the waiting chip: '+chip().textContent);
  const drop=chip().querySelector('.attach-drop');drop.focus();
  assert(document.activeElement===drop,'rig: the Remove button did not take focus');
- socket.recv({type:'status',stats:{name:'Fixture'}});
+ socket.recv({type:'status',stats:{born: true, name:'Fixture'}});
  assert(chip().querySelector('.attach-drop')===drop&&document.activeElement===drop,'an unrelated status push rebuilt the waiting chip or lost Remove focus');
  assert(uploads===1&&document.querySelectorAll('#attach-chips .attach-chip').length===1,'capability updates changed the attachment or uploaded it again');
 });</script>`

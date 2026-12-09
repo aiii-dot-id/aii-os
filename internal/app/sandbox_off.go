@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,10 +20,8 @@ import (
 var processTable = "/proc"
 
 const (
-	sandboxHeldSiblings  = "SIBLINGS_UNLISTED"
-	sandboxHeldHostFiles = "HOST_FILES_UNNAMED"
-	sandboxHeldSafe      = "SAFE"
-	sandboxHeldToken     = "ACCESS_TOKEN_OFF"
+	sandboxHeldSafe  = "SAFE"
+	sandboxHeldToken = "ACCESS_TOKEN_OFF"
 
 	sandboxHeldEarlier = "HELD_EARLIER"
 )
@@ -57,12 +56,20 @@ func (a *App) accessTokenInForce() bool {
 }
 
 func (a *App) holdSandboxInSafe() {
-	if a.ring5Policy == nil || a.ring5Policy.Boundary() {
+	if a.ring5Policy == nil {
 		return
 	}
-	a.ring5Policy.SetBoundary(true)
-	a.loadRing5()
-	logsink.Warn("ring.decision", "sandbox held ON while SAFE holds, though the saved setting is off; the saved setting applies again at a start that passes")
+	lifted := !a.ring5Policy.Boundary()
+	if lifted {
+		a.ring5Policy.SetBoundary(true)
+	}
+
+	if a.rings != nil && (lifted || a.ring5Content != "") {
+		a.loadRing5()
+	}
+	if lifted {
+		logsink.Warn("ring.decision", "sandbox held ON while SAFE holds, though the saved setting is off; the saved setting applies again at a start that passes")
+	}
 }
 
 type SandboxHeldError struct {
@@ -80,23 +87,24 @@ func (e *SandboxHeldError) Error() string {
 
 func (e *SandboxHeldError) Unwrap() error { return e.Cause }
 
-func sandboxOffPlaces(cfg Config, roots []string) (kept []*firewall.Rule, open []string, err error) {
+func sandboxOffPlaces(cfg Config, roots []string) (kept []*firewall.Rule, err error) {
 
 	kept, err = otherIdentitiesPlaces(cfg, ".")
 	if err != nil {
-		return nil, nil, &SandboxHeldError{Why: sandboxHeldSiblings, Cause: err,
-			Require: "turning it off requires every other identity's slot on this account to be listed, so that their tools refuse each, and they cannot be listed"}
+		return nil, &unnamedError{firewall.UnnamedOtherSlots, "every other identity's slot on this account could not be listed", err}
 	}
-	if _, err := os.Lstat(processTable); err == nil {
+	if _, err := os.Lstat(processTable); err != nil && !errors.Is(err, fs.ErrNotExist) {
+
+		return nil, &unnamedError{firewall.UnnamedProcessTable, "the process table could not be looked at", err}
+	} else if err == nil {
 		kept = append(kept, &firewall.Rule{ID: "sub.processes", Kind: firewall.KindSubstrate, Path: realPath(processTable), Shown: processTable, Enforced: true, Linkless: true,
 			Reason: "The process table shows the environment and the open files of your own host and of every program on this account. None of it is yours to read."})
 	}
 	machinery, err := hostMachinery(cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	kept, open = keptByTheBoundaryAlone(append(kept, machinery...), toolsHome(cfg), roots)
-	return kept, open, nil
+	return keptByTheBoundaryAlone(append(kept, machinery...), toolsHome(cfg), roots), nil
 }
 
 func toolsHome(cfg Config) string {
@@ -107,26 +115,17 @@ func toolsHome(cfg Config) string {
 	return realPath(home)
 }
 
-func keptByTheBoundaryAlone(rules []*firewall.Rule, home string, roots []string) (kept []*firewall.Rule, open []string) {
+func keptByTheBoundaryAlone(rules []*firewall.Rule, home string, roots []string) (kept []*firewall.Rule) {
 	reach := append([]string{home}, roots...)
 	for _, r := range rules {
 		within := false
-		for i, dir := range reach {
-			granted := i > 0
+		for _, dir := range reach {
 			if inside(dir, r.Path) {
 				within = true
-				if granted && r.Stem {
-					open = append(open, r.Path+"*")
-				} else if granted {
-					open = append(open, r.Path)
-				}
 				break
 			}
 			if !r.Stem && inside(r.Path, dir) {
 				r.Except = append(r.Except, dir)
-				if granted {
-					open = append(open, dir)
-				}
 			}
 		}
 		if !within {
@@ -134,8 +133,7 @@ func keptByTheBoundaryAlone(rules []*firewall.Rule, home string, roots []string)
 			kept = append(kept, r)
 		}
 	}
-	slices.Sort(open)
-	return kept, slices.Compact(open)
+	return kept
 }
 
 const machineryReason = "Your host's own machinery, outside your home: what updates and starts your program, the programs and trust roots it runs by, the credentials it reads, its service's link and stores, and its temporary files. None of it is yours to read or change."
@@ -150,10 +148,6 @@ func hostMachinery(cfg Config) ([]*firewall.Rule, error) {
 		out = append(out, r)
 		return r
 	}
-	unnamed := func(what string, err error) error {
-		return &SandboxHeldError{Why: sandboxHeldHostFiles, Cause: err,
-			Require: "turning it off requires " + what + " to be named, so that their tools refuse them, and they cannot be named"}
-	}
 	both := func(id, shown string, files, stems []string) {
 		for _, f := range files {
 			place(id, shown, machineryReason, f)
@@ -165,12 +159,12 @@ func hostMachinery(cfg Config) ([]*firewall.Rule, error) {
 
 	files, stems, err := updates.Beside()
 	if err != nil {
-		return nil, unnamed("the files the updater keeps beside your program", err)
+		return nil, &unnamedError{firewall.UnnamedUpdateFiles, "the files the updater keeps beside your program could not be named", err}
 	}
 	both("sub.update", "your program's update files", files, stems)
 
 	if files, stems, err = install.StartFiles(); err != nil {
-		return nil, unnamed("the files that start your program", err)
+		return nil, &unnamedError{firewall.UnnamedStartFiles, "the files that start your program could not be named", err}
 	}
 	both("sub.start", "the files that start your program", files, stems)
 
@@ -186,9 +180,9 @@ func hostMachinery(cfg Config) ([]*firewall.Rule, error) {
 
 	if cfg.SourcePath != "" {
 
-		reg, err := loadProvidersFile(providerFilePath(cfg.SourcePath))
+		reg, err := loadExistingProvidersFile(providerFilePath(cfg.SourcePath))
 		if err != nil {
-			return nil, unnamed("the credentials the provider table has the host borrow", err)
+			return nil, &unnamedError{firewall.UnnamedProviderTable, "the credentials the provider table has the host borrow could not be named", err}
 		}
 		for _, e := range reg.Providers {
 			if e.Credential == "" {
@@ -207,7 +201,7 @@ func hostMachinery(cfg Config) ([]*firewall.Rule, error) {
 			}
 			draining, err := machine.DrainingStores(dir)
 			if err != nil {
-				return nil, unnamed("the plugin stores the machine service is moving away from", err)
+				return nil, &unnamedError{firewall.UnnamedMachineService, "the plugin stores the machine service is moving away from could not be named", err}
 			}
 			for _, store := range draining {
 				place("sub.store", "the machine service's link and stores", machineryReason, store)
@@ -221,57 +215,85 @@ func hostMachinery(cfg Config) ([]*firewall.Rule, error) {
 	return out, nil
 }
 
+type unnamedError struct {
+	class firewall.UnnamedClass
+	said  string
+	err   error
+}
+
+func (e *unnamedError) Error() string { return e.said + ": " + e.err.Error() }
+
+func (e *unnamedError) Unwrap() error { return e.err }
+
+func unnamedClassOf(err error) firewall.UnnamedClass {
+	var u *unnamedError
+	if errors.As(err, &u) {
+		return u.class
+	}
+	return firewall.UnnamedUnforeseen
+}
+
 func (a *App) grantedRoots() []string {
 	if a.toolReg == nil {
 		return nil
 	}
-	_, roots := a.toolReg.Roots()
-	return roots
+	return a.toolReg.RootsInForce()
 }
 
-func (a *App) nameSubstrate(cfg Config, off bool) (changed bool, err error) {
-	policy := a.ensureRing5Policy()
-	before := policy.Kept()
+func (a *App) publishNaming(policy *firewall.Policy, n firewall.Naming, cfg Config, move bool) (changed bool) {
 
 	active := a.activeConfig(cfg)
-	places := substratePlaces(active, cfg.Tools.CWD)
-	if off {
-		kept, _, err := sandboxOffPlaces(active, a.grantedRoots())
-		if err != nil {
-			return false, err
+	n.Places = substratePlaces(active, cfg.Tools.CWD)
+
+	roots := a.grantedRoots()
+	n.ForRoots(roots)
+	beside, err := sandboxOffPlaces(active, roots)
+	if err == nil {
+		n.Beside = beside
+		if n.Lifted {
+			n.Places = append(n.Places, beside...)
 		}
-		places = append(places, kept...)
+		n.Classify(firewall.Named)
+	} else {
+		n.Classify(unnamedClassOf(err))
 	}
-	policy.SetPlaces(places)
-	return !slices.Equal(before, policy.Kept()), nil
+	substrateStep("named")
+	publish := policy.Publish
+	if move {
+		publish = policy.PublishMoving
+	}
+	changed, published := publish(n)
+	if err != nil && changed {
+
+		logsink.Warn("ring.decision", "the places beside the home could not be named, so the doors that hand a file out refuse until they are: %v", err)
+	}
+	if !published {
+		logsink.Info("ring.decision", "a naming of the floor's places that began before the one in force, or for a boundary that has moved, was not published")
+	}
+	return changed
 }
 
-func (a *App) moveSandbox(cfg Config, off bool) error {
+func (a *App) moveSandbox(current func() Config, off bool) error {
 	policy := a.ensureRing5Policy()
+	n := policy.BeginNaming()
+	var held error
 	if off {
 
 		if _, safe := a.SafeMode(); safe {
-			policy.SetBoundary(true)
-			return a.sandboxHeldInPosture()
-		}
+			held = a.sandboxHeldInPosture()
+		} else if !a.accessTokenInForce() {
 
-		if !a.accessTokenInForce() {
-			policy.SetBoundary(true)
-			return errSandboxHeldNoToken
+			held = errSandboxHeldNoToken
 		}
-		if _, err := a.nameSubstrate(cfg, true); err != nil {
-			return err
-		}
-		policy.SetBoundary(false)
-		return nil
 	}
-	policy.SetBoundary(true)
-	_, err := a.nameSubstrate(cfg, false)
-	return err
+
+	n.Lifted = off && held == nil
+	a.publishNaming(policy, n, current(), true)
+	return held
 }
 
-func (a *App) holdSandboxOn(cfg Config, why error) {
-	if err := a.moveSandbox(cfg, false); err != nil {
+func (a *App) holdSandboxOn(current func() Config, why error) {
+	if err := a.moveSandbox(current, false); err != nil {
 		logsink.Error("ring.refusal", "the floor's places were not named again after the sandbox was held on: %v", err)
 	}
 	logsink.Warn("ring.refusal", "sandbox held ON though the saved setting is off: %v", why)
@@ -281,29 +303,45 @@ func (a *App) keepSandboxOffPlaces() {
 	if a.toolReg == nil || !a.toolReg.SandboxOff() {
 		return
 	}
-	cfg := a.configSnapshot()
 	if !a.accessTokenInForce() {
-		a.holdSandboxOn(cfg, errSandboxHeldNoToken)
+		a.holdSandboxOn(a.configSnapshot, errSandboxHeldNoToken)
 		a.loadRing5()
 		return
 	}
-	if others, err := otherIdentitiesPlaces(a.activeConfig(cfg), "."); err == nil {
-		kept, fresh := a.ensureRing5Policy().Kept(), true
-		others, _ = keptByTheBoundaryAlone(others, toolsHome(cfg), a.grantedRoots())
-		for _, o := range others {
-			fresh = fresh && slices.Contains(kept, o.Path)
+	policy := a.ensureRing5Policy()
+	cfg := a.configSnapshot()
+	others, err := otherIdentitiesPlaces(a.activeConfig(cfg), ".")
+	if err != nil || policy.Unnamed() != firewall.Named {
+		if a.applySubstrate(a.configSnapshot) {
+			a.loadRing5()
 		}
-		if fresh {
-			return
-		}
+		return
 	}
-	if a.applySubstrate(cfg) {
+	kept, fresh := policy.Kept(), true
+	others = keptByTheBoundaryAlone(others, toolsHome(cfg), a.grantedRoots())
+	for _, o := range others {
+		fresh = fresh && slices.Contains(kept, o.Path)
+	}
+	if !fresh && a.applySubstrate(a.configSnapshot) {
 		a.loadRing5()
 	}
 }
 
-func (a *App) sandboxHeld(cfg Config) (why, sentence string) {
-	if h, safe := a.Hold(); safe && h.Waiting {
+func (a *App) sandboxHeld(cfg Config, listed int) (why, sentence string) {
+
+	h, safe := a.Hold()
+	if safe && listed > 0 {
+		at, held := "a start that passes", "SAFE holds, and while it does"
+		if h.Waiting {
+			at, held = "the start that completes", "This start waits for Ring 5, and until it completes"
+		}
+		sentence = held + " the sandbox is at its first-boot default: on, and the folders listed here are not applied."
+		if cfg.Tools.SandboxOff {
+			return sandboxHeldSafe, sentence + " The saved setting is off. The setting and these folders apply again at " + at + "."
+		}
+		return sandboxHeldSafe, sentence + " They apply again at " + at + "."
+	}
+	if safe && h.Waiting {
 		if cfg.Tools.SandboxOff {
 			return sandboxHeldSafe, "This start waits for Ring 5, and until it completes the sandbox is on. The saved setting is off and applies again at the start that completes."
 		}
@@ -325,25 +363,14 @@ func (a *App) sandboxHeld(cfg Config) (why, sentence string) {
 	if !cfg.Tools.SandboxOff || a.toolReg == nil || a.toolReg.SandboxOff() {
 		return "", ""
 	}
-	if _, _, err := sandboxOffPlaces(a.activeConfig(cfg), a.grantedRoots()); err != nil {
-		return heldWhy(err), "The saved setting is off, but " + err.Error()
-	}
 	return sandboxHeldEarlier, "The saved setting is off, but the sandbox stays on: what turning it off requires was not there earlier in this run, and is now. Tick the box to turn it off again."
-}
-
-func heldWhy(err error) string {
-	var held *SandboxHeldError
-	if errors.As(err, &held) {
-		return held.Why
-	}
-	return ""
 }
 
 func (a *App) applySavedSandbox(cfg Config) {
 	if !cfg.Tools.SandboxOff {
 		return
 	}
-	if err := a.moveSandbox(cfg, true); err != nil {
+	if err := a.moveSandbox(func() Config { return cfg }, true); err != nil {
 		logsink.Warn("ring.refusal", "sandbox held ON though the saved setting is off: %v", err)
 		return
 	}

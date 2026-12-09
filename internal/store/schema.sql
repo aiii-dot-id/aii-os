@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS beliefs (
     statement    TEXT NOT NULL,
     ring         INTEGER NOT NULL CHECK (ring >= 1 AND ring <= 3),
     node_type    TEXT CHECK (node_type IS NULL OR node_type IN ('value', 'working_style')),
-    confidence   REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+    confidence   REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
     evidence_count INTEGER NOT NULL DEFAULT 0,
     archived     INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0,1)),
     confirmed_at_ticks INTEGER NOT NULL DEFAULT 0,
@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS intentions (
     -- provenance: derived, clear-order 5
     id          TEXT PRIMARY KEY,
     statement   TEXT NOT NULL,
-    state       TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','completed','abandoned')),
+    state       TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','paused','completed','abandoned')),
     why         TEXT,
     outcome     TEXT,
     archived    INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0,1)),
@@ -213,7 +213,8 @@ CREATE TABLE IF NOT EXISTS alarms (
     clock        TEXT NOT NULL CHECK (clock IN ('wall', 'life')),
     deadline     INTEGER NOT NULL CHECK (deadline >= 0),
     repeat_every INTEGER CHECK (repeat_every IS NULL OR repeat_every > 0),
-    payload      TEXT
+    payload      TEXT,
+    schedule_id  TEXT -- successor-column: 0.2.3
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS alarms_due_idx ON alarms (clock, deadline, alarm_id);
@@ -235,7 +236,8 @@ CREATE TABLE IF NOT EXISTS work_queue (
     retry_count  INTEGER NOT NULL DEFAULT 0,
     max_retries  INTEGER NOT NULL DEFAULT 3,
     error_msg    TEXT,
-    created_ms   INTEGER NOT NULL DEFAULT 0
+    created_ms   INTEGER NOT NULL DEFAULT 0,
+    terminal_disposition TEXT -- successor-column: 0.2.3
 ) STRICT;
 CREATE INDEX IF NOT EXISTS wq_claim_idx ON work_queue (state, priority, scheduled_ms);
 CREATE INDEX IF NOT EXISTS wq_dedup_idx ON work_queue (kind, dedup_key) WHERE dedup_key IS NOT NULL;
@@ -386,6 +388,17 @@ CREATE TABLE IF NOT EXISTS inbound (
     received_ms INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS inbound_by_time ON inbound (received_ms);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    -- provenance: ephemeral
+    -- successor-table: 0.2.3
+    plugin_id    TEXT NOT NULL,
+    hook_path    TEXT NOT NULL,
+    delivery_key TEXT NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    PRIMARY KEY (plugin_id, hook_path, delivery_key)
+) STRICT;
+CREATE INDEX IF NOT EXISTS webhook_deliveries_exp_idx ON webhook_deliveries (expires_at);
 
 CREATE TABLE IF NOT EXISTS ring_snapshots (
     -- provenance: ephemeral

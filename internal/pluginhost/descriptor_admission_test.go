@@ -49,14 +49,14 @@ func TestMalformedDescriptorCannotEraseAnotherOperationsContract(t *testing.T) {
 func TestDescriptorRefusalLeavesTheServingActivationUntouched(t *testing.T) {
 	const id = "org.example.contractupdate"
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true, Memory: true}}})
+	reg := newRegistry(t)
+	data := t.TempDir()
+	pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"ping"}, fixtureWasm(t, "responder.wasm"), []string{"ring4.kv", "ring4.memory", "fs.private"}))
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true, Memory: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := newRegistry(t)
-	data := t.TempDir()
 	opts := &Options{Broker: h, PluginDataDir: data}
-	pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"ping"}, fixtureWasm(t, "responder.wasm"), []string{"ring4.kv", "ring4.memory", "fs.private"}))
 	old, err := Activate(t.Context(), pkg, reg, opts)
 	if err != nil {
 		t.Fatal(err)

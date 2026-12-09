@@ -162,6 +162,12 @@ case "$1" in
     ;;
 esac
 
+aa_dir="${DPKG_ROOT:-}/etc/apparmor.d"
+aa_cache="${DPKG_ROOT:-}/var/cache/apparmor"
+if [ "$1" = purge ] && [ ! -e "$aa_dir/aii-os" ]; then
+  rm -f "$aa_dir/disable/aii-os" "$aa_dir/force-complain/aii-os" "$aa_dir/local/aii-os" "$aa_cache"/*/aii-os || true
+  rmdir "$aa_dir/disable" "$aa_dir/local" "$aa_dir" 2>/dev/null || true
+fi
 if [ "$1" = purge ] && [ -z "${DPKG_ROOT:-}" ]; then
   rm -f "$AII_STATE/purge-kept"
   aii_each_home aii_purge_home || true

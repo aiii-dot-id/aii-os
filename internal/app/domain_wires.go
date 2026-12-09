@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 
 	"github.com/aiii-dot-id/aii-os/internal/cognitive"
@@ -23,7 +24,9 @@ func (a *App) continuityWires() continuity.Wires {
 		},
 		Safe:    func() bool { _, safe := a.SafeMode(); return safe },
 		Waiting: func() bool { h, held := a.Hold(); return held && h.Waiting },
-		Store:   func() *store.Store { return a.store },
+
+		Anchoring: func() bool { return a.anchorer != nil },
+		Store:     func() *store.Store { return a.store },
 
 		Capture: func(ctx context.Context, tailDst string) (ledger.Capture, *store.Pin, error) {
 			return a.door.capture(ctx, tailDst)
@@ -45,29 +48,34 @@ func (a *App) continuityWires() continuity.Wires {
 		BootChain:    func() string { return a.bootChain },
 		BootAttested: func() (int64, string) { return a.bootAttested, a.bootAttestedHash },
 		DisplayName:  a.resolveDisplayName,
+
+		SetSuccessorAside: func(successorKeyFile []byte) (bool, error) {
+			if a.successor == nil {
+				return false, errors.New("no record is open to set a successor aside against")
+			}
+			return a.successor.setAside(successorKeyFile)
+		},
 		Go:           a.runBackground,
 		UntilStopped: a.untilStopped,
 		BirthProvider: func(req *dashboard.GenesisRequest) error {
 			_, err := a.upsertBirthProvider(req)
 			return err
 		},
-		StartLive:  a.startLive,
-		SwapToLive: func() { a.dashboard.SwapHandler(a.buildLiveHandler()) },
-		DatabasePath: func() string {
-			if v := a.databaseView.Load(); v != nil && v.store != nil {
-				return v.path
-			}
-			return ""
-		},
+
+		Portable:      a.portableMembers,
+		ApplyPortable: a.applyPortable,
+		StartLive:     a.startLiveForSwap,
+		SwapToLive:    a.swapToLiveDashboard,
 	}
 }
 
 func continuitySettingsOf(cfg Config) continuity.Settings {
 	return continuity.Settings{
-		Maintenance: cfg.Maintenance,
-		Identity:    continuity.Identity{LedgerPath: cfg.Identity.LedgerPath, DBPath: cfg.Identity.DBPath, KeyPath: cfg.Identity.KeyPath},
-		Compression: store.CompressionOptimization{Levels: cfg.Identity.DBOptimizeLevels, Dictionary: cfg.Identity.DBLearnDictionary},
-		WitnessURL:  cfg.Witness.URL, WitnessPlatform: cfg.Witness.PlatformPubkeyPath,
+		PrivateDataDir: filepath.Join(identityHomeFromConfig(cfg.SourcePath), "data"),
+		Maintenance:    cfg.Maintenance,
+		Identity:       continuity.Identity{LedgerPath: cfg.Identity.LedgerPath, DBPath: cfg.Identity.DBPath, KeyPath: cfg.Identity.KeyPath},
+		Compression:    store.CompressionOptimization{Levels: cfg.Identity.DBOptimizeLevels, Dictionary: cfg.Identity.DBLearnDictionary},
+		WitnessURL:     cfg.Witness.URL, WitnessPlatform: cfg.Witness.PlatformPubkeyPath,
 
 		ReplacedPluginMemories: cfg.Plugins.Runtime.replacedMemoryWindow(),
 	}
@@ -106,7 +114,7 @@ func (a *App) publicNameWires() publicname.Wires {
 
 func publicNameSettingsOf(cfg Config) publicname.Settings {
 	return publicname.Settings{
-		TLS: cfg.Dashboard.TLS, Host: cfg.Dashboard.Host, Origin: cfg.Dashboard.Origin,
+		TLS: cfg.Dashboard.TLS, Host: cfg.Dashboard.Host, Port: cfg.Dashboard.Port, Origin: cfg.Dashboard.Origin,
 		Certificate: cfg.Certificate,
 		IdentityDir: filepath.Dir(cfg.Identity.LedgerPath),
 	}

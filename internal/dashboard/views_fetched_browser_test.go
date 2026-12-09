@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -25,7 +23,7 @@ const section = () => (document.getElementById('settings-stack') || { dataset: {
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   await until(() => S.view === 'chat', 4000);
   // waits by design: an absence is read, after the conversation has had the time to
   // fetch what it would.
@@ -158,7 +156,7 @@ const at = async (hash, view) => { location.hash = hash; await until(() => S.vie
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   await until(() => S.view === 'chat', 4000);
   if (mode === 'twice') { S.go('projects'); S.go('chat'); }
   S.openSettings('speech');
@@ -225,7 +223,7 @@ const lastSave = () => (sent.filter(f => f.type === 'config_set').at(-1) || {}).
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  sockets[0].say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  sockets[0].say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 9, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   sockets[0].say({ type: 'providers', providers: [{ name: 'Anthropic', chat: true, models: ['m1', 'm2'], default_model: 'm1', status: 'ok', preselect: true }] });
   await until(() => S.view === 'chat', 4000);
   sockets[0].say({ type: 'config', request_id: 'before-settings', config: config() });

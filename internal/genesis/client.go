@@ -2,20 +2,26 @@ package genesis
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/genesis/sourceaddr"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 	"github.com/aiii-dot-id/aii-os/internal/tlsfault"
+	"github.com/aiii-dot-id/aii-os/internal/version"
 )
 
 const maxBundleBytes = 1 << 20
@@ -90,6 +96,10 @@ func (c *GenesisClient) getWithRetry(req *http.Request) (*http.Response, error) 
 			if c.family != "" && familyUnavailable(err) {
 				break
 			}
+
+			if AddressUnusable(err) {
+				break
+			}
 			continue
 		}
 		if refused != nil {
@@ -117,6 +127,11 @@ func familyUnavailable(err error) bool {
 	return errors.Is(err, netUnreachable) || errors.As(err, &noAddress) || errors.As(err, &lookup) && lookup.IsNotFound
 }
 
+func AddressUnusable(err error) bool {
+	var unusable *sourceaddr.Error
+	return errors.As(err, &unusable)
+}
+
 type publicKeyEnvelope = sigenvelope.PublicKeyEnvelope
 
 type ring5Manifest struct {
@@ -132,6 +147,30 @@ type ring5Manifest struct {
 	SupersedesArtifactHashes []string `json:"supersedes_artifact_hashes"`
 	RevokedKeyIDs            []string `json:"revoked_key_ids"`
 	RevokedArtifactHashes    []string `json:"revoked_artifact_hashes"`
+	MinRuntimeVersion        string   `json:"min_runtime_version"`
+}
+
+var ErrRuntimeTooOld = errors.New("this AII OS is older than Ring 5 asks for")
+
+type RuntimeTooOld struct{ Min, Running string }
+
+func (e *RuntimeTooOld) Error() string {
+	return "Ring 5 asks for AII OS " + e.Min + " or later, and this is " + e.Running + ": update AII OS"
+}
+
+func (e *RuntimeTooOld) Is(target error) bool { return target == ErrRuntimeTooOld }
+
+func runtimeMeets(min, running string) error {
+	if strings.TrimSpace(min) == "" {
+		return nil
+	}
+	if !version.Valid(min) {
+		return fmt.Errorf("min_runtime_version %q is not a version", min)
+	}
+	if !version.Valid(running) || version.Compare(running, min) < 0 {
+		return &RuntimeTooOld{Min: min, Running: running}
+	}
+	return nil
 }
 
 type GenesisClient struct {
@@ -147,7 +186,18 @@ type GenesisClient struct {
 
 	life context.Context
 
-	rootOverride *publicKeyEnvelope
+	issued struct {
+		token string
+		from  netip.Addr
+	}
+	tokenFrom netip.Addr
+
+	given func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	rootOverride       *publicKeyEnvelope
+	ring5ObservedDir   string
+	clock              func() time.Time
+	beforeObservedLock func()
 }
 
 func NewClient(genesisURL, firewallURL, bootstrapURL string) *GenesisClient {
@@ -180,6 +230,18 @@ func (c *GenesisClient) WithRefusalNotice(notice func(Refusal)) *GenesisClient {
 func (c *GenesisClient) WithLifetime(ctx context.Context) *GenesisClient {
 	c.life = ctx
 	return c
+}
+
+func (c *GenesisClient) WithRing5ObservedDir(dir string) *GenesisClient {
+	c.ring5ObservedDir = strings.TrimSpace(dir)
+	return c
+}
+
+func (c *GenesisClient) now() time.Time {
+	if c.clock != nil {
+		return c.clock().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (c *GenesisClient) lifetime() context.Context {
@@ -236,6 +298,8 @@ type FetchResult struct {
 	Content string
 	Bundle  []byte
 	Token   string
+
+	From netip.Addr
 }
 
 func (c *GenesisClient) FetchRing0() (*FetchResult, error) {
@@ -247,7 +311,8 @@ func (c *GenesisClient) FetchRing0() (*FetchResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	bundleBytes, token, err := c.fetchBundle(c.genesisURL, "ring0")
+	var from sourceaddr.Recorder
+	bundleBytes, token, err := c.fetchBundleFrom(c.genesisURL, "ring0", &from)
 	if err != nil {
 		return nil, fmt.Errorf("genesis server error: %w", err)
 	}
@@ -256,64 +321,110 @@ func (c *GenesisClient) FetchRing0() (*FetchResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("RING0 bundle verification failed (bundle not signed by the shipped AIII root — server inauthentic, or this binary is outdated): %w", err)
 	}
+	c.issued.token, c.issued.from = token, from.Addr()
 
 	return &FetchResult{
 		Content: content,
 		Bundle:  bundleBytes,
 		Token:   token,
+		From:    from.Addr(),
 	}, nil
 }
 
 func (c *GenesisClient) FetchRing5() (*FetchResult, error) {
+	res, _, err := c.FetchRing5WithRetirement()
+	return res, err
+}
+
+func (c *GenesisClient) FetchRing5WithRetirement() (*FetchResult, Ring5ManifestRetirement, error) {
 	if c.firewallURL == "" {
-		return nil, fmt.Errorf("no firewall server configured")
+		return nil, Ring5ManifestRetirement{}, fmt.Errorf("no firewall server configured")
 	}
 
 	root, err := c.trustRoot()
 	if err != nil {
-		return nil, err
+		return nil, Ring5ManifestRetirement{}, err
 	}
 	chainBytes, _, err := c.fetchBundle(c.firewallURL, "ring5.pubkey")
 	if err != nil {
-		return nil, fmt.Errorf("ring5.pubkey domain-key chain unavailable: %w", err)
+		return nil, Ring5ManifestRetirement{}, fmt.Errorf("ring5.pubkey domain-key chain unavailable: %w", err)
 	}
 	bundleBytes, token, err := c.fetchBundle(c.firewallURL, "ring5")
 	if err != nil {
-		return nil, fmt.Errorf("firewall server error: %w", err)
+		return nil, Ring5ManifestRetirement{}, fmt.Errorf("firewall server error: %w", err)
 	}
 	manifestBytes, _, err := c.fetchBundle(c.firewallURL, "ring5.manifest")
 	if err != nil {
-		return nil, fmt.Errorf("Ring 5 manifest fetch failed: %w", err)
+		return nil, Ring5ManifestRetirement{}, fmt.Errorf("Ring 5 manifest fetch failed: %w", err)
 	}
-	content, err := VerifyRing5(chainBytes, bundleBytes, manifestBytes, root, time.Now().UTC())
+	var (
+		content string
+		ret     Ring5ManifestRetirement
+	)
+	if c.ring5ObservedDir != "" {
+		content, ret, err = c.verifyAndRecordRing5Observed(chainBytes, bundleBytes, manifestBytes, root, version.Authored())
+	} else {
+		content, ret, err = verifyRing5Full(chainBytes, bundleBytes, manifestBytes, root, c.now(), version.Authored(), nil)
+	}
 	if err != nil {
-		return nil, err
+		return nil, Ring5ManifestRetirement{}, err
 	}
 
 	return &FetchResult{
 		Content: content,
 		Bundle:  bundleBytes,
 		Token:   token,
-	}, nil
+	}, ret, nil
 }
 
 func VerifyRing5(chainBytes, bundleBytes, manifestBytes []byte, root *publicKeyEnvelope, now time.Time) (string, error) {
-	pubkey, err := domainKeyFrom(chainBytes, "ring5.pubkey", root)
+	content, _, err := verifyRing5Full(chainBytes, bundleBytes, manifestBytes, root, now, version.Authored(), nil)
+	return content, err
+}
+
+func VerifyRing5WithRetirement(chainBytes, bundleBytes, manifestBytes []byte, root *publicKeyEnvelope, now time.Time) (string, Ring5ManifestRetirement, error) {
+	return verifyRing5Full(chainBytes, bundleBytes, manifestBytes, root, now, version.Authored(), nil)
+}
+
+func verifyRing5(chainBytes, bundleBytes, manifestBytes []byte, root *publicKeyEnvelope, now time.Time, running string) (string, error) {
+	content, _, err := verifyRing5Full(chainBytes, bundleBytes, manifestBytes, root, now, running, nil)
+	return content, err
+}
+
+func verifyRing5Full(chainBytes, bundleBytes, manifestBytes []byte, root *publicKeyEnvelope, now time.Time, running string, observed *ring5ObservedFloor) (string, Ring5ManifestRetirement, error) {
+	pubkey, err := domainKeyFromAt(chainBytes, "ring5.pubkey", root, now)
 	if err != nil {
-		return "", err
+		return "", Ring5ManifestRetirement{}, err
+	}
+	if isRevokedRing5Key(pubkey.KeyID) || observed.hasRevokedKey(pubkey.KeyID) {
+		return "", Ring5ManifestRetirement{}, fmt.Errorf("Ring 5 key %s: %w", pubkey.KeyID, ErrRing5KeyRevoked)
 	}
 	content, err := verifyBundle(bundleBytes, pubkey, "ring5.bundle")
 	if err != nil {
-		return "", fmt.Errorf("Ring 5 bundle verification failed: %w", err)
+		return "", Ring5ManifestRetirement{}, fmt.Errorf("Ring 5 bundle verification failed: %w", err)
 	}
 	manifestPayload, err := verifyBundlePayload(manifestBytes, pubkey, "ring5.manifest")
 	if err != nil {
-		return "", fmt.Errorf("Ring 5 manifest verification failed: %w", err)
+		return "", Ring5ManifestRetirement{}, fmt.Errorf("Ring 5 manifest verification failed: %w", err)
 	}
-	if err := validateRing5Manifest(manifestPayload, bundleBytes, pubkey, now); err != nil {
-		return "", fmt.Errorf("Ring 5 manifest invalid: %w", err)
+	m, err := parseAndValidateRing5Manifest(manifestPayload, bundleBytes, pubkey, now, running)
+	if err != nil {
+		return "", Ring5ManifestRetirement{}, fmt.Errorf("Ring 5 manifest invalid: %w", err)
 	}
-	return content, nil
+	if isRetiredRing5Hash(m.ArtifactHash) || observed.hasRetiredHash(m.ArtifactHash) {
+		return "", Ring5ManifestRetirement{}, fmt.Errorf("Ring 5 bundle %s: %w", m.ArtifactHash, ErrRing5Superseded)
+	}
+	sum := sha256.Sum256(manifestBytes)
+	ret := Ring5ManifestRetirement{
+		ManifestSHA256:           hex.EncodeToString(sum[:]),
+		ArtifactVersion:          m.ArtifactVersion,
+		ArtifactHash:             m.ArtifactHash,
+		KeyID:                    m.KeyID,
+		SupersedesArtifactHashes: slices.Clone(m.SupersedesArtifactHashes),
+		RevokedArtifactHashes:    slices.Clone(m.RevokedArtifactHashes),
+		RevokedKeyIDs:            slices.Clone(m.RevokedKeyIDs),
+	}
+	return content, ret, nil
 }
 
 func (c *GenesisClient) FetchBootstrap() (*FetchResult, error) {
@@ -330,7 +441,14 @@ func (c *GenesisClient) FetchBootstrap() (*FetchResult, error) {
 		return nil, err
 	}
 
-	bundleBytes, token, err := c.fetchBundle(c.bootstrapURL, "bootstrap")
+	packet := c
+	if c.token != "" && c.tokenFrom.IsValid() {
+		if packet, err = c.boundTo(c.tokenFrom); err != nil {
+			return nil, fmt.Errorf("bootstrap packet not asked for: %w", err)
+		}
+		defer packet.httpClient.CloseIdleConnections()
+	}
+	bundleBytes, token, err := packet.fetchBundle(c.bootstrapURL, "bootstrap")
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap server error: %w", err)
 	}
@@ -355,6 +473,21 @@ func (c *GenesisClient) resolveDomainKey(baseURL, kind string, root *publicKeyEn
 }
 
 func domainKeyFrom(chainBytes []byte, kind string, root *publicKeyEnvelope) (*publicKeyEnvelope, error) {
+	return domainKeyFromAt(chainBytes, kind, root, time.Now().UTC())
+}
+
+func domainKeyFromAt(chainBytes []byte, kind string, root *publicKeyEnvelope, now time.Time) (*publicKeyEnvelope, error) {
+	domainKey, err := historicalDomainKeyFrom(chainBytes, kind, root)
+	if err != nil {
+		return nil, err
+	}
+	if err := sigenvelope.ValidWindow(domainKey, now); err != nil {
+		return nil, fmt.Errorf("%s domain-key envelope invalid: %w", kind, err)
+	}
+	return domainKey, nil
+}
+
+func historicalDomainKeyFrom(chainBytes []byte, kind string, root *publicKeyEnvelope) (*publicKeyEnvelope, error) {
 	content, err := verifyBundlePayload(chainBytes, root, kind)
 	if err != nil {
 		return nil, fmt.Errorf("%s domain-key chain verification failed (root did not sign this key): %w", kind, err)
@@ -364,13 +497,37 @@ func domainKeyFrom(chainBytes []byte, kind string, root *publicKeyEnvelope) (*pu
 		return nil, fmt.Errorf("%s domain-key envelope unreadable: %w", kind, err)
 	}
 	keyType := strings.TrimSuffix(kind, ".pubkey")
-	if err := validateDomainKey(&domainKey, keyType); err != nil {
+	if err := validateDomainKeyShape(&domainKey, keyType); err != nil {
 		return nil, fmt.Errorf("%s domain-key envelope invalid: %w", kind, err)
 	}
 	return &domainKey, nil
 }
 
-func (c *GenesisClient) SetToken(t string) { c.token = t }
+func (c *GenesisClient) SetToken(t string) {
+	c.token, c.tokenFrom = t, netip.Addr{}
+	if t != "" && t == c.issued.token {
+		c.tokenFrom = c.issued.from
+	}
+}
+
+func (c *GenesisClient) boundTo(local netip.Addr) (*GenesisClient, error) {
+	transport, err := sourceaddr.Transport(c.httpClient.Transport, c.given, local)
+	if err != nil {
+		return nil, err
+	}
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil && !AddressUnusable(err) && familyUnavailable(err) {
+			err = &sourceaddr.Error{Local: local, Err: err}
+		}
+		return conn, err
+	}
+	bound, httpClient := *c, *c.httpClient
+	httpClient.Transport = transport
+	bound.httpClient = &httpClient
+	return &bound, nil
+}
 
 func (c *GenesisClient) Root() *publicKeyEnvelope {
 	if c.rootOverride != nil {
@@ -382,7 +539,7 @@ func (c *GenesisClient) Root() *publicKeyEnvelope {
 func (c *GenesisClient) SetTrustRootForTest(root *publicKeyEnvelope) { c.rootOverride = root }
 
 func (c *GenesisClient) SetTransportForTest(transport *http.Transport) {
-	c.httpClient.Transport = transport
+	c.httpClient.Transport, c.given = transport, transport.DialContext
 }
 
 func SetFetchBackoffForTest(d time.Duration) (restore func()) {
@@ -392,6 +549,10 @@ func SetFetchBackoffForTest(d time.Duration) (restore func()) {
 }
 
 func (c *GenesisClient) fetchBundle(baseURL, kind string) ([]byte, string, error) {
+	return c.fetchBundleFrom(baseURL, kind, nil)
+}
+
+func (c *GenesisClient) fetchBundleFrom(baseURL, kind string, from *sourceaddr.Recorder) ([]byte, string, error) {
 	var url string
 	switch kind {
 	case "ring0":
@@ -410,7 +571,11 @@ func (c *GenesisClient) fetchBundle(baseURL, kind string) ([]byte, string, error
 		return nil, "", fmt.Errorf("unknown bundle kind: %s", kind)
 	}
 
-	req, err := http.NewRequestWithContext(c.lifetime(), "GET", url, nil)
+	ctx := c.lifetime()
+	if from != nil {
+		ctx = from.Trace(ctx)
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -501,8 +666,8 @@ func verifyBundle(bundleBytes []byte, pubkey *publicKeyEnvelope, expectedKind st
 	}
 }
 
-func validateDomainKey(key *publicKeyEnvelope, keyType string) error {
-	if err := validatePubKeyEnvelope(key); err != nil {
+func validateDomainKeyShape(key *publicKeyEnvelope, keyType string) error {
+	if err := sigenvelope.ValidatePublicKeyEnvelopeShape(key, crypto.ProfileRoot); err != nil {
 		return err
 	}
 	if key.Kind != "aiii.server_key.public" {
@@ -516,6 +681,19 @@ func validateDomainKey(key *publicKeyEnvelope, keyType string) error {
 	}
 	if strings.TrimSpace(key.ExpiresAt) == "" {
 		return fmt.Errorf("expires_at is required")
+	}
+	if strings.TrimSpace(key.NotBefore) != "" {
+		nb, err := time.Parse(time.RFC3339, key.NotBefore)
+		if err != nil {
+			return fmt.Errorf("invalid not_before: %w", err)
+		}
+		exp, err := time.Parse(time.RFC3339, key.ExpiresAt)
+		if err != nil {
+			return fmt.Errorf("invalid expires_at: %w", err)
+		}
+		if !nb.Before(exp) {
+			return fmt.Errorf("not_before must be before expires_at")
+		}
 	}
 	seen := make(map[string]bool, 2)
 	for _, material := range key.Keys {
@@ -532,73 +710,94 @@ func validateDomainKey(key *publicKeyEnvelope, keyType string) error {
 	return nil
 }
 
-func validateRing5Manifest(payload json.RawMessage, bundle []byte, key *publicKeyEnvelope, now time.Time) error {
+func validateRing5Manifest(payload json.RawMessage, bundle []byte, key *publicKeyEnvelope, now time.Time, running string) error {
+	_, err := parseAndValidateRing5Manifest(payload, bundle, key, now, running)
+	return err
+}
+
+func parseAndValidateRing5ManifestCore(payload json.RawMessage, key *publicKeyEnvelope) (*ring5Manifest, time.Time, time.Time, error) {
 	var m ring5Manifest
 	if err := json.Unmarshal(payload, &m); err != nil {
-		return fmt.Errorf("parse payload: %w", err)
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("parse payload: %w", err)
 	}
 	if m.Kind != "ring5.manifest" {
-		return fmt.Errorf("kind must be ring5.manifest")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("kind must be ring5.manifest")
 	}
 	if m.SchemaVersion != 1 {
-		return fmt.Errorf("unsupported schema_version %d", m.SchemaVersion)
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("unsupported schema_version %d", m.SchemaVersion)
 	}
 	if strings.TrimSpace(m.ArtifactVersion) == "" {
-		return fmt.Errorf("artifact_version is required")
-	}
-	if want := sigenvelope.SHA256Prefixed(bundle); m.ArtifactHash != want {
-		return fmt.Errorf("artifact_hash does not match Ring 5 bundle")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("artifact_version is required")
 	}
 	if m.KeyID != key.KeyID {
-		return fmt.Errorf("key_id %q does not match Ring 5 key %q", m.KeyID, key.KeyID)
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("key_id %q does not match Ring 5 key %q", m.KeyID, key.KeyID)
 	}
 	if m.SignatureProfile != crypto.ProfileRoot {
-		return fmt.Errorf("signature_profile must be %s", crypto.ProfileRoot)
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("signature_profile must be %s", crypto.ProfileRoot)
 	}
 	if !m.Critical {
-		return fmt.Errorf("manifest must be critical")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("manifest must be critical")
 	}
 	for _, hash := range m.SupersedesArtifactHashes {
 		if strings.TrimSpace(hash) == "" {
-			return fmt.Errorf("supersedes_artifact_hashes contains an empty value")
+			return nil, time.Time{}, time.Time{}, fmt.Errorf("supersedes_artifact_hashes contains an empty value")
+		}
+		if hash == m.ArtifactHash {
+			return nil, time.Time{}, time.Time{}, fmt.Errorf("manifest supersedes active artifact_hash %s", hash)
 		}
 	}
 	for _, keyID := range m.RevokedKeyIDs {
 		if strings.TrimSpace(keyID) == "" {
-			return fmt.Errorf("revoked_key_ids contains an empty value")
+			return nil, time.Time{}, time.Time{}, fmt.Errorf("revoked_key_ids contains an empty value")
 		}
 		if keyID == m.KeyID {
-			return fmt.Errorf("manifest revokes active key_id %s", keyID)
+			return nil, time.Time{}, time.Time{}, fmt.Errorf("manifest revokes active key_id %s", keyID)
 		}
 	}
 	for _, hash := range m.RevokedArtifactHashes {
 		if strings.TrimSpace(hash) == "" {
-			return fmt.Errorf("revoked_artifact_hashes contains an empty value")
+			return nil, time.Time{}, time.Time{}, fmt.Errorf("revoked_artifact_hashes contains an empty value")
 		}
 		if hash == m.ArtifactHash {
-			return fmt.Errorf("manifest revokes active artifact_hash %s", hash)
+			return nil, time.Time{}, time.Time{}, fmt.Errorf("manifest revokes active artifact_hash %s", hash)
 		}
 	}
+	var notBefore time.Time
 	if strings.TrimSpace(m.NotBefore) != "" {
-		notBefore, err := time.Parse(time.RFC3339, m.NotBefore)
+		var err error
+		notBefore, err = time.Parse(time.RFC3339, m.NotBefore)
 		if err != nil {
-			return fmt.Errorf("invalid not_before: %w", err)
-		}
-		if now.Before(notBefore) {
-			return fmt.Errorf("manifest not yet valid")
+			return nil, time.Time{}, time.Time{}, fmt.Errorf("invalid not_before: %w", err)
 		}
 	}
 	if strings.TrimSpace(m.ExpiresAt) == "" {
-		return fmt.Errorf("expires_at is required")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("expires_at is required")
 	}
 	expires, err := time.Parse(time.RFC3339, m.ExpiresAt)
 	if err != nil {
-		return fmt.Errorf("invalid expires_at: %w", err)
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("invalid expires_at: %w", err)
+	}
+	return &m, notBefore, expires, nil
+}
+
+func parseAndValidateRing5Manifest(payload json.RawMessage, bundle []byte, key *publicKeyEnvelope, now time.Time, running string) (*ring5Manifest, error) {
+	m, notBefore, expires, err := parseAndValidateRing5ManifestCore(payload, key)
+	if err != nil {
+		return nil, err
+	}
+	if want := sigenvelope.SHA256Prefixed(bundle); m.ArtifactHash != want {
+		return nil, fmt.Errorf("artifact_hash does not match Ring 5 bundle")
+	}
+	if !notBefore.IsZero() && now.Before(notBefore) {
+		return nil, fmt.Errorf("manifest not yet valid")
 	}
 	if !now.Before(expires) {
-		return fmt.Errorf("manifest expired")
+		return nil, fmt.Errorf("manifest expired")
 	}
-	return nil
+	if err := runtimeMeets(m.MinRuntimeVersion, running); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func VerifyArtifact(bundleBytes []byte, key *publicKeyEnvelope, expectedKind string) (string, error) {
@@ -623,8 +822,4 @@ func DomainKeyFromBundle(bundleBytes []byte, expectedKind string) (*publicKeyEnv
 
 func verifyBundlePayload(bundleBytes []byte, pubkey *publicKeyEnvelope, expectedKind string) (json.RawMessage, error) {
 	return sigenvelope.VerifyPayload(bundleBytes, pubkey, expectedKind, crypto.ProfileRoot)
-}
-
-func validatePubKeyEnvelope(env *publicKeyEnvelope) error {
-	return sigenvelope.ValidatePublicKeyEnvelope(env, crypto.ProfileRoot)
 }

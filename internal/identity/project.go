@@ -207,7 +207,7 @@ func (e *Engine) verbProject(ctx context.Context, args map[string]any) (string, 
 		if store.EvidenceVerifiedTier(class) {
 
 			if strings.TrimSpace(ref) == "" {
-				return "", fmt.Errorf("a %s observation needs ref= — the durable pointer to the check you read back; a verified item is not a bare claim", class)
+				return "", errors.New("an observation of this class needs ref= — the durable pointer to the check you read back; a verified item is not a bare claim")
 			}
 		}
 		p, err := e.projects.RecordEvidence(id, item, class, ref, note)
@@ -224,7 +224,7 @@ func (e *Engine) verbProject(ctx context.Context, args map[string]any) (string, 
 		}
 		return "Waived the acceptance item (explicit, attributable). " + p.ProgressLine, nil
 	default:
-		return "", fmt.Errorf("unknown project action %q — list, create, update, close, select, deselect, evidence, waive", action)
+		return "", errors.New("unknown project action — list, create, update, close, select, deselect, evidence, waive")
 	}
 }
 

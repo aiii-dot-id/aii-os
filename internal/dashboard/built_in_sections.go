@@ -99,7 +99,7 @@ func (t builtInTree) verified(id, want string) bool {
 }
 
 var builtInStatusFiles = []string{
-	"views/settings/status.js", "views/settings/pass-now.js", "views/settings/status.css", "util.js", "shell/page-note.js",
+	"views/settings/status.js", "views/settings/pass-now.js", "views/settings/status.css", "util.js", "dom.js", "dom-morph.js", "shell/page-note.js",
 	"components/button/button.js", "components/button/button.css",
 	"components/os-note/os-note.js", "components/os-note/os-note.css",
 	"strings/status.js", "strings/components.js", "theme.css", "tokens/tokens.css", "layout.css", "custom.css",
@@ -115,8 +115,8 @@ var builtInAboutFiles = []string{
 	"components/why-trail/why-trail.js", "components/why-trail/why-trail.css",
 	"components/in-words/in-words.js", "components/in-words/in-words.css",
 	"components/filter/filter.css", "components/button/button.css", "components/chip/chip.css",
-	"util.js", "strings/identity.js", "strings/home.js", "strings/chat.js", "strings/components.js", "strings/beliefs-show.js",
-	"theme.css", "tokens/tokens.css", "layout.css", "custom.css", "built-in/page-keys.js", "built-in/keep.js", "shell/keep.js",
+	"util.js", "dom.js", "dom-morph.js", "strings/identity.js", "strings/home.js", "strings/chat.js", "strings/components.js", "strings/beliefs-show.js",
+	"theme.css", "tokens/tokens.css", "layout.css", "custom.css", "built-in/page-keys.js", "built-in/keep.js", "shell/keep.js", "shell/part-failure.js",
 }
 
 func builtInTreeOf(id string, shared []string) (builtInTree, error) {

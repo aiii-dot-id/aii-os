@@ -1,6 +1,7 @@
 import { claimDeclined, howItWorksHTML, openElsewhereEnd, openElsewhereHTML, openFlow, readyForOtherDevices, startOpenElsewhere, wireOpenElsewhere } from './access-routes.js';
 import { endLocalCode, forgetLocalCode, localCodeAct, localCodeHTML } from './access.js';
 import { renderInto } from '../../announce.js';
+import { afterMorph } from '../../dom.js';
 import { S } from '../../state.js';
 import { esc, fill, h, loadingCard } from '../../util.js';
 import W from '../../strings/settings-phone.js';
@@ -67,10 +68,12 @@ export function renderPhone() {
   if (!openFlow && readyForOtherDevices(p, c)) startOpenElsewhere('auto');
   const name = (S.stats && S.stats.name) || '';
   renderInto(st, '<div class="settings-access" data-phone><header class="settings-access__head"><h2 class="settings-access__title">' +
-    esc(name && name !== 'Unnamed' ? fill(W.title, { name }) : W.titleNoName) + '</h2></header>' +
+    esc(name ? fill(W.title, { name }) : W.titleNoName) + '</h2></header>' +
     openElsewhereHTML(p, c) + (claimDeclined(p) && c.secrets_ok ? localCodeHTML(true) : '') + lostHTML(c) + howItWorksHTML(p, c) + '</div>', false);
-  wireOpenElsewhere(st);
-  st.querySelectorAll('[data-local-code-act]').forEach(b => { b.onclick = () => localCodeAct(b.dataset.localCodeAct); });
-  st.querySelectorAll('[data-sign-out-all]').forEach(b => { b.onclick = signOutAll; });
-  renewWhenOut();
+  afterMorph(st, () => {
+    wireOpenElsewhere(st);
+    st.querySelectorAll('[data-local-code-act]').forEach(b => { b.onclick = () => localCodeAct(b.dataset.localCodeAct); });
+    st.querySelectorAll('[data-sign-out-all]').forEach(b => { b.onclick = signOutAll; });
+    renewWhenOut();
+  });
 }

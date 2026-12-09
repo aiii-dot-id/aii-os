@@ -34,7 +34,7 @@ func TestANegativeSearchSaysWhatItCouldNotRead(t *testing.T) {
 
 	// Everything read, nothing found: a negative, and whole.
 	whole := search(map[string]any{"pattern": "zzz"})
-	if !strings.HasPrefix(whole.Output, "no matches for zzz under ") || whole.Truncated || strings.Contains(whole.Output, "could not be read") {
+	if !strings.HasPrefix(whole.Output, "no matches for the pattern under the path") || whole.Truncated || strings.Contains(whole.Output, "could not be read") {
 		t.Fatalf("a search that read everything and found nothing is a whole negative: %+v", whole)
 	}
 

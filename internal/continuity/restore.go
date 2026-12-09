@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +15,11 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/escrow"
+	"github.com/aiii-dot-id/aii-os/internal/firewall"
 	"github.com/aiii-dot-id/aii-os/internal/genesis"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
@@ -43,6 +47,8 @@ type RestoreRequest struct {
 	Identity    string `json:"identity"`
 
 	Label string `json:"label,omitempty"`
+
+	NewMachine bool `json:"new_machine,omitempty"`
 }
 
 func setName(cfg Settings, live string) string {
@@ -101,6 +107,17 @@ type RestoreJournal struct {
 	Unsigned bool `json:"unsigned,omitempty"`
 
 	WitnessStaged []string `json:"witness_staged,omitempty"`
+
+	SourceDigest string `json:"source_digest,omitempty"`
+
+	PlannedAt time.Time `json:"planned_at,omitzero"`
+
+	PriorPutBackAt string `json:"prior_put_back_at,omitempty"`
+	PriorPutBackBy string `json:"prior_put_back_by,omitempty"`
+
+	origRestoreID string
+
+	pinnedDir string
 }
 
 type RestoreRecord struct {
@@ -112,6 +129,10 @@ type RestoreRecord struct {
 	Witnessed    int64  `json:"witnessed"`
 
 	PutBackAt string `json:"put_back_at,omitempty"`
+
+	PutBackBy string `json:"put_back_by,omitempty"`
+
+	RestoreID string `json:"restore_id,omitempty"`
 }
 
 type restoreFailure struct {
@@ -134,7 +155,50 @@ func recordRestoreFailure(cfg Settings, req RestoreRequest, why string) {
 
 var setAsideNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,80}-([0-9]{8}T[0-9]{6}Z)-before-restore-to-seq[0-9]+$`)
 
-func restoreDir(cfg Settings) string { return filepath.Dir(cfg.Identity.LedgerPath) }
+func canonicalDir(dir string) string {
+	dir = filepath.Clean(dir)
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if resolved, err := firewall.ResolveExisting(dir); err == nil {
+		return resolved
+	}
+	cur := dir
+	rest := ""
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return dir
+		}
+		if rest == "" {
+			rest = filepath.Base(cur)
+		} else {
+			rest = filepath.Join(filepath.Base(cur), rest)
+		}
+		cur = parent
+		if resolved, err := firewall.ResolveExisting(cur); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+	}
+}
+
+func restoreDir(cfg Settings) string {
+	if cfg.Identity.LedgerPath == "" {
+		return "."
+	}
+	return canonicalDir(filepath.Dir(cfg.Identity.LedgerPath))
+}
+
+func (cfg Settings) pinnedToDir(dir string) Settings {
+	out := cfg
+	if out.Identity.LedgerPath != "" {
+		out.Identity.LedgerPath = filepath.Join(dir, filepath.Base(out.Identity.LedgerPath))
+	}
+	if out.Identity.DBPath != "" && canonicalDir(filepath.Dir(out.Identity.DBPath)) == dir {
+		out.Identity.DBPath = filepath.Join(dir, filepath.Base(out.Identity.DBPath))
+	}
+	return out
+}
 func setAsideRoot(cfg Settings) string {
 	return filepath.Join(restoreDir(cfg), setAsideDirName)
 }
@@ -143,7 +207,7 @@ func restoreRequestPath(cfg Settings) string {
 }
 
 func restorable(cfg Settings) error {
-	if filepath.Dir(cfg.Identity.DBPath) != filepath.Dir(cfg.Identity.LedgerPath) {
+	if canonicalDir(filepath.Dir(cfg.Identity.DBPath)) != canonicalDir(filepath.Dir(cfg.Identity.LedgerPath)) {
 		return errors.New("This identity keeps its database and its record in different directories, which a restore from the page does not handle. Restore by the procedure in the maintenance guide.")
 	}
 	return nil
@@ -179,6 +243,7 @@ func (r *Runtime) resolveRestoreSource(cfg Settings, source, name string) (path 
 
 func (r *Runtime) PerformPendingRestore(ctx context.Context, cfg Settings, kp *crypto.KeyPair) error {
 	dir := restoreDir(cfg)
+	cfg = cfg.pinnedToDir(dir)
 
 	resumed, found, jerr := readRestoreJournal(cfg)
 	if jerr != nil {
@@ -235,12 +300,22 @@ func (r *Runtime) PerformPendingRestore(ctx context.Context, cfg Settings, kp *c
 		os.RemoveAll(staging)
 		return withdraw("the source does not prove: " + err.Error())
 	}
+	if req.NewMachine {
+		if err := r.keepCarried(set, staging, unsigned); err != nil {
+			os.RemoveAll(staging)
+			return withdraw("what the snapshot carried of the operator's settings and plugins could not be kept: " + err.Error())
+		}
+	}
 	j, err := planRestoreMoves(cfg, req, set, staging, through, kp.Fingerprint(), setAsideLabel(req.Label, kp.Fingerprint()))
 	if err != nil {
 		os.RemoveAll(staging)
 		return withdraw(err.Error())
 	}
 	j.Unsigned = unsigned
+	if j.SourceDigest, err = stagedDigest(cfg, req.Source, set); err != nil {
+		os.RemoveAll(staging)
+		return withdraw("what was staged cannot be read back for its digest: " + err.Error())
+	}
 	jr, _ := json.MarshalIndent(j, "", "  ")
 	if err := writeFileDurably(filepath.Join(dir, RestoreJournalName), append(jr, '\n')); err != nil {
 		os.RemoveAll(staging)
@@ -279,10 +354,6 @@ func readRestoreJournal(cfg Settings) (RestoreJournal, bool, error) {
 	if len(j.Moves) == 0 {
 		return j, false, errors.New("a restore journal is here and lists nothing to do")
 	}
-	within := func(path, root string) bool {
-		rel, err := filepath.Rel(root, filepath.Clean(path))
-		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-	}
 
 	switch j.Request.Source {
 	case SourceSnapshot:
@@ -296,10 +367,108 @@ func readRestoreJournal(cfg Settings) (RestoreJournal, bool, error) {
 	default:
 		return j, false, fmt.Errorf("a restore journal is here and is from neither a snapshot nor a set kept aside, but from %q", j.Request.Source)
 	}
-	asideOK := within(j.Aside, setAsideRoot(cfg)) && filepath.Dir(filepath.Clean(j.Aside)) == filepath.Clean(setAsideRoot(cfg))
-	stagingOK := j.Staging == "" || (filepath.Dir(filepath.Clean(j.Staging)) == filepath.Clean(dir) && strings.HasPrefix(filepath.Base(j.Staging), RestoreStagePrefix))
+	if err := validateRestoreJournal(cfg, j, dir); err != nil {
+		if aliasDir, ok := restoreJournalAliasDir(j.Aside, dir); ok && validateRestoreJournal(cfg, j, aliasDir) == nil {
+			rebound, rerr := rebindJournalToDir(j, aliasDir, dir)
+			if rerr == nil && validateRestoreJournal(cfg, rebound, dir) == nil {
+				rebound.pinnedDir = dir
+				return rebound, true, nil
+			}
+		}
+		return j, false, err
+	}
+	j.pinnedDir = dir
+	return j, true, nil
+}
+
+func hasDotDotSegment(p string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreJournalAliasDir(aside, canonDir string) (string, bool) {
+	if aside == "" || hasDotDotSegment(aside) {
+		return "", false
+	}
+	asideParent := filepath.Dir(filepath.Clean(aside))
+	if filepath.Base(asideParent) != setAsideDirName {
+		return "", false
+	}
+	aliasDir := filepath.Dir(asideParent)
+	if aliasDir == "" || aliasDir == canonDir {
+		return "", false
+	}
+	absAlias, err := filepath.Abs(aliasDir)
+	if err != nil {
+		return "", false
+	}
+	resolved, err := firewall.ResolveExisting(absAlias)
+	if err != nil || resolved != canonDir {
+		return "", false
+	}
+	return aliasDir, true
+}
+
+func rebindPathToDir(path, fromDir, toDir string) (string, error) {
+	if path == "" || hasDotDotSegment(path) {
+		return "", fmt.Errorf("invalid journal path %q", path)
+	}
+	rel, err := filepath.Rel(filepath.Clean(fromDir), filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("journal path %q escapes %q", path, fromDir)
+	}
+	return filepath.Join(toDir, rel), nil
+}
+
+func rebindJournalToDir(j RestoreJournal, fromDir, toDir string) (RestoreJournal, error) {
+	origID := restoreIDOf(j)
+	out := j
+	var err error
+	if out.Aside, err = rebindPathToDir(j.Aside, fromDir, toDir); err != nil {
+		return RestoreJournal{}, err
+	}
+	if j.Staging != "" {
+		if out.Staging, err = rebindPathToDir(j.Staging, fromDir, toDir); err != nil {
+			return RestoreJournal{}, err
+		}
+	}
+	out.Moves = make([]RestoreMove, len(j.Moves))
+	for i, m := range j.Moves {
+		from, err := rebindPathToDir(m.From, fromDir, toDir)
+		if err != nil {
+			return RestoreJournal{}, err
+		}
+		to, err := rebindPathToDir(m.To, fromDir, toDir)
+		if err != nil {
+			return RestoreJournal{}, err
+		}
+		out.Moves[i] = RestoreMove{From: from, To: to, Kind: m.Kind}
+	}
+	out.origRestoreID = origID
+	return out, nil
+}
+
+func validateRestoreJournal(cfg Settings, j RestoreJournal, baseDir string) error {
+	if hasDotDotSegment(j.Aside) || hasDotDotSegment(j.Staging) {
+		return fmt.Errorf("a restore journal is here and names places that are not this restore's (aside %q, staging %q)", j.Aside, j.Staging)
+	}
+	baseDir = filepath.Clean(baseDir)
+	asideRoot := filepath.Join(baseDir, setAsideDirName)
+	within := func(path, root string) bool {
+		if hasDotDotSegment(path) {
+			return false
+		}
+		rel, err := filepath.Rel(root, filepath.Clean(path))
+		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	}
+	asideOK := within(j.Aside, asideRoot) && filepath.Dir(filepath.Clean(j.Aside)) == asideRoot
+	stagingOK := j.Staging == "" || (!hasDotDotSegment(j.Staging) && filepath.Dir(filepath.Clean(j.Staging)) == baseDir && strings.HasPrefix(filepath.Base(j.Staging), RestoreStagePrefix))
 	if !asideOK || !stagingOK {
-		return j, false, fmt.Errorf("a restore journal is here and names places that are not this restore's (aside %q, staging %q)", j.Aside, j.Staging)
+		return fmt.Errorf("a restore journal is here and names places that are not this restore's (aside %q, staging %q)", j.Aside, j.Staging)
 	}
 
 	mine := func(path, root string) (string, bool) {
@@ -319,21 +488,24 @@ func readRestoreJournal(cfg Settings) (RestoreJournal, bool, error) {
 		return rel, true
 	}
 	for i, m := range j.Moves {
+		if hasDotDotSegment(m.From) || hasDotDotSegment(m.To) {
+			return fmt.Errorf("a restore journal is here and its move %d runs outside this restore (%q to %q)", i, m.From, m.To)
+		}
 		var ok bool
 		switch m.kind(j.Aside) {
 		case MovePreserve, MoveCopy:
-			from, fromOK := mine(m.From, dir)
+			from, fromOK := mine(m.From, baseDir)
 			rel, relErr := filepath.Rel(j.Aside, filepath.Clean(m.To))
 			ok = fromOK && relErr == nil && filepath.ToSlash(rel) == setName(cfg, from)
 		default:
-			_, toOK := mine(m.To, dir)
+			_, toOK := mine(m.To, baseDir)
 			ok = toOK && j.Staging != "" && within(m.From, filepath.Join(j.Staging, "set"))
 		}
 		if !ok {
-			return j, false, fmt.Errorf("a restore journal is here and its move %d runs outside this restore (%q to %q)", i, m.From, m.To)
+			return fmt.Errorf("a restore journal is here and its move %d runs outside this restore (%q to %q)", i, m.From, m.To)
 		}
 	}
-	return j, true, nil
+	return nil
 }
 
 func (r *Runtime) stageAndProve(ctx context.Context, cfg Settings, kp *crypto.KeyPair, srcPath string, snap *keptSnapshot, set, scratch string, takesUnsigned bool) (uint64, bool, error) {
@@ -438,11 +610,39 @@ func setAsideLabel(name, fingerprint string) string {
 }
 
 func planRestoreMoves(cfg Settings, req RestoreRequest, set, staging string, through uint64, fp, label string) (RestoreJournal, error) {
+	return planRestoreMovesAt(cfg, req, set, staging, through, fp, label, time.Now().UTC())
+}
+
+func planRestoreMovesAt(cfg Settings, req RestoreRequest, set, staging string, through uint64, fp, label string, eventNow time.Time) (RestoreJournal, error) {
 	dir := restoreDir(cfg)
-	now := time.Now().UTC()
-	aside := filepath.Join(setAsideRoot(cfg), fmt.Sprintf("%s-%s-before-restore-to-seq%d", label, now.Format("20060102T150405Z"), through))
-	j := RestoreJournal{Request: req, Aside: aside, Staging: staging,
-		Restored: RestoreRecord{SetAsideAt: now.Format(time.RFC3339), Identity: fp, RestoredFrom: req.Name, RestoredTo: through, Witnessed: -1}}
+	eventNow = eventNow.UTC().Round(0)
+	dirTime := eventNow
+	var aside string
+	if err := setAsideRootTakesANewSet(setAsideRoot(cfg)); err != nil {
+		return RestoreJournal{}, err
+	}
+	for i := 0; i < 60; i++ {
+		aside = filepath.Join(setAsideRoot(cfg), fmt.Sprintf("%s-%s-before-restore-to-seq%d", label, dirTime.Format("20060102T150405Z"), through))
+		_, err := lstatSetAsideName(aside)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return RestoreJournal{}, fmt.Errorf("check set-aside destination %s: %w", filepath.Base(aside), err)
+		}
+		dirTime = dirTime.Add(time.Second)
+		if i == 59 {
+			return RestoreJournal{}, fmt.Errorf("could not allocate unused set-aside directory under %s", setAsideRoot(cfg))
+		}
+	}
+	priorPutBackAt, priorPutBackBy, err := priorPutBackMark(cfg, req)
+	if err != nil {
+		return RestoreJournal{}, err
+	}
+
+	j := RestoreJournal{Request: req, Aside: aside, Staging: staging, PlannedAt: eventNow,
+		PriorPutBackAt: priorPutBackAt, PriorPutBackBy: priorPutBackBy,
+		Restored: RestoreRecord{SetAsideAt: eventNow.Format(time.RFC3339), Identity: fp, RestoredFrom: req.Name, RestoredTo: through, Witnessed: -1}}
 
 	staged, err := filesUnder(set)
 	if err != nil {
@@ -495,9 +695,9 @@ func planRestoreMoves(cfg Settings, req RestoreRequest, set, staging string, thr
 		var to string
 		switch {
 		case rel == SnapshotDB:
-			to = cfg.Identity.DBPath
+			to = filepath.Join(dir, filepath.Base(cfg.Identity.DBPath))
 		case rel == "ledger.jsonl":
-			to = cfg.Identity.LedgerPath
+			to = filepath.Join(dir, filepath.Base(cfg.Identity.LedgerPath))
 		case rel == witness.ConflictFileName:
 
 			to = filepath.Join(dir, witness.ConflictFileName)
@@ -508,7 +708,7 @@ func planRestoreMoves(cfg Settings, req RestoreRequest, set, staging string, thr
 			to = filepath.Join(dir, rel)
 		case isDatabaseSidecar(rel):
 
-			to = cfg.Identity.DBPath + strings.TrimPrefix(rel, SnapshotDB)
+			to = filepath.Join(dir, filepath.Base(cfg.Identity.DBPath)+strings.TrimPrefix(rel, SnapshotDB))
 		case strings.HasPrefix(rel, witness.WitnessKeysDirName+"/"):
 			to = filepath.Join(dir, filepath.FromSlash(rel))
 		default:
@@ -523,7 +723,13 @@ func planRestoreMoves(cfg Settings, req RestoreRequest, set, staging string, thr
 var segmentNameRe = regexp.MustCompile(`^segment-[0-9]+-[0-9]+\.jsonl\.gz$`)
 
 func (r *Runtime) finishRestore(cfg Settings, j RestoreJournal) error {
-	dir := restoreDir(cfg)
+	dir := j.pinnedDir
+	if dir == "" {
+		dir = restoreDir(cfg)
+	}
+	cfg = cfg.pinnedToDir(dir)
+
+	restoreID := restoreIDOf(j)
 
 	made, performable, err := journalMade(j)
 	if err != nil {
@@ -598,27 +804,56 @@ func (r *Runtime) finishRestore(cfg Settings, j RestoreJournal) error {
 		os.Remove(j.Aside)
 		j.Aside = "(nothing was here to set aside)"
 	} else {
+		j.Restored.RestoreID = restoreID
 		rec, _ := json.MarshalIndent(j.Restored, "", "  ")
 		if err := writeFileDurably(filepath.Join(j.Aside, RestoreRecordName), append(rec, '\n')); err != nil {
 			return fmt.Errorf("the set-aside set's own record could not be written: %w", err)
 		}
 	}
-	if j.Request.Source == SourceSetAside {
-		src := filepath.Join(setAsideRoot(cfg), j.Request.Name, RestoreRecordName)
-		var was RestoreRecord
-		if raw, err := os.ReadFile(src); err == nil && json.Unmarshal(raw, &was) == nil {
-			was.PutBackAt = j.Restored.SetAsideAt
-			if upd, merr := json.MarshalIndent(was, "", "  "); merr == nil {
-				if err := writeFileDurably(src, append(upd, '\n')); err != nil {
-					logsink.Error("restore.error", "the set-aside record %s does not say it was put back: %v", src, err)
-				}
-			}
-		}
+	if err := markSourcePutBack(cfg, j, restoreID); err != nil {
+		return err
 	}
 
-	settle, _ := json.MarshalIndent(RestoreSettlement{At: time.Now().UTC(), Source: j.Request.Source, Name: j.Request.Name, Unsigned: j.Unsigned, Earlier: earlierSettlement(cfg, j)}, "", "  ")
+	asideName := ""
+	if j.Aside != "" && !strings.HasPrefix(j.Aside, "(") {
+		asideName = filepath.Base(j.Aside)
+	}
+	digest := j.SourceDigest
+	if digest == "" {
+		digest = r.sourceDigest(cfg, j.Request)
+	}
+	earlierRaw, earlierPresent, err := earlierSettlementFor(cfg, j, restoreID)
+	if err != nil {
+		return fmt.Errorf("what the next start owes an earlier restore could not be preserved: %w", err)
+	}
+	var earlierStr string
+	var earlierBytesPresent bool
+	var earlierBytes []byte
+	if earlierPresent {
+		if len(earlierRaw) > 0 && utf8.Valid(earlierRaw) {
+			earlierStr = string(earlierRaw)
+		} else {
+			earlierBytesPresent = true
+			earlierBytes = earlierRaw
+		}
+	}
+	settle, _ := json.MarshalIndent(RestoreSettlement{At: time.Now().UTC(), Source: j.Request.Source, Name: j.Request.Name, Unsigned: j.Unsigned,
+		Earlier: earlierStr, EarlierPresent: earlierBytesPresent, EarlierRaw: earlierBytes,
+		RestoreID: restoreID, SourceDigest: digest, SetAside: asideName, Record: j.Restored}, "", "  ")
 	if err := writeFileDurably(restoreSettlePath(cfg), append(settle, '\n')); err != nil {
 		return fmt.Errorf("what the next start owes the messages this restore brought back could not be written: %w", err)
+	}
+
+	if j.Request.NewMachine {
+		if j.Staging != "" && strings.HasPrefix(filepath.Base(j.Staging), RestoreStagePrefix) {
+			if err := r.publishCarried(cfg, j.Staging); err != nil {
+				return fmt.Errorf("what the snapshot carried of the operator's settings and plugins could not be put in place: %w", err)
+			}
+		}
+	} else {
+		if err := r.ClearCarried(cfg); err != nil {
+			return fmt.Errorf("previous pending carried restore members could not be cleared: %w", err)
+		}
 	}
 	r.restoreStep("cleanup")
 
@@ -685,7 +920,15 @@ func journalMade(j RestoreJournal) (made []bool, performable bool, err error) {
 }
 
 func (r *Runtime) withdrawJournal(cfg Settings, j RestoreJournal, made []bool) error {
-	dir := restoreDir(cfg)
+	dir := j.pinnedDir
+	if dir == "" {
+		dir = restoreDir(cfg)
+	}
+	cfg = cfg.pinnedToDir(dir)
+	journalDir := dir
+	if aliasDir, ok := restoreJournalAliasDir(j.Aside, dir); ok {
+		journalDir = aliasDir
+	}
 	notCompleted := filepath.Join(j.Aside, notCompletedDirName)
 	cannot := func(format string, args ...any) error {
 		return fmt.Errorf("the restore cannot be completed — the files it staged are gone from %s — and it cannot be put back: %s; nothing more was moved", j.Staging, fmt.Sprintf(format, args...))
@@ -724,13 +967,13 @@ func (r *Runtime) withdrawJournal(cfg Settings, j RestoreJournal, made []bool) e
 				return cannot("move %d: %s was set aside, and %v", i, filepath.Base(m.From), err)
 			}
 		} else {
-			base := dir
+			base := journalDir
 			if kind == MoveCopy {
 				base = j.Aside
 			}
 			rel, err := filepath.Rel(base, filepath.Clean(m.To))
-			if err != nil {
-				return cannot("move %d: %v", i, err)
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				return cannot("move %d: %v", i, cmp.Or(err, fmt.Errorf("destination %q escapes %q", m.To, base)))
 			}
 			to = filepath.Join(notCompleted, rel)
 			if err := free(to); err != nil || claimed[to] {
@@ -814,11 +1057,17 @@ func (r *Runtime) retireFinishedMarks(cfg Settings, j RestoreJournal) error {
 	if err := os.Remove(filepath.Join(j.Aside, RestoreRecordName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return stays("the set-aside folder's record", err)
 	}
+	restoreID := restoreIDOf(j)
 	if j.Request.Source == SourceSetAside {
 		src := filepath.Join(setAsideRoot(cfg), j.Request.Name, RestoreRecordName)
+		raw, rerr := os.ReadFile(src)
+		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return stays("the mark on the set it was to be put back from", rerr)
+		}
 		var was RestoreRecord
-		if raw, err := os.ReadFile(src); err == nil && json.Unmarshal(raw, &was) == nil && was.PutBackAt != "" && was.PutBackAt == j.Restored.SetAsideAt {
-			was.PutBackAt = ""
+		if rerr == nil && json.Unmarshal(raw, &was) == nil && ownPutBackMark(was, j, restoreID) {
+			was.PutBackAt = j.PriorPutBackAt
+			was.PutBackBy = j.PriorPutBackBy
 			upd, err := json.MarshalIndent(was, "", "  ")
 			if err == nil {
 				err = writeFileDurably(src, append(upd, '\n'))
@@ -828,8 +1077,22 @@ func (r *Runtime) retireFinishedMarks(cfg Settings, j RestoreJournal) error {
 			}
 		}
 	}
-	s, ok, err := ReadRestoreSettlement(cfg)
-	if err != nil || !ok || !ownSettlement(s, j) {
+	settleRaw, serr := os.ReadFile(restoreSettlePath(cfg))
+	if errors.Is(serr, os.ErrNotExist) {
+		return nil
+	}
+	if serr != nil {
+		return stays("the settlement", serr)
+	}
+	var s RestoreSettlement
+	if json.Unmarshal(settleRaw, &s) != nil || s.At.IsZero() || !ownSettlementFor(s, j, restoreID) {
+		return nil
+	}
+	if s.EarlierPresent {
+
+		if err := writeFileDurably(restoreSettlePath(cfg), s.EarlierRaw); err != nil {
+			return stays("the settlement, which an earlier restore's goes back in place of,", err)
+		}
 		return nil
 	}
 	if s.Earlier != "" {
@@ -857,23 +1120,114 @@ type RestoreSettlement struct {
 	Unsigned bool `json:"unsigned,omitempty"`
 
 	Earlier string `json:"earlier,omitempty"`
+
+	EarlierPresent bool   `json:"earlier_present,omitempty"`
+	EarlierRaw     []byte `json:"earlier_raw,omitempty"`
+
+	RestoreID    string        `json:"restore_id,omitempty"`
+	SourceDigest string        `json:"source_digest,omitempty"`
+	SetAside     string        `json:"set_aside,omitempty"`
+	Record       RestoreRecord `json:"record,omitzero"`
 }
 
 func ownSettlement(s RestoreSettlement, j RestoreJournal) bool {
-	planned, _ := time.Parse(time.RFC3339, j.Restored.SetAsideAt)
+	return ownSettlementFor(s, j, restoreIDOf(j))
+}
+
+func ownSettlementFor(s RestoreSettlement, j RestoreJournal, restoreID string) bool {
+	if s.At.IsZero() {
+		return false
+	}
+	if s.RestoreID != "" && restoreID != "" {
+		return s.RestoreID == restoreID
+	}
+	if !j.PlannedAt.IsZero() {
+		return false
+	}
+	planned, err := time.Parse(time.RFC3339Nano, j.Restored.SetAsideAt)
+	if err != nil {
+		return false
+	}
 	return s.Source == j.Request.Source && s.Name == j.Request.Name && !s.At.Before(planned)
 }
 
-func earlierSettlement(cfg Settings, j RestoreJournal) string {
-	raw, err := os.ReadFile(restoreSettlePath(cfg))
+func priorPutBackMark(cfg Settings, req RestoreRequest) (string, string, error) {
+	if req.Source != SourceSetAside {
+		return "", "", nil
+	}
+	src := filepath.Join(setAsideRoot(cfg), req.Name, RestoreRecordName)
+	raw, err := os.ReadFile(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", nil
+	}
 	if err != nil {
-		return ""
+		return "", "", fmt.Errorf("read set-aside source record %s: %w", req.Name, err)
+	}
+	var was RestoreRecord
+	if json.Unmarshal(raw, &was) != nil {
+		return "", "", nil
+	}
+	return was.PutBackAt, was.PutBackBy, nil
+}
+
+func ownPutBackMark(was RestoreRecord, j RestoreJournal, restoreID string) bool {
+	if was.PutBackBy != "" && restoreID != "" {
+		return was.PutBackBy == restoreID
+	}
+	return j.PlannedAt.IsZero() && was.PutBackAt != "" && was.PutBackAt == j.Restored.SetAsideAt
+}
+
+func markSourcePutBack(cfg Settings, j RestoreJournal, restoreID string) error {
+	if j.Request.Source != SourceSetAside {
+		return nil
+	}
+	src := filepath.Join(setAsideRoot(cfg), j.Request.Name, RestoreRecordName)
+	raw, err := os.ReadFile(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the set-aside record %s could not be read to mark it put back: %w", src, err)
+	}
+	var was RestoreRecord
+	if json.Unmarshal(raw, &was) != nil {
+		return nil
+	}
+	was.PutBackAt = j.Restored.SetAsideAt
+	was.PutBackBy = restoreID
+	upd, err := json.MarshalIndent(was, "", "  ")
+	if err != nil {
+		return fmt.Errorf("the set-aside record %s could not be encoded: %w", src, err)
+	}
+	if err := writeFileDurably(src, append(upd, '\n')); err != nil {
+		return fmt.Errorf("the set-aside record %s could not be marked put back: %w", src, err)
+	}
+	return nil
+}
+
+func earlierSettlement(cfg Settings, j RestoreJournal) ([]byte, bool, error) {
+	return earlierSettlementFor(cfg, j, restoreIDOf(j))
+}
+
+func earlierSettlementFor(cfg Settings, j RestoreJournal, restoreID string) ([]byte, bool, error) {
+	raw, err := os.ReadFile(restoreSettlePath(cfg))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("earlier restore settlement could not be read: %w", err)
 	}
 	var s RestoreSettlement
-	if json.Unmarshal(raw, &s) == nil && ownSettlement(s, j) {
-		return s.Earlier
+	if json.Unmarshal(raw, &s) == nil && ownSettlementFor(s, j, restoreID) {
+		if s.EarlierPresent {
+			return s.EarlierRaw, true, nil
+		}
+		if s.Earlier != "" {
+			return []byte(s.Earlier), true, nil
+		}
+		return nil, false, nil
 	}
-	return string(raw)
+	return raw, true, nil
 }
 
 func restoreSettlePath(cfg Settings) string {
@@ -898,24 +1252,28 @@ func ReadRestoreSettlement(cfg Settings) (RestoreSettlement, bool, error) {
 	return s, true, nil
 }
 
-func (r *Runtime) SettleRestore(cfg Settings, s RestoreSettlement) error {
+func (r *Runtime) SettleRestore(cfg Settings, s RestoreSettlement, through ledger.Boundary) error {
 	if r.w.Safe() {
 		return nil
 	}
 	r.restoreStep("settle")
-	restore := store.Restore{At: s.At, Source: s.Source, SourceAt: restoreSourceAt(s.Source, s.Name), Unsigned: s.Unsigned}
+	restore := store.Restore{At: s.At, Source: s.Source, SourceAt: restoreSourceAt(s.Source, s.Name), Unsigned: s.Unsigned,
+		ThroughSeq: through.Seq, ThroughHash: through.Hash}
 	n, err := r.w.Store().SettleRestore(restore, RestoredFrom(restore)+", in which it was still waiting to be sent — it may already have been sent before the restore")
 	if err != nil {
 		return fmt.Errorf("the messages a restore brought back could not be settled, so nothing that could send them is started: %w", err)
 	}
 	r.restoreStep("settled")
-	if err := os.Remove(restoreSettlePath(cfg)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		logsink.Warn("restore.error", "%s outlived its settlement (%v) — the next start finds the restore recorded and changes nothing", RestoreSettleName, err)
-	} else {
-		_ = r.syncDir(restoreDir(cfg))
-	}
+
 	logsink.Warn("restore.end", "%s: %d message(s) to people that were waiting in it are parked as possibly sent, not sent again, and the identity is told", RestoredFrom(restore), n)
 	return nil
+}
+
+func (r *Runtime) RestoreAsserted(cfg Settings) error {
+	if err := os.Remove(restoreSettlePath(cfg)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s outlived the restore's assertion: %w", RestoreSettleName, err)
+	}
+	return r.syncDir(restoreDir(cfg))
 }
 
 func restoreSourceAt(source, name string) time.Time {
@@ -1000,12 +1358,46 @@ func copySetTree(src, dst string) error {
 	return nil
 }
 
-func SetAsideIn(dir string) (string, error) {
-	root := filepath.Join(dir, setAsideDirName)
-	entries, err := os.ReadDir(root)
+func RestoreArtifactsIn(dir string) (string, error) {
+	for _, name := range []string{RestoreJournalName, newMachineMarkerName, RestoreRequestName, newMachineDirName} {
+		p := filepath.Join(dir, name)
+		_, err := os.Lstat(p)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("could not inspect restore artifact %s: %w", p, err)
+		}
+	}
+
+	saRoot := filepath.Join(dir, setAsideDirName)
+	if fi, err := os.Lstat(saRoot); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if _, statErr := os.Stat(saRoot); statErr != nil {
+				return saRoot, nil
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("could not inspect %s: %w", saRoot, err)
+	}
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
+	if err != nil {
+		return "", fmt.Errorf("could not list restore artifacts in %s: %w", dir, err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), RestoreStagePrefix) {
+			return filepath.Join(dir, e.Name()), nil
+		}
+	}
+	return "", nil
+}
+
+func SetAsideIn(dir string) (string, error) {
+	root := filepath.Join(dir, setAsideDirName)
+	entries, err := listSetAsideRoot(root)
 	if err != nil {
 		return "", fmt.Errorf("could not list the sets kept aside at %s: %w", root, err)
 	}
@@ -1017,9 +1409,83 @@ func SetAsideIn(dir string) (string, error) {
 	return "", nil
 }
 
+var readSetAsideDir = os.ReadDir
+
+func listSetAsideRoot(root string) ([]os.DirEntry, error) {
+	entries, err := readSetAsideDir(root)
+	if err == nil {
+		return entries, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	info, lerr := os.Lstat(root)
+	if errors.Is(lerr, os.ErrNotExist) {
+		return nil, nil
+	}
+	if lerr != nil {
+		return nil, fmt.Errorf("%w (and its name could not be read: %v)", err, lerr)
+	}
+	return nil, fmt.Errorf("%s is there (%s) and does not list as a folder: %w", root, info.Mode().Type(), err)
+}
+
+var lstatSetAsideName = os.Lstat
+
+func setAsideRootTakesANewSet(root string) error {
+	for p := root; ; {
+		info, err := os.Lstat(p)
+		if err == nil {
+			if reason := notAFolderForASet(p, info); reason != "" {
+				return fmt.Errorf("the set-aside folder cannot be made: %s is there (%s) and is not a folder", p, reason)
+			}
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the set-aside folder cannot be checked: %w", err)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return nil
+		}
+		p = parent
+	}
+}
+
+func notAFolderForASet(p string, info os.FileInfo) string {
+	if info.IsDir() {
+		return ""
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Stat(p)
+		switch {
+		case err == nil && target.IsDir():
+			return ""
+		case err == nil:
+			return "a link to something that is not a folder"
+		case errors.Is(err, os.ErrNotExist):
+			return "a link to nothing"
+		default:
+			return fmt.Sprintf("a link that could not be followed: %v", err)
+		}
+	}
+	if info.Mode().IsRegular() {
+		return "a file"
+	}
+	return info.Mode().Type().String()
+}
+
 func setAsideSets(cfg Settings) []SetAside {
-	entries, _ := os.ReadDir(setAsideRoot(cfg))
+	out, _ := readSetAsideSets(cfg)
+	return out
+}
+
+func readSetAsideSets(cfg Settings) ([]SetAside, error) {
+	entries, err := listSetAsideRoot(setAsideRoot(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("the sets kept aside do not list: %w", err)
+	}
 	var out []SetAside
+	var incomplete error
 	for _, e := range entries {
 		if !e.IsDir() || !setAsideNameRe.MatchString(e.Name()) {
 			continue
@@ -1032,13 +1498,19 @@ func setAsideSets(cfg Settings) []SetAside {
 			}
 		}
 		s := SetAside{Name: e.Name(), Path: path, Bytes: dirBytes(path)}
-		if raw, err := os.ReadFile(filepath.Join(path, RestoreRecordName)); err == nil {
-			_ = json.Unmarshal(raw, &s.Record)
+		raw, err := os.ReadFile(filepath.Join(path, RestoreRecordName))
+		switch {
+		case err == nil:
+			if json.Unmarshal(raw, &s.Record) != nil {
+				s.Record = RestoreRecord{}
+			}
+		case !errors.Is(err, os.ErrNotExist) && incomplete == nil:
+			incomplete = fmt.Errorf("the record of %s is there and cannot be read: %w", e.Name(), err)
 		}
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Record.SetAsideAt > out[j].Record.SetAsideAt })
-	return out
+	return out, incomplete
 }
 
 type SetAside struct {
@@ -1282,4 +1754,83 @@ func (r *Runtime) witnessMembers(j RestoreJournal, dir string) error {
 func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+func restoreIDOf(j RestoreJournal) string {
+	if j.origRestoreID != "" {
+		return j.origRestoreID
+	}
+	raw, _ := json.Marshal(j)
+	sum := sha256.Sum256(raw)
+	return "rid_" + hex.EncodeToString(sum[:16])
+}
+
+func stagedDigest(cfg Settings, source, set string) (string, error) {
+	if source == SourceSetAside {
+		return historyDigest(cfg, set)
+	}
+	raw, err := os.ReadFile(filepath.Join(set, escrow.SumsName))
+	if err != nil {
+		return "", err
+	}
+	return digestOf(raw), nil
+}
+
+func historyDigest(cfg Settings, dir string) (string, error) {
+	names, err := ledger.SegmentNames(dir)
+	if err != nil {
+		return "", err
+	}
+	tail := setName(cfg, filepath.Base(cfg.Identity.LedgerPath))
+	if _, err := os.Lstat(filepath.Join(dir, tail)); err == nil {
+		names = append(names, tail)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if len(names) == 0 {
+		return "", fmt.Errorf("%s holds no record", dir)
+	}
+	var list strings.Builder
+	for _, name := range names {
+		sum, err := fileSHA256(filepath.Join(dir, name))
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&list, "%s  %s\n", sum, name)
+	}
+	return digestOf([]byte(list.String())), nil
+}
+
+func (r *Runtime) sourceDigest(cfg Settings, req RestoreRequest) string {
+	path, snap, err := r.resolveRestoreSource(cfg, req.Source, req.Name)
+	if err != nil {
+		return ""
+	}
+	var raw []byte
+	switch {
+	case snap == nil:
+		digest, err := historyDigest(cfg, path)
+		if err != nil {
+			return ""
+		}
+		return digest
+	case snap.Encrypted:
+		key, kerr := os.ReadFile(r.snapshotKeyPath(cfg))
+		if kerr != nil {
+			return ""
+		}
+		defer escrow.Wipe(key)
+		raw, err = escrow.SnapshotMember(path, key, escrow.SumsName)
+	default:
+		raw, err = os.ReadFile(filepath.Join(path, escrow.SumsName))
+	}
+	if err != nil {
+		return ""
+	}
+	return digestOf(raw)
+}
+
+func digestOf(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }

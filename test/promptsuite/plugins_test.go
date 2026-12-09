@@ -217,6 +217,7 @@ func TestAPublishedPackageThatCannotPlayARoleIsRefusedByName(t *testing.T) {
 // packages, is refused before anything is made, and says why.
 func TestALiveRunWhoseTasksNeedPluginsIsRefusedWithoutThem(t *testing.T) {
 	dir := t.TempDir()
+	absent := filepath.Join(dir, "absent-host") // never made
 	manifest := suiteOf(t, dir, 0.2, 1, "dyad-store-without-hint", "claims-count-needs-a-read")
 	spec := `{"kind":"openai-compatible","model":"m","url":"http://127.0.0.1:1/v1"}`
 	getenv := func(k string) string {
@@ -226,10 +227,10 @@ func TestALiveRunWhoseTasksNeedPluginsIsRefusedWithoutThem(t *testing.T) {
 		return ""
 	}
 	for _, args := range [][]string{
-		{"run", "-host", "/nonexistent"},
-		{"noise", "-host", "/nonexistent"},
-		{"pair", "-host", "/nonexistent", "-b-host", "/nonexistent"},
-		{"smoke", "-host", "/nonexistent", "-task", "dyad-store-without-hint"},
+		{"run", "-host", absent},
+		{"noise", "-host", absent},
+		{"pair", "-host", absent, "-b-host", absent},
+		{"smoke", "-host", absent, "-task", "dyad-store-without-hint"},
 	} {
 		out := filepath.Join(dir, args[0])
 		var stdout, stderr bytes.Buffer
@@ -242,7 +243,7 @@ func TestALiveRunWhoseTasksNeedPluginsIsRefusedWithoutThem(t *testing.T) {
 		}
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"smoke", "-host", "/nonexistent", "-task", "claims-count-needs-a-read", "-manifest", manifest, "-out", filepath.Join(dir, "no-roles"), "-plugins", ""}, getenv, &stdout, &stderr); strings.Contains(stderr.String(), "-plugins") {
+	if code := run([]string{"smoke", "-host", absent, "-task", "claims-count-needs-a-read", "-manifest", manifest, "-out", filepath.Join(dir, "no-roles"), "-plugins", ""}, getenv, &stdout, &stderr); strings.Contains(stderr.String(), "-plugins") {
 		t.Fatalf("a task that names no role needs no plugins (exit %d): %s", code, stderr.String())
 	}
 }

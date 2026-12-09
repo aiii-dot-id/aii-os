@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,12 +25,38 @@ type wireMessage struct {
 func wireMessages(t *testing.T, body string) []wireMessage {
 	t.Helper()
 	var req struct {
-		Messages []wireMessage `json:"messages"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
 	}
 	if err := json.Unmarshal([]byte(body), &req); err != nil {
 		t.Fatalf("request body: %v", err)
 	}
-	return req.Messages
+	out := make([]wireMessage, len(req.Messages))
+	for i, m := range req.Messages {
+		var content string
+		if len(m.Content) > 0 && string(m.Content) != "null" {
+			if err := json.Unmarshal(m.Content, &content); err != nil {
+				var parts []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if partsErr := json.Unmarshal(m.Content, &parts); partsErr != nil {
+					t.Fatalf("request body message %d content: not string (%v) or parts (%v)", i, err, partsErr)
+				}
+				var texts []string
+				for _, p := range parts {
+					if p.Type == "text" {
+						texts = append(texts, p.Text)
+					}
+				}
+				content = strings.Join(texts, "\n")
+			}
+		}
+		out[i] = wireMessage{Role: m.Role, Content: content}
+	}
+	return out
 }
 
 func promptCacheApp(t *testing.T) (*App, *contScript) {
@@ -99,8 +126,9 @@ func TestConsecutiveTurnsSendTheSameSystemMessage(t *testing.T) {
 		}
 		last := msgs[len(msgs)-1]
 		question := []string{"first question", "second question", "third question"}[i]
-		if !strings.HasPrefix(last.Content, question+"\n\n"+conversation.TurnOpen+"\n### Now\n") || !strings.Contains(last.Content, "\n### Rhythm") || !strings.HasSuffix(last.Content, conversation.TurnClose) {
-			t.Fatalf("turn %d's current message is not its words closed by the substrate block: %q", i+1, last.Content)
+		block, errMsg := extractTurnBlock(fmt.Sprintf("turn %d", i+1), last.Content, question)
+		if errMsg != "" || !strings.Contains(block, "\n### Now\n") || !strings.Contains(block, "\n### Rhythm") {
+			t.Fatalf("turn %d's current message is not its words closed by the substrate block (%s): %q", i+1, errMsg, last.Content)
 		}
 		// The words this turn sent come back next turn as a prefix of what
 		// was sent, so the next request reads them from the cache.
@@ -117,8 +145,72 @@ func TestConsecutiveTurnsSendTheSameSystemMessage(t *testing.T) {
 		}
 	}
 	third := wireMessages(t, reqs[2])
-	if last := third[len(third)-1].Content; !strings.Contains(last, "older conversation turns are not shown") || !strings.HasPrefix(last, "third question\n\n"+conversation.TurnOpen) {
-		t.Fatalf("the third turn's block must declare the omitted history after the words: %q", last)
+	thirdBlock, errMsg := extractTurnBlock("third turn", third[len(third)-1].Content, "third question")
+	if errMsg != "" || !strings.Contains(thirdBlock, "older conversation turns are not shown") {
+		t.Fatalf("the third turn's block must declare the omitted history after the words (%s): %q", errMsg, third[len(third)-1].Content)
+	}
+}
+
+func extractTurnBlock(step, msg, wantWords string) (string, string) {
+	in, _, has, errs := splitTurnBlock(step, msg)
+	if !has || len(errs) != 0 {
+		return "", fmt.Sprintf("%s: malformed turn block (%v): %q", step, errs, msg)
+	}
+	if !strings.HasPrefix(msg, wantWords+"\n\n"+conversation.TurnOpen+"\n") || !strings.HasSuffix(msg, "\n"+conversation.TurnClose) {
+		return "", fmt.Sprintf("%s: current message is not %q closed by the substrate block: %q", step, wantWords, msg)
+	}
+	return in, ""
+}
+
+func TestExtractTurnBlockRefusesTextAfterTurnClose(t *testing.T) {
+	const (
+		q       = "first question"
+		wall    = "### Your shell and native plugins (this request)\nWall line."
+		heading = "# What Is Right in Front of You\nwaiting on the review"
+	)
+	valid := q + "\n\n" + conversation.TurnOpen + "\n" + wall + "\n\n" + heading + "\n" + conversation.TurnClose
+	inside, errMsg := extractTurnBlock("valid", valid, q)
+	if errMsg != "" {
+		t.Fatalf("valid message failed: %s", errMsg)
+	}
+	if !strings.Contains(inside, "\n# What Is Right in Front of You") || !strings.Contains(inside, "waiting on the review") {
+		t.Fatalf("valid inside missing heading/value: %q", inside)
+	}
+	cases := []struct {
+		name string
+		msg  string
+	}{
+		{
+			name: "working state moved after TurnClose",
+			msg:  q + "\n\n" + conversation.TurnOpen + "\n" + wall + "\n" + conversation.TurnClose + "\n" + heading,
+		},
+		{
+			name: "now and rhythm moved after TurnClose",
+			msg:  q + "\n\n" + conversation.TurnOpen + "\n" + wall + "\n" + conversation.TurnClose + "\n### Now\n### Rhythm",
+		},
+		{
+			name: "missing TurnOpen",
+			msg:  q + "\n\n" + heading + "\n" + conversation.TurnClose,
+		},
+		{
+			name: "duplicate TurnClose",
+			msg:  valid + "\n" + conversation.TurnClose,
+		},
+		{
+			name: "wrong operator words",
+			msg:  "other words\n\n" + conversation.TurnOpen + "\n" + wall + "\n\n" + heading + "\n" + conversation.TurnClose,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in, errMsg := extractTurnBlock(tc.name, tc.msg, q)
+			if errMsg == "" {
+				t.Fatalf("expected error for %s, got inside=%q", tc.name, in)
+			}
+			if strings.Contains(in, "# What Is Right in Front of You") || strings.Contains(in, "waiting on the review") {
+				t.Fatalf("leaked working state into inside for %s: %q", tc.name, in)
+			}
+		})
 	}
 }
 
@@ -150,10 +242,10 @@ func TestAWorkingStateChangeLeavesTheSystemMessageAlone(t *testing.T) {
 	for i, want := range []string{"waiting on the review", "the review landed; the port is next"} {
 		msgs := []([]wireMessage){first, second}[i]
 		last := msgs[len(msgs)-1].Content
-		block := last[strings.Index(last, conversation.TurnOpen):]
 		question := []string{"first question", "second question"}[i]
-		if !strings.HasPrefix(last, question+"\n\n"+conversation.TurnOpen+"\n# What Is Right in Front of You") || !strings.Contains(block, want) {
-			t.Fatalf("turn %d's block does not carry its working state (%q): %q", i+1, want, last)
+		block, errMsg := extractTurnBlock(fmt.Sprintf("turn %d", i+1), last, question)
+		if errMsg != "" || !strings.Contains(block, "\n# What Is Right in Front of You") || !strings.Contains(block, want) {
+			t.Fatalf("turn %d's block does not carry its working state (%q, %s): %q", i+1, want, errMsg, last)
 		}
 		for _, m := range msgs[1 : len(msgs)-1] {
 			if strings.Contains(m.Content, "What Is Right in Front of You") {

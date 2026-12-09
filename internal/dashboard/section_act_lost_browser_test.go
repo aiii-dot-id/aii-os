@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -72,7 +70,7 @@ if (window.top !== window) {
     assert(connection === false, 'the section was not told the connection was lost: ' + connection);
     await until(() => sockets.length > 1, 8000);
     sockets[sockets.length - 1].open();
-    sockets[sockets.length - 1].recv({ type: 'status', stats: { name: 'Fixture' } });
+    sockets[sockets.length - 1].recv({ type: 'status', stats: { born: true, name: 'Fixture' } });
     await until(() => connection === true);
     assert(connection === true, 'the section was not told the connection came back: ' + connection);
   });

@@ -159,6 +159,10 @@ func capacityRefusals(p AcceleratorProfile, a pluginfacility.Availability, polic
 			fixed = append(fixed, r)
 			continue
 		}
+		kept := int64(0)
+		if !d.Unified {
+			kept = max(policy.DeviceReserveBytes[name], 0)
+		}
 		switch {
 		case p.DeviceMemoryBytes == nil:
 			fixed = append(fixed, reason{log: "device_memory_bytes is unknown",
@@ -167,14 +171,29 @@ func capacityRefusals(p AcceleratorProfile, a pluginfacility.Availability, polic
 			fixed = append(fixed, reason{log: "accelerator:" + name + " uses unified memory; include its footprint in memory_bytes and declare device_memory_bytes=0",
 				words:  "the package declares separate " + name + " device memory, and on this machine that device shares the host's memory",
 				remedy: "install a release that declares its footprint in memory_bytes"})
-		case !d.Unified && *p.DeviceMemoryBytes > d.Total:
-			fixed = append(fixed, reason{log: fmt.Sprintf("accelerator:%s needs %d device bytes, %d in total", name, *p.DeviceMemoryBytes, d.Total),
-				words: fmt.Sprintf("needs %s of the %s device's memory; it has %s in all", humanBytes(*p.DeviceMemoryBytes), name, humanBytes(d.Total))})
-		case !d.Unified && *p.DeviceMemoryBytes > d.Available:
-			momentary = append(momentary, reason{momentary: true,
-				log:    fmt.Sprintf("accelerator:%s needs %d device bytes, %d available", name, *p.DeviceMemoryBytes, d.Available),
-				words:  fmt.Sprintf("needs %s of the %s device's %s; %s is free now, the rest held by other processes", humanBytes(*p.DeviceMemoryBytes), name, humanBytes(d.Total), humanBytes(d.Available)),
-				remedy: "it is chosen at a later activation once that memory is free"})
+		case !d.Unified && *p.DeviceMemoryBytes > max(d.Total-kept, 0):
+			most := max(d.Total-kept, 0)
+			if *p.DeviceMemoryBytes > d.Total {
+				fixed = append(fixed, reason{log: fmt.Sprintf("accelerator:%s needs %d device bytes, %d in total", name, *p.DeviceMemoryBytes, d.Total),
+					words: fmt.Sprintf("needs %s of the %s device's memory; it has %s in all", humanBytes(*p.DeviceMemoryBytes), name, humanBytes(d.Total))})
+			} else {
+				fixed = append(fixed, reason{
+					log:    fmt.Sprintf("accelerator:%s needs %d device bytes, %d available after operator reserve", name, *p.DeviceMemoryBytes, most),
+					words:  fmt.Sprintf("needs %s of the %s device's memory; it has %s, and the operator's reserve leaves %s of it for plugins", humanBytes(*p.DeviceMemoryBytes), name, humanBytes(d.Total), humanBytes(most)),
+					remedy: fmt.Sprintf("set plugins.runtime.admission_device_reserve_bytes.%s to %d or less", name, d.Total-*p.DeviceMemoryBytes),
+				})
+			}
+		case !d.Unified && *p.DeviceMemoryBytes > max(d.Available-kept, 0):
+			room := max(d.Available-kept, 0)
+			r := reason{momentary: true,
+				log:    fmt.Sprintf("accelerator:%s needs %d device bytes, %d available", name, *p.DeviceMemoryBytes, room),
+				words:  fmt.Sprintf("needs %s of the %s device's %s; %s is free now, the rest held by other processes", humanBytes(*p.DeviceMemoryBytes), name, humanBytes(d.Total), humanBytes(room)),
+				remedy: "it is chosen at a later activation once that memory is free"}
+			if kept > 0 {
+				r.log = fmt.Sprintf("accelerator:%s needs %d device bytes, %d available after operator reserve", name, *p.DeviceMemoryBytes, room)
+				r.words = fmt.Sprintf("needs %s of the %s device's %s; %s is free for it now, the rest held by other processes or kept back by the operator's reserve", humanBytes(*p.DeviceMemoryBytes), name, humanBytes(d.Total), humanBytes(room))
+			}
+			momentary = append(momentary, r)
 		}
 	}
 	return fixed, momentary

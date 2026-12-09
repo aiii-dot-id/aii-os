@@ -2,6 +2,7 @@
 import { S } from '../state.js';
 import { renderDelivered, gradeFocusOf } from './delivered.js';
 import { $, esc, hueOf, bytes, fill } from '../util.js';
+import { morphHTML, markClean, afterMorph } from '../dom.js';
 import { send, query } from '../ws.js';
 import { go } from '../app.js';
 import { pendingSlot } from '../pending.js';
@@ -27,10 +28,40 @@ if (dockFilterInput) dockFilterInput.addEventListener('input', () => {
 
 function projectAct(action, fields) { return send({ type: 'project', project: Object.assign({ action: action }, fields || {}) }); }
 
-function captureContractDraft(id) {
+function hasContractDraft(id) { return !!S.contractDraft && Object.prototype.hasOwnProperty.call(S.contractDraft, id); }
+function contractDraftOf(id) { return hasContractDraft(id) ? S.contractDraft[id] : null; }
+const createdOf = (p) => (p && p.created) || '';
+function contractDraftFor(p) {
+  const d = contractDraftOf(p.id);
+  return d && d.created === createdOf(p) ? d : null;
+}
+function keepContractDraft(d) { S.contractDraft = Object.assign(Object.create(null), S.contractDraft, { [d.id]: d }); }
+function dropContractDraft(id) {
+  if (!hasContractDraft(id)) return;
+  const rest = Object.assign(Object.create(null), S.contractDraft);
+  delete rest[id];
+  S.contractDraft = Object.keys(rest).length ? rest : null;
+}
+const deletesOwed = new Map();
+function endDraftOfDeleted(requestID) {
+  if (!requestID || !deletesOwed.has(requestID)) return;
+  const id = deletesOwed.get(requestID);
+  deletesOwed.delete(requestID);
+  if (!S.projects.some((p) => p.id === id)) dropContractDraft(id);
+}
+function endDraftsOfEarlierProjects() {
+  if (!S.contractDraft) return;
+  for (const p of S.projects) {
+    const d = contractDraftOf(p.id);
+    if (d && d.created !== createdOf(p)) dropContractDraft(p.id);
+  }
+}
+
+function captureContractDraft(p) {
   const v = (el) => (el ? el.value : '');
   return {
-    id: id,
+    id: p.id,
+    created: createdOf(p),
     outcome: v($('ct-outcome')),
     acceptance: v($('ct-accept')),
     constraints: v($('ct-constr')),
@@ -56,29 +87,44 @@ export function newlyCreatedID(prevIDs, projects) {
 }
 
 export function rejectCreate(requestID) {
+  if (requestID) deletesOwed.delete(requestID);
   if (!createPending.claim(requestID)) return false;
   if (S.view === 'projects') renderProjects();
   return true;
 }
 
 export function acceptCreate(requestID, prevIDs) {
+  endDraftOfDeleted(requestID);
+  endDraftsOfEarlierProjects();
   const pending = createPending.claim(requestID); if (!pending) return '';
   if (JSON.stringify(newProjectDraft) === JSON.stringify(pending.draft)) {
     newProjectDraft = { name: '', description: '' };
-    if ($('np-name')) $('np-name').value = '';
-    if ($('np-desc')) $('np-desc').value = '';
+    if ($('np-name')) { $('np-name').value = ''; markClean($('np-name')); }
+    if ($('np-desc')) { $('np-desc').value = ''; markClean($('np-desc')); }
   }
   return newlyCreatedID(prevIDs, S.projects);
 }
 export function acceptFocusSave(requestID) {
   if (continueAnswered(requestID)) return false;
   const pending = focusPending.claim(requestID); if (!pending) return false;
-  if (JSON.stringify(S.focusDraft) === JSON.stringify(pending.draft)) S.focusDraft = null;
+  if (JSON.stringify(S.focusDraft) === JSON.stringify(pending.draft)) {
+    S.focusDraft = null;
+    if ($('focus-edit')) markClean($('focus-edit'));
+  }
   return true;
 }
 export function acceptContractSave(requestID) {
   const pending = contractPending.claim(requestID); if (!pending) return false;
-  if (JSON.stringify(S.contractDraft) === JSON.stringify(pending.draft)) S.contractDraft = null;
+  const id = pending.draft && pending.draft.id;
+  if (id && JSON.stringify(contractDraftOf(id)) === JSON.stringify(pending.draft)) {
+    dropContractDraft(id);
+    const shown = viewedOf();
+    if (shown && shown.id === id) {
+      for (const f of ['ct-outcome', 'ct-accept', 'ct-constr', 'ct-parent']) {
+        if ($(f)) markClean($(f));
+      }
+    }
+  }
   return true;
 }
 
@@ -94,6 +140,7 @@ export function projectsConnectionLost() {
   const focus = focusPending.drop();
   const contract = contractPending.drop();
   const resumed = continuePending.drop();
+  deletesOwed.clear();
   if (resumed) { continueSaidText = C.connectionLostCheck; redraw(); }
   return !!(create || focus || contract || resumed);
 }
@@ -104,14 +151,30 @@ function viewedOf() {
   return S.projects.find(pp => pp.id === id) || null;
 }
 
+function ensureProjectSlots(sp) {
+  let body = sp.querySelector('#projects-body');
+  let delivered = sp.querySelector('#projects-delivered');
+  if (!body) {
+    body = document.createElement('div');
+    body.id = 'projects-body';
+    sp.prepend(body);
+  }
+  if (!delivered) {
+    delivered = document.createElement('div');
+    delivered.id = 'projects-delivered';
+    sp.appendChild(delivered);
+  }
+  return { body, delivered };
+}
+
 function emptyProjectsHTML() {
-  return '<div class="projects__page">' +
+  return '<div class="projects__page" data-key="proj-empty">' +
     (S.projects.length ? '' : '<p class="projects__after">' + esc(W.noneYet) + '</p>') +
     part('pj-new', esc(W.newProject), esc(named(W.whatIsItHint, W.whatIsItHintUnnamed)),
-      '<div class="projects__form"><label class="projects__label" for="np-name">' + esc(W.name) + '</label><input type="text" id="np-name">' +
-      '<label class="projects__label" for="np-desc">' + esc(W.whatIsIt) + '</label><textarea id="np-desc" rows="2"></textarea>' +
+      '<div class="projects__form"><label class="projects__label" for="np-name">' + esc(W.name) + '</label><input type="text" id="np-name" value="' + esc(newProjectDraft.name) + '">' +
+      '<label class="projects__label" for="np-desc">' + esc(W.whatIsIt) + '</label><textarea id="np-desc" rows="2">' + esc(newProjectDraft.description) + '</textarea>' +
       '<div class="savebar projects__buttons"><button class="c-button c-button--primary" id="np-create">' + esc(W.create) + '</button></div></div>') +
-    '</div><div id="projects-delivered"></div>';
+    '</div>';
 }
 export function renderProjects() {
   const sp = $('proj-space');
@@ -120,24 +183,10 @@ export function renderProjects() {
   titlePlace(p ? p.name : '');
 
   const gradeFocus = gradeFocusOf();
-  const editing = document.activeElement && document.activeElement.id;
-  const edit = editing === 'focus-edit';
+  const slots = ensureProjectSlots(sp);
 
-  if (p && (editing === 'ct-outcome' || editing === 'ct-accept' ||
-            editing === 'ct-constr' || editing === 'ct-parent')) {
-    S.contractDraft = captureContractDraft(p.id);
-    return;
-  }
-  if (edit && p) {
-    S.focusDraft = { id: p.id, val: $('focus-edit').value };
-    return;
-  }
   if (!p) {
     if ($('np-name') && $('np-desc')) newProjectDraft = { name: $('np-name').value, description: $('np-desc').value };
-    if (editing === 'np-name' || editing === 'np-desc') {
-      const btn = $('np-create'); btn.disabled = !!createPending.waiting(); btn.textContent = btn.disabled ? 'Creating…' : 'Create';
-      renderDock(); return;
-    }
     S.focusDraft = null;
 
     const ghost = S.projectsPrimed && S.viewedProject !== null && S.viewedProject !== '' &&
@@ -149,30 +198,33 @@ export function renderProjects() {
         '</div>';
       try { if (location.hash === '#/projects/' + ghost) history.replaceState(null, '', '#/projects'); } catch (err) {}
     }
-    sp.innerHTML = ghostBanner + emptyProjectsHTML();
-    renderDelivered(sp.querySelector('#projects-delivered'), true, gradeFocus);
-    const nameInput = $('np-name'), description = $('np-desc');
-    nameInput.value = newProjectDraft.name; description.value = newProjectDraft.description;
-    nameInput.oninput = description.oninput = () => { newProjectDraft = { name: nameInput.value, description: description.value }; };
-    const btn = $('np-create');
-    btn.disabled = !!createPending.waiting();
-    btn.textContent = btn.disabled ? 'Creating…' : 'Create';
-    if (btn) btn.onclick = () => {
-      const name = $('np-name').value.trim();
+    morphHTML(slots.body, ghostBanner + emptyProjectsHTML());
+    renderDelivered(slots.delivered, true, gradeFocus);
+    afterMorph(slots.body, () => {
+      const nameInput = $('np-name'), description = $('np-desc');
+      if (nameInput && description) nameInput.oninput = description.oninput = () => { newProjectDraft = { name: nameInput.value, description: description.value }; };
+      const btn = $('np-create');
+      if (btn) {
+        btn.disabled = !!createPending.waiting();
+        btn.textContent = btn.disabled ? 'Creating…' : 'Create';
+        btn.onclick = () => {
+          const name = $('np-name').value.trim();
 
-      if (name && !createPending.waiting()) {
-        const draft = { name: nameInput.value, description: description.value };
-        newProjectDraft = draft;
-        if (createPending.arm({ draft }, projectAct('create', { name, description: description.value.trim() }))) { btn.disabled = true; btn.textContent = 'Creating…'; }
+          if (name && !createPending.waiting()) {
+            const draft = { name: nameInput.value, description: description.value };
+            newProjectDraft = draft;
+            if (createPending.arm({ draft }, projectAct('create', { name, description: description.value.trim() }))) { btn.disabled = true; btn.textContent = 'Creating…'; }
+          }
+        };
       }
-    };
+    });
   } else {
     const hue = hueOf(p.id);
     const ws = (S.workspace && S.workspaceFor === p.id) ? S.workspace : null;
 
     if (!ws) query('workspace', { name: p.id });
     const outcome = (p.contract && p.contract.outcome) || p.description || '';
-    sp.innerHTML = '<div class="projects__page" style="--hue:' + hue + '">' +
+    morphHTML(slots.body, '<div class="projects__page" data-key="proj-' + esc(p.id) + '@' + esc(createdOf(p)) + '" style="--hue:' + hue + '">' +
       '<header class="projects__head"><h2 class="projects__title">' + esc(p.name) +
       (p.state !== 'open' ? ' <span class="chip">' + esc(p.state) + '</span>' : '') + '</h2>' +
       '<div class="projects__acts">' +
@@ -188,63 +240,65 @@ export function renderProjects() {
       (outcome ? '<p class="projects__after"><span class="projects__soft">' + esc(W.after) + '</span> ' + esc(outcome) + '</p>' : '') +
       (agreedCaption(p) ? '<p class="projects__meta agreed">' + esc(agreedCaption(p)) + '</p>' : '<p class="projects__meta">' + esc(folderCaption(p)) + '</p>') +
       progressCard(p) + filesHTML(p, ws) + workHTML(ws) + agreementHTML(p, ws) +
-      '</div>' +
-      '<div id="projects-delivered"></div>';
-    renderDelivered(sp.querySelector('#projects-delivered'), true, gradeFocus);
-    const wbtn = $('proj-work');
-    if (wbtn) wbtn.onclick = () => continueWith(p);
+      '</div>');
+    renderDelivered(slots.delivered, true, gradeFocus);
+    afterMorph(slots.body, () => {
+      const wbtn = $('proj-work');
+      if (wbtn) wbtn.onclick = () => continueWith(p);
 
-    const lbtn = $('proj-leave');
-    if (lbtn) lbtn.onclick = () => stopWorkingInProject();
-    const rbtn = $('proj-reopen');
-    if (rbtn) rbtn.onclick = () => projectAct(p.state === 'archived' ? 'unarchive' : 'reopen', { id: p.id });
-    $('focus-edit').oninput = () => { S.focusDraft = { id: p.id, val: $('focus-edit').value }; };
-    for (const id of ['ct-outcome', 'ct-accept', 'ct-constr', 'ct-parent']) {
-      $(id).oninput = $(id).onchange = () => { S.contractDraft = captureContractDraft(p.id); };
-    }
-    $('focus-save').onclick = () => {
-      const val = $('focus-edit').value;
+      const lbtn = $('proj-leave');
+      if (lbtn) lbtn.onclick = () => stopWorkingInProject();
+      const rbtn = $('proj-reopen');
+      if (rbtn) rbtn.onclick = () => projectAct(p.state === 'archived' ? 'unarchive' : 'reopen', { id: p.id });
+      $('focus-edit').oninput = () => { S.focusDraft = { id: p.id, val: $('focus-edit').value }; };
+      for (const id of ['ct-outcome', 'ct-accept', 'ct-constr', 'ct-parent']) {
+        $(id).oninput = $(id).onchange = () => { keepContractDraft(captureContractDraft(p)); };
+      }
+      $('focus-save').onclick = () => {
+        const val = $('focus-edit').value;
 
-      if (focusPending.waiting()) return;
-      focusPending.arm({ draft: { id: p.id, val } }, projectAct('update', { id: p.id, focus: val }));
-      S.focusDraft = { id: p.id, val: val };
-    };
-    const csave = $('ct-save');
-    if (csave) csave.onclick = () => {
-      if (contractPending.waiting()) return;
+        if (focusPending.waiting()) return;
+        focusPending.arm({ draft: { id: p.id, val } }, projectAct('update', { id: p.id, focus: val }));
+        S.focusDraft = { id: p.id, val: val };
+      };
+      const csave = $('ct-save');
+      if (csave) csave.onclick = () => {
+        if (contractPending.waiting()) return;
 
-      const list = (id) => ($(id).value || '').split('\n').map((x) => x.trim()).filter((x) => x !== '');
-      const parentSel = $('ct-parent');
-      contractPending.arm({ draft: captureContractDraft(p.id) }, projectAct('update', {
-        id: p.id,
-        contract: {
-          outcome: ($('ct-outcome').value || '').trim(),
-          acceptance: list('ct-accept'),
-          constraints: list('ct-constr'),
-        },
+        const list = (id) => ($(id).value || '').split('\n').map((x) => x.trim()).filter((x) => x !== '');
+        const parentSel = $('ct-parent');
+        contractPending.arm({ draft: captureContractDraft(p) }, projectAct('update', {
+          id: p.id,
+          contract: {
+            outcome: ($('ct-outcome').value || '').trim(),
+            acceptance: list('ct-accept'),
+            constraints: list('ct-constr'),
+          },
 
-        parent: parentSel ? parentSel.value : '',
-      }));
+          parent: parentSel ? parentSel.value : '',
+        }));
 
-      S.contractDraft = captureContractDraft(p.id);
-    };
-    $('proj-state').onclick = () => projectAct(p.state === 'open' ? 'close' : (p.state === 'archived' ? 'unarchive' : 'reopen'), { id: p.id });
-    const abtn = $('proj-archive');
-    if (abtn) abtn.onclick = () => projectAct('archive', { id: p.id });
-    const delbtn = $('proj-delete');
-    if (delbtn) delbtn.onclick = () => {
-      if (!window.confirm('Delete \u201c' + p.name + '\u201d permanently? Its directory moves to the projects root\u2019s .trash \u2014 nothing is destroyed, but the project is gone from here.')) return;
-      S.viewedProject = '';
-      projectAct('delete', { id: p.id });
-    };
-    const wrf = $('ws-refresh');
-    if (wrf) wrf.onclick = () => query('workspace', { name: p.id });
-    const frf = $('fl-refresh');
-    if (frf) frf.onclick = () => query('workspace', { name: p.id });
-    sp.querySelectorAll('.fl-file').forEach(row => {
-      row.onclick = () => aiiOpenFile(p.id, row.dataset.name);
+        keepContractDraft(captureContractDraft(p));
+      };
+      $('proj-state').onclick = () => projectAct(p.state === 'open' ? 'close' : (p.state === 'archived' ? 'unarchive' : 'reopen'), { id: p.id });
+      const abtn = $('proj-archive');
+      if (abtn) abtn.onclick = () => projectAct('archive', { id: p.id });
+      const delbtn = $('proj-delete');
+      if (delbtn) delbtn.onclick = () => {
+        if (!window.confirm('Delete \u201c' + p.name + '\u201d permanently? Its directory moves to the projects root\u2019s .trash \u2014 nothing is destroyed, but the project is gone from here.')) return;
+        S.viewedProject = '';
+        const rid = projectAct('delete', { id: p.id });
+        if (rid) deletesOwed.set(rid, p.id);
+      };
+      const wrf = $('ws-refresh');
+      if (wrf) wrf.onclick = () => query('workspace', { name: p.id });
+      const frf = $('fl-refresh');
+      if (frf) frf.onclick = () => query('workspace', { name: p.id });
+      sp.querySelectorAll('.fl-file').forEach(row => {
+        row.onclick = () => aiiOpenFile(p.id, row.dataset.name);
+      });
+      continueArrived(p);
     });
-    continueArrived(p);
   }
   renderDock();
 }
@@ -265,20 +319,22 @@ export function renderDock() {
   const empty = '<div class="dock-empty">' + (S.projects.length
     ? (archivedN === S.projects.length && !S.showArchived ? 'all projects are archived' : 'no projects match')
     : 'no projects yet') + '</div>';
-  dock.innerHTML = '<h2 class="projects__dock-title">' + esc(W.title) + '</h2>' + (list.length ? list.map(pp => {
+  morphHTML(dock, '<h2 class="projects__dock-title">' + esc(W.title) + '</h2>' + (list.length ? list.map(pp => {
     const marks = (pp.active ? ' active' : '') + (pp.id === viewedID ? ' viewing' : '');
-    return '<button type="button" class="dock-item' + marks + (pp.state === 'closed' || pp.state === 'archived' ? ' closed' : '') + '" data-id="' + esc(pp.id) + '"' +
+    return '<button type="button" class="dock-item' + marks + (pp.state === 'closed' || pp.state === 'archived' ? ' closed' : '') + '" data-key="dock-' + esc(pp.id) + '" data-id="' + esc(pp.id) + '"' +
       (pp.id === viewedID ? ' aria-current="page"' : '') + '><span class="b-name">' + esc(pp.name) + '</span>' +
       (pp.active ? '<span class="projects__soft">· working here</span>' : pp.state !== 'open' ? '<span class="projects__soft">· ' + esc(pp.state) + '</span>' : '') + '</button>';
   }).join('') : empty) +
   '<button type="button" class="dock-item dock-new' + (viewedID === '' && S.viewedProject === '' ? ' viewing' : '') + '" id="dock-new"><span class="b-name">' + esc(W.newProject) + '</span></button>' +
-  (archivedN ? '<button type="button" class="dock-item dock-new" id="dock-archived"><span class="b-name">' + (S.showArchived ? 'Hide' : 'Show') + ' archived (' + archivedN + ')</span></button>' : '');
+  (archivedN ? '<button type="button" class="dock-item dock-new" id="dock-archived"><span class="b-name">' + (S.showArchived ? 'Hide' : 'Show') + ' archived (' + archivedN + ')</span></button>' : ''));
 
-  dock.querySelectorAll('.dock-item[data-id]').forEach(el => { el.onclick = () => viewProject(el.dataset.id); });
+  afterMorph(dock, () => {
+    dock.querySelectorAll('.dock-item[data-id]').forEach(el => { el.onclick = () => viewProject(el.dataset.id); });
 
-  $('dock-new').onclick = () => { S.viewedProject = ''; renderProjects(); };
-  const ab = $('dock-archived');
-  if (ab) ab.onclick = () => { S.showArchived = !S.showArchived; renderProjects(); };
+    $('dock-new').onclick = () => { S.viewedProject = ''; renderProjects(); };
+    const ab = $('dock-archived');
+    if (ab) ab.onclick = () => { S.showArchived = !S.showArchived; renderProjects(); };
+  });
 }
 
 const named = (withName, unnamed) => { const n = identityName(); return n ? fill(withName, { name: n }) : unnamed; };
@@ -321,7 +377,7 @@ function agreedCaption(p) {
   const date = when.getDate() + ' ' + months[when.getMonth()];
   const who = c.agreed_by === 'operator'
     ? 'you'
-    : (S.identityExists && S.stats && S.stats.name && S.stats.name !== 'Unnamed' ? S.stats.name : 'your identity');
+    : ((S.identityExists && S.stats && S.stats.name) || 'your identity');
   const folder = p && p.dir ? ' \u00b7 the project\u2019s own folder: ' + p.dir : '';
   return 'Agreed by ' + who + ' on ' + date + folder;
 }
@@ -336,7 +392,7 @@ const PROG_HINT = {
 };
 
 function identityName() {
-  return S.identityExists && S.stats && S.stats.name && S.stats.name !== 'Unnamed' ? S.stats.name : '';
+  return (S.identityExists && S.stats && S.stats.name) || '';
 }
 
 function progLabel(it) {
@@ -473,7 +529,7 @@ function filesHTML(p, ws) {
   return part('pj-files', esc(W.files), ws.files_capped && ws.files_total
     ? esc('Showing ' + files.length + ' of ' + ws.files_total + ' entries — capped, the full list lives in the directory.') : '',
     '<table class="ws-table fl-open projects__files"><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>' +
-    files.map(f => '<tr class="' + (f.dir ? 'fl-dir' : 'fl-file') + '"' + (f.dir ? '' : ' data-name="' + esc(f.name) + '"') + '><td>' + (f.dir ? esc(f.name) + '/' : '<button type="button" class="fl-name">' + esc(f.name) + '</button>') + '</td>' +
+    files.map(f => '<tr class="' + (f.dir ? 'fl-dir' : 'fl-file') + '" data-key="' + esc((f.dir ? 'dir:' : 'file:') + f.name) + '"' + (f.dir ? '' : ' data-name="' + esc(f.name) + '"') + '><td>' + (f.dir ? esc(f.name) + '/' : '<button type="button" class="fl-name" data-key="fl-btn-' + esc(f.name) + '">' + esc(f.name) + '</button>') + '</td>' +
       '<td>' + (f.dir ? '—' : bytes(f.size)) + '</td></tr>').join('') +
     '</tbody></table><div class="projects__buttons"><button class="c-button c-button--quiet" id="fl-refresh">' + esc(W.refresh) + '</button></div>');
 }
@@ -501,7 +557,7 @@ function agreementHTML(p, ws) {
     : workCount + ' work session' + (workCount === 1 ? '' : 's');
   const draft = (S.focusDraft && S.focusDraft.id === p.id) ? S.focusDraft.val : null;
   const c = p.contract || {};
-  const cd = (S.contractDraft && S.contractDraft.id === p.id) ? S.contractDraft : null;
+  const cd = contractDraftFor(p);
   const draftParent = (cd && cd.parent !== null && cd.parent !== undefined) ? cd.parent : (p.parent || '');
   const lines = (a) => (a && a.length) ? a.join('\n') : '';
   const parentOpts = ['<option value="">' + esc(W.partOfNone) + '</option>'].concat(
@@ -534,16 +590,22 @@ let viewerOpener = null;
 export function aiiOpenFile(projectId, relPath) {
   const seg = String(relPath || '').split('/').map(encodeURIComponent).join('/');
   const url = '/p/' + encodeURIComponent(projectId) + '/' + seg;
-  const opener = $('file-viewer') ? viewerOpener : { el: document.activeElement, name: String(relPath || '') };
+  const activeEl = document.activeElement;
+  const opener = $('file-viewer') ? viewerOpener : {
+    el: activeEl,
+    projectId: String(projectId || ''),
+    name: String(relPath || ''),
+    inFileRow: !!(activeEl && activeEl.closest && activeEl.closest('#proj-space .fl-file')),
+  };
   closeFileViewer(false);
   viewerOpener = opener;
   const ov = document.createElement('dialog');
   ov.id = 'file-viewer';
   ov.setAttribute('aria-labelledby', 'fv-title');
-  ov.innerHTML = '<div class="fv-card">' +
+  morphHTML(ov, '<div class="fv-card">' +
     '<div class="fv-head"><span id="fv-title">' + esc(relPath) + '</span>' +
     '<button type="button" class="btn ghost sm" id="file-viewer-close">Close</button></div>' +
-    '<div class="fv-body" id="fv-body"><div class="dim-note">Loading…</div></div></div>';
+    '<div class="fv-body" id="fv-body"><div class="dim-note">Loading…</div></div></div>');
   document.body.appendChild(ov);
   $('file-viewer-close').onclick = () => closeFileViewer();
   ov.onclick = (ev) => { if (ev.target === ov) closeFileViewer(); };
@@ -564,7 +626,7 @@ export function aiiOpenFile(projectId, relPath) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const ct = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (ct.indexOf('image/') === 0) {
-      return ticketed('GET', url).then(address => { if (mine()) body.innerHTML = '<img src="' + esc(address) + '" alt="' + esc(relPath) + '">'; });
+      return ticketed('GET', url).then(address => { if (mine()) morphHTML(body, '<img src="' + esc(address) + '" alt="' + esc(relPath) + '">'); });
     }
     return r.text().then(text => { if (mine()) body.textContent = text; });
   }).catch(err => {
@@ -585,8 +647,11 @@ export function closeFileViewer(restore = true) {
   const opener = viewerOpener;
   viewerOpener = null;
   if (!restore || !opener) return;
-  const row = [...document.querySelectorAll('#proj-space .fl-file')].find(r => r.dataset.name === opener.name);
-  const back = (opener.el && opener.el.isConnected && opener.el !== document.body) ? opener.el
+  const sameProject = (viewedOf()?.id || '') === opener.projectId;
+  const row = sameProject ? [...document.querySelectorAll('#proj-space .fl-file')].find(r => r.dataset.name === opener.name) : null;
+  const keepOpener = !!(opener.el && opener.el.isConnected && opener.el !== document.body &&
+    (!opener.inFileRow || (sameProject && opener.el.closest('#proj-space .fl-file')?.dataset.name === opener.name)));
+  const back = keepOpener ? opener.el
     : (row && row.querySelector('.fl-name')) || $('fl-refresh');
   if (back) back.focus();
 }

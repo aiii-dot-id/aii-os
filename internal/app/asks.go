@@ -31,14 +31,15 @@ const (
 )
 
 type pendingAsk struct {
-	ID        string
-	Kind      string
-	Session   string
-	Text      string
-	Choices   []string
-	Connector string
-	Digest    string
-	Proposed  time.Time
+	ID               string
+	Kind             string
+	Session          string
+	Text             string
+	Choices          []string
+	Connector        string
+	ConnectorSubject string
+	Digest           string
+	Proposed         time.Time
 
 	Turn uint64
 }
@@ -52,7 +53,7 @@ type askRegistry struct {
 	settling func()
 }
 
-func askDigest(session, text string, choices []string, connector string) string {
+func askDigest(session, text string, choices []string, connector, connectorSubject string) string {
 	h := sha256.New()
 	h.Write([]byte(session))
 	h.Write([]byte{0})
@@ -63,6 +64,8 @@ func askDigest(session, text string, choices []string, connector string) string 
 	}
 	h.Write([]byte{1})
 	h.Write([]byte(connector))
+	h.Write([]byte{2})
+	h.Write([]byte(connectorSubject))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -76,13 +79,15 @@ func (a *App) proposeAsk(session, text string, choices []string, connector strin
 		return err
 	}
 	kind := askKindClarify
+	connectorSubject := ""
 	switch {
 	case connector != "":
 		kind = askKindConnect
+		connectorSubject = pluginSubjectOf(a.activePlugin(connector))
 	case len(choices) > 0:
 		kind = askKindChoose
 	}
-	digest := askDigest(session, text, choices, connector)
+	digest := askDigest(session, text, choices, connector, connectorSubject)
 	r := &a.asks
 	r.mu.Lock()
 	if r.asks == nil {
@@ -117,7 +122,7 @@ func (a *App) proposeAsk(session, text string, choices []string, connector strin
 		return err
 	}
 	ask := &pendingAsk{ID: id, Kind: kind, Session: session, Text: text,
-		Choices: append([]string(nil), choices...), Connector: connector, Digest: digest, Proposed: time.Now()}
+		Choices: append([]string(nil), choices...), Connector: connector, ConnectorSubject: connectorSubject, Digest: digest, Proposed: time.Now()}
 	r.asks[ask.ID] = ask
 	r.mu.Unlock()
 	if superseded != nil {
@@ -152,7 +157,11 @@ func (a *App) askFits(session, text string, choices []string, connector string) 
 	if err := askShapeFits(text, choices); err != nil {
 		return err
 	}
-	digest := askDigest(session, text, choices, connector)
+	connectorSubject := ""
+	if connector != "" {
+		connectorSubject = pluginSubjectOf(a.activePlugin(connector))
+	}
+	digest := askDigest(session, text, choices, connector, connectorSubject)
 	r := &a.asks
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -248,6 +257,34 @@ func (a *App) withdrawAsk(session, why string) {
 	}
 	a.sayOnPage(fmt.Sprintf("The identity's question (%s) is withdrawn: %s.", clip(gone.Text, 80), why))
 	logsink.Info("ask.end", "%s withdrawn (session %s): %s", gone.ID, session, why)
+	a.broadcastAsks()
+}
+
+func (a *App) invalidateConnectAsks(pluginID, currentSubject string) {
+	if pluginID == "" {
+		return
+	}
+	r := &a.asks
+	r.mu.Lock()
+	var dropped []*pendingAsk
+	for id, ask := range r.asks {
+		if ask.Kind == askKindConnect && ask.Connector == pluginID && ask.ConnectorSubject != currentSubject {
+			dropped = append(dropped, ask)
+			delete(r.asks, id)
+		}
+	}
+	r.mu.Unlock()
+	if len(dropped) == 0 {
+		return
+	}
+	why := fmt.Sprintf("plugin %s changed since this question was offered", pluginID)
+	if currentSubject == "" {
+		why = fmt.Sprintf("plugin %s is no longer active", pluginID)
+	}
+	for _, ask := range dropped {
+		a.sayOnPage(fmt.Sprintf("The identity's question (%s) is withdrawn: %s.", clip(ask.Text, 80), why))
+		logsink.Info("ask.end", "%s withdrawn (connector %s): %s", ask.ID, pluginID, why)
+	}
 	a.broadcastAsks()
 }
 
@@ -397,8 +434,16 @@ func (a *App) answerAsk(req dashboard.AskAnswer) (text string, settle func(recor
 			what = "the connector"
 		}
 
-		if a.activePlugin(ask.Connector) != nil {
-			if _, gerr := a.applyConfigChange(map[string]any{"plugins.grants." + ask.Connector + ".read_only": req.Scope != "modify"}); gerr != nil {
+		cur := a.activePlugin(ask.Connector)
+		curSubject := pluginSubjectOf(cur)
+		if ask.Connector != "" && curSubject != ask.ConnectorSubject {
+			return "", nil, fmt.Errorf("connect %s (%s) was not answered: the package of %s changed since this question was offered; refresh the Plugins page before granting permissions", what, scope, what)
+		}
+		if cur != nil && ask.ConnectorSubject != "" {
+			if _, gerr := a.applyConfigChange(map[string]any{
+				"plugins.grants." + ask.Connector + ".read_only": req.Scope != "modify",
+				"plugins.expect_subject." + ask.Connector:        ask.ConnectorSubject,
+			}); gerr != nil {
 				return refused(fmt.Errorf("connect %s (%s) was not answered: writing the plugin's read_only grant failed: %w", what, scope, gerr))
 			}
 		}

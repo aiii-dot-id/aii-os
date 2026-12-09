@@ -67,7 +67,7 @@ func TestACutSectionOfBeliefsCanBeReadToItsEnd(t *testing.T) {
 
 	// What these sources do not take is refused in a sentence that says
 	// what to do instead.
-	if _, err := engine.ExecuteAction(context.Background(), "verb", "recall", map[string]any{"query": "lighthouse", "source": "beliefs", "after_seq": 5}); err == nil || !strings.Contains(err.Error(), "does not page source=beliefs") {
+	if _, err := engine.ExecuteAction(context.Background(), "verb", "recall", map[string]any{"query": "lighthouse", "source": "beliefs", "after_seq": 5}); err == nil || !strings.Contains(err.Error(), "does not page this source") {
 		t.Fatalf("after_seq on a ranked source: %v", err)
 	}
 	if _, err := engine.ExecuteAction(context.Background(), "verb", "recall", map[string]any{"query": "", "source": "intentions"}); err == nil || !strings.Contains(err.Error(), "needs a query") {

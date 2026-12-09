@@ -170,7 +170,7 @@ func envOr(k, fallback string) string {
 	return fallback
 }
 
-func prepareTree(cmd *exec.Cmd) {
+func prepareTree(cmd *exec.Cmd, _ *shellTree) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NEW_CONSOLE | windows.CREATE_SUSPENDED,
@@ -202,6 +202,27 @@ func (t *shellTree) adopt(cmd *exec.Cmd, walled bool) error {
 	return nil
 }
 
+var procSetInformationJobObject = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetInformationJobObject")
+
+func setShellJobInfo(job windows.Handle, class uint32, info unsafe.Pointer, size uint32) error {
+	if err := procSetInformationJobObject.Find(); err != nil {
+		return err
+	}
+	r1, _, lastErr := procSetInformationJobObject.Call(
+		uintptr(job),
+		uintptr(class),
+		uintptr(info),
+		uintptr(size),
+	)
+	if r1 == 0 {
+		if lastErr == nil || lastErr == windows.Errno(0) {
+			return syscall.EINVAL
+		}
+		return lastErr
+	}
+	return nil
+}
+
 func (t *shellTree) join(pid uint32) (windows.Handle, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -212,9 +233,9 @@ func (t *shellTree) join(pid uint32) (windows.Handle, error) {
 			LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 		},
 	}
-	if _, err := windows.SetInformationJobObject(job,
+	if err := setShellJobInfo(job,
 		windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		unsafe.Pointer(&info), uint32(unsafe.Sizeof(info))); err != nil {
 		_ = windows.CloseHandle(job)
 		return 0, err
 	}
@@ -277,8 +298,17 @@ func (t *shellTree) close() {
 
 type leftJobs struct{}
 
-func (*leftJobs) keep(*exec.Cmd) bool            { return false }
-func (*leftJobs) end(time.Duration) (int, error) { return 0, nil }
+func (*leftJobs) end(time.Duration) (LeftJobsReport, error) { return LeftJobsReport{}, nil }
+func (*leftJobs) admit() error                              { return nil }
+func (*leftJobs) unendedCount() int                         { return 0 }
+
+func (*leftJobs) endAtRefusal(time.Duration) (LeftJobsReport, error) {
+	return LeftJobsReport{}, nil
+}
+
+func (t *shellTree) hold(*leftJobs) error  { return nil }
+func (t *shellTree) abandon() error        { return nil }
+func (t *shellTree) keep(bool) keepOutcome { return keepOutcome{} }
 
 func normalizeShellOutput(b []byte) []byte {
 	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))

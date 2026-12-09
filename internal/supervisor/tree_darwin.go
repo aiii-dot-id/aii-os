@@ -174,3 +174,13 @@ func (t *procTree) running(list map[int]treeProc) []int {
 	sort.Ints(out)
 	return out
 }
+
+func statusTree(status *os.File) (*procTree, error) {
+	return nil, errors.New("no sandbox status record on macOS")
+}
+
+func (t *procTree) started(outer int) {}
+
+func (t *procTree) abandoned() {}
+
+func (t *procTree) holds() bool { return false }

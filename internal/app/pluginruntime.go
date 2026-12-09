@@ -2,17 +2,22 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
+	"io/fs"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
+	"github.com/aiii-dot-id/aii-os/internal/jsonschema"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/sections"
+	"github.com/aiii-dot-id/aii-os/internal/store"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
@@ -104,6 +109,37 @@ func (h pluginRuntime) Stop(ctx context.Context, r pluginfacility.Running) (plug
 	return ret, err
 }
 
+func stopsInSafe(ev pluginfacility.Evidence, r pluginfacility.Running) bool {
+	if act, ok := r.(*pluginhost.Activation); ok && act != nil {
+		return act.Plugin.Native()
+	}
+	return ev.Native
+}
+
+func (h pluginRuntime) MarkHeld(r pluginfacility.Running) {
+	act, ok := r.(*pluginhost.Activation)
+	if !ok || act.Plugin == nil {
+		return
+	}
+	held, _ := h.a.Hold()
+	act.Plugin.MarkStoppedBySafe(held.HostOwned())
+}
+
+func (h pluginRuntime) StopHeld(ctx context.Context, r pluginfacility.Running) error {
+	act, ok := r.(*pluginhost.Activation)
+	if !ok || act.Plugin == nil {
+		return nil
+	}
+	ap := act.Plugin
+	h.a.releaseActivation(act)
+	h.a.stopSubscriberOf(ap)
+	ap.TakeBackTools()
+	h.a.pluginsChanged()
+	held, _ := h.a.Hold()
+	h.a.endSessionsForSafe(ctx, ap, held.Reason)
+	return ap.CloseChild(ctx)
+}
+
 func (a *App) pluginOptions() *pluginhost.Options {
 	a.pluginMu.Lock()
 	defer a.pluginMu.Unlock()
@@ -138,6 +174,42 @@ type pluginState struct {
 	slotsMu sync.Mutex
 
 	slotChangeHeld func()
+
+	dataSyncMu       sync.Mutex
+	pendingDataSyncs []pendingDataSync
+
+	ownersMu  sync.Mutex
+	memOwners *store.PluginOwnersBook
+
+	testAfterSetAsideDataMove    func(id, bucketID string) error
+	testBeforeSetAsideFinalize   func(id, bucketID string) error
+	testUninstallRemoveKey       func(path string) error
+	testUninstallPersist         func(*Config) (bool, error)
+	testAfterRevokeConfigPublish func(id string) error
+	testBeforeActExecute         func()
+	testSaveOwnersBook           func(*store.PluginOwnersBook) error
+
+	placeAfterMark func()
+
+	placeAfterPublish func()
+
+	removePkgFile func(path string) error
+
+	siblingVerifyMu    sync.Mutex
+	siblingVerifyCache map[string]siblingStatMemo
+
+	siblingSlotGen uint64
+
+	verifySiblingFile func(path string, roots packagefmt.TrustRoots) (*packagefmt.Result, error)
+
+	afterSiblingHashOpen func(path string)
+
+	afterSiblingResolve func(path string)
+
+	siblingStampFn         func(fs.FileInfo, fileStamp) fileStamp
+	beforeSiblingCtimeWait func(path string)
+	siblingNowFn           func() time.Time
+	siblingSleepFn         func(time.Duration)
 
 	engines engineWork
 }
@@ -177,6 +249,7 @@ func (a *App) adoptPlugin(next *pluginhost.Activation, prev *pluginhost.ActivePl
 
 	a.startSubscriberLocked(next.Plugin)
 	a.pluginMu.Unlock()
+	a.invalidateConnectAsks(next.ID, pluginSubjectOf(next.Plugin))
 	a.markPlugin(next.ID, next.Version, "", "")
 
 	a.noteActivated(next.ID, next.Plugin.Material())
@@ -227,26 +300,43 @@ func (a *App) adoptAsset(next *pluginhost.Activation) {
 
 func (a *App) releaseActivation(act *pluginhost.Activation) {
 	a.pluginMu.Lock()
-	defer a.pluginMu.Unlock()
 
 	if meta, ok := a.activeMeta[act.ID]; ok && meta.owner == act {
 		delete(a.activeMeta, act.ID)
 	}
+	stillActive := false
 	switch {
 	case act.Plugin != nil:
 		for i, p := range a.plugins {
 			if p == act.Plugin {
 				a.plugins = append(a.plugins[:i], a.plugins[i+1:]...)
-				return
+				break
+			}
+		}
+		for _, p := range a.plugins {
+			if p.ID == act.ID {
+				stillActive = true
+				break
 			}
 		}
 	case act.Section != nil:
 		for i, s := range a.sectionActs {
 			if s == act.Section {
 				a.sectionActs = append(a.sectionActs[:i], a.sectionActs[i+1:]...)
-				return
+				break
 			}
 		}
+		stillActive = true
+	default:
+		stillActive = true
+	}
+	a.pluginMu.Unlock()
+
+	if !stillActive {
+		if a.dropPendingActs(act.ID) > 0 {
+			a.broadcastActs()
+		}
+		a.invalidateConnectAsks(act.ID, "")
 	}
 }
 
@@ -277,6 +367,11 @@ func (a *App) watchPinnedPredecessor(act *pluginhost.Activation, v *pluginhost.V
 			case <-untrusted:
 
 				untrusted = nil
+				if a.holdsSessionOn(v) {
+
+					logsink.Warn("plugins.refusal", "plugin %s: pinned predecessor %s: session untrusted (%s) — the application's own session on it asks the engine to abort", act.ID, ap.Version, v.FaultReason())
+					continue
+				}
 				logsink.Warn("plugins.refusal", "plugin %s: pinned predecessor %s: session untrusted (%s) — asking the engine to abort", act.ID, ap.Version, v.FaultReason())
 				actx, acancel := context.WithTimeout(context.Background(), ap.StopBudget())
 				if cerr := v.Close(actx, "abort", "host fault: "+v.FaultReason()); cerr != nil {
@@ -322,7 +417,7 @@ func (a *App) pluginPolicy(cfg Config, minTier packagefmt.Tier, trustMoved bool)
 
 	safeReason, safe := a.SafeMode()
 	attempts := restartAttemptsSetting.n(cfg)
-	if fp := fmt.Sprintf("%s|%d|%d|%d|attempts=%d|safe=%t", cfg.Plugins.Autoload, admission.ReserveBytes, admission.BudgetBytes, admission.MaxConcurrentStarts, attempts, safe); fp != a.policyFinger {
+	if fp := fmt.Sprintf("%s|%d|%d|%d|dev=%s|attempts=%d|safe=%t", cfg.Plugins.Autoload, admission.ReserveBytes, admission.BudgetBytes, admission.MaxConcurrentStarts, admission.DeviceReserveKey(), attempts, safe); fp != a.policyFinger {
 		a.policyFinger, a.policyRev = fp, a.policyRev+1
 	}
 	rev, gen := a.policyRev, a.trustGen
@@ -412,6 +507,12 @@ func (a *App) applyFacilitySnapshot() {
 	}
 	for _, v := range snap.Instances {
 
+		if v.HeldStop != "" {
+			a.pluginLife[v.ID] = pluginLifecycle{version: v.Version, phase: lifeHeld, since: v.Since,
+				note: safeStopSentence(v.HeldStop, v.HeldStopError), safeStop: string(v.HeldStop), view: v}
+			continue
+		}
+
 		if v.Held != "" && v.State != pluginfacility.StateActive && v.State != pluginfacility.StateUpdating && v.State != pluginfacility.StateDraining {
 			a.pluginLife[v.ID] = pluginLifecycle{version: v.Version, phase: lifeHeld, since: v.Since, note: v.Held, view: v}
 			continue
@@ -449,15 +550,21 @@ func (a *App) applyFacilitySnapshot() {
 	a.pluginsChanged()
 }
 
+func safeStopSentence(state pluginfacility.HeldStopState, why string) string {
+	switch state {
+	case pluginfacility.HeldStopStopped:
+		return "Stopped when SAFE began. It can start again at the next start that passes."
+	case pluginfacility.HeldStopNotStopped:
+		return "SAFE began, and stopping it did not complete: " + strings.TrimRight(why, ". ") + ". Its tools are not offered."
+	}
+	return "Stopping, because SAFE began."
+}
+
 func refusalReason(r *pluginfacility.Refusal) string {
 	if r == nil {
 		return ""
 	}
-	out := r.Error()
-	if r.Remedy != "" {
-		out += " — " + r.Remedy
-	}
-	return out
+	return r.Error()
 }
 
 func lifecycleView(v pluginfacility.InstanceView) *dashboard.PluginLifecycleView {
@@ -534,7 +641,23 @@ func refusalView(r *pluginfacility.Refusal) *dashboard.PluginRefusalView {
 	if r.Cause != nil {
 		cause = r.Cause.Error()
 	}
-	return &dashboard.PluginRefusalView{Stage: string(r.Stage), Class: string(r.Class), Cause: cause, Remedy: r.Remedy, Evidence: r.Evidence}
+	var wakes []string
+	for _, w := range r.WakeOn {
+		wakes = append(wakes, string(w))
+	}
+	var limit *jsonschema.CompileError
+	hostLimit := errors.As(r.Cause, &limit) && limit.HostLimit
+	var fault interface{ PackageFault() bool }
+	packageFault := errors.As(r.Cause, &fault) && fault.PackageFault()
+	cleanup := ""
+	if r.Cleanup != nil {
+		cleanup = r.Cleanup.Error()
+	}
+	return &dashboard.PluginRefusalView{
+		Stage: string(r.Stage), Class: string(r.Class), Cause: cause,
+		Remedy: r.Remedy, Evidence: r.Evidence, Cleanup: cleanup,
+		WakesOn: wakes, HostLimit: hostLimit, PackageFault: packageFault,
+	}
 }
 
 type activePkgMeta struct {

@@ -257,14 +257,14 @@ func TestAStaleAudioFailureCannotFaultItsReplacement(t *testing.T) {
 	}
 
 	// The old pump's reason arrives late, after its session is gone.
-	h.v.apply(oldInst, func() { h.v.markFaultLocked("audio transport: the old descriptor broke") })
+	h.v.apply(oldInst, func() { h.v.markFaultLocked(FaultAudio, "audio transport: the old descriptor broke") })
 	if h.v.Faulted() {
 		t.Fatal("a dead session's transport failure faulted the conversation that replaced it")
 	}
 
 	// And the live one can still be faulted, so the guard is a guard and
 	// not a gag.
-	h.v.apply(newInst, func() { h.v.markFaultLocked("audio transport: this descriptor broke") })
+	h.v.apply(newInst, func() { h.v.markFaultLocked(FaultAudio, "audio transport: this descriptor broke") })
 	if !h.v.Faulted() {
 		t.Fatal("the live session's own transport failure was swallowed")
 	}

@@ -123,7 +123,7 @@ func (e *Engine) verbRecall(ctx context.Context, args map[string]any) (string, e
 	if source == "reasoning" {
 		exact, _ := args["exact"].(bool)
 		if cursor > 0 && !exact && turnRef.MatchString(query) {
-			return "", fmt.Errorf("query=%q reads one turn whole; after_seq pages word searches and listings — drop one of them", query)
+			return "", errors.New("a query naming a turn reads it whole; after_seq pages word searches and listings — drop one of them")
 		}
 		return e.recallReasoning(ctx, query, exact, cursor, limit, limitNote)
 	}
@@ -135,7 +135,7 @@ func (e *Engine) verbRecall(ctx context.Context, args map[string]any) (string, e
 		exact, _ := args["exact"].(bool)
 		if m := turnRef.FindStringSubmatch(query); m != nil && !exact {
 			if cursor > 0 {
-				return "", fmt.Errorf("query=%q reads one turn whole; after_seq pages word searches and listings — drop one of them", query)
+				return "", errors.New("a query naming a turn reads it whole; after_seq pages word searches and listings — drop one of them")
 			}
 			return e.recallTurn(ctx, m[1], m[2])
 		}
@@ -165,7 +165,7 @@ func (e *Engine) verbRecall(ctx context.Context, args map[string]any) (string, e
 	case "alarms", "projects", "skills", "curiosity", "continuity":
 
 		if cursor > 0 && source != "alarms" {
-			return "", fmt.Errorf("after_seq pages the record's stores and the alarms' firings; %s is standing state and reads whole — drop after_seq", source)
+			return "", errors.New("after_seq pages the record's stores and the alarms' firings; this source is standing state and reads whole — drop after_seq")
 		}
 		return e.recallStanding(ctx, source, query, int(min(cursor, uint64(math.MaxInt32))))
 	default:
@@ -179,14 +179,14 @@ func (e *Engine) verbRecall(ctx context.Context, args map[string]any) (string, e
 
 	if store, ok := rankedWithin[source]; ok {
 		if cursor > 0 && (source != "beliefs" || query != "") {
-			return "", fmt.Errorf("after_seq does not page source=%s: that source is read ranked, every match up to limit (at most %d), and has no sequence to continue from. Drop after_seq; raise limit or use more distinctive words to see further down the ranking (source=beliefs with query=\"\" lists every belief, and that listing pages with after_seq)", source, memory.MaxLimit)
+			return "", fmt.Errorf("after_seq does not page this source: it is read ranked, every match up to limit (at most %d), and has no sequence to continue from. Drop after_seq; raise limit or use more distinctive words to see further down the ranking (source=beliefs with query=\"\" lists every belief, and that listing pages with after_seq)", memory.MaxLimit)
 		}
 		if query == "" {
 			if source == "beliefs" {
 
 				return e.recallEnumerate(ctx, source, query, exact, cursor, limit, limitNote)
 			}
-			return "", fmt.Errorf("source=%s needs a query: it shows that source's ranked matches for a cue, and without a cue there is nothing to rank (source=beliefs with query=\"\" lists every belief)", source)
+			return "", errors.New("this source needs a query: it shows its ranked matches for a cue, and without a cue there is nothing to rank (source=beliefs with query=\"\" lists every belief)")
 		}
 
 		if limit == 0 {
@@ -248,10 +248,6 @@ func recallCursor(args map[string]any) (uint64, error) {
 	}
 	if math.IsNaN(n) || n < 0 || n != math.Trunc(n) || n > maxRecallCursor {
 
-		given, err := json.Marshal(raw)
-		if err != nil {
-			given = []byte(fmt.Sprint(raw))
-		}
 		kind := "a number"
 		switch raw.(type) {
 		case string:
@@ -263,7 +259,7 @@ func recallCursor(args map[string]any) (uint64, error) {
 		case map[string]any:
 			kind = "an object"
 		}
-		return 0, fmt.Errorf("%w: after_seq=%s (%s) — after_seq is a whole number from 0 (the first page) to %d: the after_seq an answer named, to read on from it", errRecallCursor, given, kind, maxRecallCursor)
+		return 0, fmt.Errorf("%w: the after_seq given is %s — after_seq is a whole number from 0 (the first page) to %d: the after_seq an answer named, to read on from it", errRecallCursor, kind, maxRecallCursor)
 	}
 	return uint64(n), nil
 }
@@ -305,6 +301,8 @@ func recallMark(h memory.Hit) string {
 }
 
 const recallMarksLegend = "Marks — exact_words: every word of the cue is in the text. fuzzy: near-spellings of its words are. meaning: the text is near the cue in the model's sense, at or above the floor, whatever its words. both: more than one of these found it, named in brackets, meaning with its similarity; only a mark that names meaning says the meaning layer found it. A similarity close to the floor is a weak match."
+
+const recallReinforcedNothing = "This search reinforced nothing: only the identity's own recall does."
 
 func (e *Engine) recallRanked(ctx context.Context, query string, exact bool, limit int, decay string, within string, limitNote string) (string, error) {
 
@@ -408,6 +406,11 @@ func (e *Engine) recallRanked(ctx context.Context, query string, exact bool, lim
 			recallRankedCoverage(res.Sources) + meaningLine + unavailable + warningsOf(warnings), nil
 	}
 
+	reinforcement := "This recall reinforced what it returned."
+	if !askedByTheResident(ctx) {
+		reinforcement = recallReinforcedNothing
+	}
+
 	render := func(shown, bound int, warnings []string) string {
 		sources := sourcesShown(res.Sources, res.Hits[:shown])
 		out := []string{head}
@@ -431,7 +434,7 @@ func (e *Engine) recallRanked(ctx context.Context, query string, exact bool, lim
 		if unavailable != "" {
 			out = append(out, strings.TrimPrefix(unavailable, "\n"))
 		}
-		out = append(out, fmt.Sprintf("Fused is the sum of 1/(%g + its rank) over each pool that ranked a hit; strength reflects each memory's age, its durability class and how often it was consciously recalled; graph is what the record's edges among these hits lend it, 1 where none do. This recall reinforced what it returned. Sources with no matches are omitted.\n", fuse.K)+recallMarksLegend+
+		out = append(out, fmt.Sprintf("Fused is the sum of 1/(%g + its rank) over each pool that ranked a hit; strength reflects each memory's age, its durability class and how often it was consciously recalled; graph is what the record's edges among these hits lend it, 1 where none do. %s Sources with no matches are omitted.\n", fuse.K, reinforcement)+recallMarksLegend+
 			recallRankedCoverage(sources)+meaningLine+warningsOf(warnings))
 		return strings.Join(out, "\n")
 	}
@@ -447,6 +450,10 @@ func (e *Engine) recallRanked(ctx context.Context, query string, exact bool, lim
 		return answer
 	}
 	answer := fit(warnings)
+
+	if !askedByTheResident(ctx) {
+		return answer, nil
+	}
 
 	if err := e.instruments.Reinforce(time.Now(), res.Hits[:shown]); err != nil {
 		answer = fit(append(warnings[:len(warnings):len(warnings)], "reinforcement not recorded: "+err.Error()))

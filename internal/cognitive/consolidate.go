@@ -1,6 +1,7 @@
 package cognitive
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -211,22 +212,34 @@ func NewConsolidate(store ConsolidateStore, llm LLMCaller, lg ConsolidateLedger,
 
 func (c *ConsolidateFacility) Name() string { return "consolidate" }
 
-func (c *ConsolidateFacility) Predicate(ctx context.Context) bool { return c.due(c.cfg()) }
+func (c *ConsolidateFacility) Due(ctx context.Context) (bool, error) { return c.due(c.cfg()) }
 
-func (c *ConsolidateFacility) due(cfg *ConsolidateConfig) bool {
+func (c *ConsolidateFacility) Predicate(ctx context.Context) bool {
+	due, err := c.due(c.cfg())
+	if err != nil {
+		logsink.Warn("consolidate.error", "predicate read failed: %v", err)
+		return false
+	}
+	return due
+}
+
+func (c *ConsolidateFacility) due(cfg *ConsolidateConfig) (bool, error) {
 	count, err := c.store.UnprocessedExperienceCount()
 	if err != nil {
-		return false
+		return false, fmt.Errorf("count unprocessed experiences: %w", err)
 	}
 	if count >= cfg.Threshold {
-		return true
+		return true, nil
 	}
 	if count == 0 {
-		return false
+		return false, nil
 	}
 
 	experiences, err := c.waiting(cfg.Threshold)
-	return err == nil && reservedWaiting(experiences)
+	if err != nil {
+		return false, fmt.Errorf("list waiting experiences: %w", err)
+	}
+	return reservedWaiting(experiences), nil
 }
 
 func reservedWaiting(experiences []rows.Experience) bool {
@@ -242,7 +255,11 @@ func (c *ConsolidateFacility) Execute(ctx context.Context) error {
 
 	c.refusedLast.Store(false)
 	cfg := c.cfg()
-	if !c.due(cfg) {
+	due, err := c.due(cfg)
+	if err != nil {
+		return fmt.Errorf("consolidate: check due: %w", err)
+	}
+	if !due {
 
 		c.writeRing3(ctx, cfg)
 		return nil
@@ -413,15 +430,15 @@ func (c *ConsolidateFacility) sayFit(m *passMaterial, v evidenceView) {
 }
 
 type beliefOperation struct {
-	Op           string   `json:"op"`
-	ID           string   `json:"id,omitempty"`
-	Statement    string   `json:"statement,omitempty"`
-	Confidence   *float64 `json:"confidence,omitempty"`
-	OldID        string   `json:"old_id,omitempty"`
-	NewID        string   `json:"new_id,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	DistinctFrom []string `json:"distinct_from,omitempty"`
-	Distinction  string   `json:"distinction,omitempty"`
+	Op           string     `json:"op"`
+	ID           string     `json:"id,omitempty"`
+	Statement    string     `json:"statement,omitempty"`
+	Confidence   givenScore `json:"confidence"`
+	OldID        string     `json:"old_id,omitempty"`
+	NewID        string     `json:"new_id,omitempty"`
+	Reason       string     `json:"reason,omitempty"`
+	DistinctFrom []string   `json:"distinct_from,omitempty"`
+	Distinction  string     `json:"distinction,omitempty"`
 
 	Evidence []string `json:"evidence,omitempty"`
 
@@ -539,14 +556,14 @@ func (c *ConsolidateFacility) mintOperations(cfg *ConsolidateConfig, ops []belie
 				logsink.Debug("consolidate.refusal", "op %d (upsert) dropped — empty statement", i)
 				continue
 			}
+
 			conf := 0.5
-			if op.Confidence != nil {
-				conf = *op.Confidence
-				if conf < 0 {
-					conf = 0
-				}
-				if conf > 1 {
-					conf = 1
+			var signed *float64
+			if g := op.Confidence; g.present && !g.null {
+				conf = min(max(g.value, 0), 1)
+				if g.value >= 0 && g.value <= 1 {
+					v := g.value
+					signed = &v
 				}
 			}
 
@@ -603,7 +620,7 @@ func (c *ConsolidateFacility) mintOperations(cfg *ConsolidateConfig, ops []belie
 			decision := c.salienceFor(cfg, id, stmt, conf, evidence, inputs, statements)
 			if decision.Class == salience.SalienceMemo {
 				logsink.Debug("consolidate.refusal", "op %d (upsert %q) kept as a memo by salience (score %.2f; %s)", i, id, decision.Score, strings.Join(decision.Explanations, "; "))
-				c.logDecision(decision, stmt, 0)
+				c.logDecision(decision, stmt, 0, op.Confidence)
 				continue
 			}
 			distinctFrom := make([]string, 0, len(op.DistinctFrom))
@@ -613,11 +630,15 @@ func (c *ConsolidateFacility) mintOperations(cfg *ConsolidateConfig, ops []belie
 				}
 				distinctFrom = append(distinctFrom, candidate)
 			}
-			evt, err := c.ledger.Append(ledger.EventBeliefUpsert, 3, map[string]any{
-				"id": id, "statement": stmt, "ring": 3, "confidence": conf,
+			payload := map[string]any{
+				"id": id, "statement": stmt, "ring": 3,
 				"origin_refs":   origins,
 				"distinct_from": distinctFrom, "distinction": strings.TrimSpace(op.Distinction),
-			}, modelID)
+			}
+			if signed != nil {
+				payload["confidence"] = *signed
+			}
+			evt, err := c.ledger.Append(ledger.EventBeliefUpsert, 3, payload, modelID)
 			if err != nil {
 				if !errors.Is(err, rows.ErrRefused) {
 					return outputs, refused, fmt.Errorf("op %d (upsert %q) neither landed nor was refused: %w", i, id, err)
@@ -630,7 +651,7 @@ func (c *ConsolidateFacility) mintOperations(cfg *ConsolidateConfig, ops []belie
 			minted[id] = true
 			known[id] = 3
 			statements[id] = stmt
-			c.logDecision(decision, stmt, evt.Seq)
+			c.logDecision(decision, stmt, evt.Seq, op.Confidence)
 			if op.AboutOperator {
 				seq, err := c.markAboutOperator(about, marked, i, id, modelID)
 				if err != nil {
@@ -1050,7 +1071,7 @@ func (c *ConsolidateFacility) SetAuthority(src AuthoritySource) { c.authority = 
 func (c *ConsolidateFacility) OnAlarm(ctx context.Context, alarmID string, clock string, deadline int64, payload string) AlarmResult {
 	if err := c.Execute(ctx); err != nil {
 		logsink.Warn("consolidate.error", "execute error: %v", err)
-		return AlarmResult{Accepted: false}
+		return AlarmResult{Accepted: false, Err: err}
 	}
 	return AlarmResult{Accepted: true}
 }
@@ -1169,7 +1190,7 @@ func distinctiveWords(text string) map[string]bool {
 	return out
 }
 
-func (c *ConsolidateFacility) logDecision(d salience.SalienceDecision, stmt string, seq uint64) {
+func (c *ConsolidateFacility) logDecision(d salience.SalienceDecision, stmt string, seq uint64, given givenScore) {
 	if c.decisions == nil {
 		return
 	}
@@ -1178,8 +1199,37 @@ func (c *ConsolidateFacility) logDecision(d salience.SalienceDecision, stmt stri
 		Record: map[string]any{
 			"candidate": stmt, "features": d.Features, "explanations": d.Explanations,
 			"policy": d.Policy, "audit_hash": d.AuditHash, "ttl_days": d.TTLDays, "review_after": d.ReviewAfter,
+			"confidence_given": given.said(),
 		},
 	}); err != nil {
 		logsink.Warn("consolidate.error", "salience decision not logged: %v", err)
 	}
+}
+
+type givenScore struct {
+	present bool
+	null    bool
+	value   float64
+}
+
+func (g *givenScore) UnmarshalJSON(b []byte) error {
+
+	*g = givenScore{present: true}
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		g.null = true
+		return nil
+	}
+	return json.Unmarshal(b, &g.value)
+}
+
+func (g givenScore) said() any {
+	switch {
+	case !g.present:
+		return "absent"
+	case g.null:
+		return "null"
+	case g.value < 0 || g.value > 1:
+		return fmt.Sprintf("%v, out of range, not signed", g.value)
+	}
+	return g.value
 }

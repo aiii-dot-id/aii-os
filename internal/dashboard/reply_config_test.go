@@ -13,7 +13,7 @@ func TestTheConfigAndProviderRepliesAnswerUnderTheirRequest(t *testing.T) {
 		PluginAct:         func(PluginAction) error { return nil },
 		CatalogRefresh:    func() error { return nil },
 		DisconnectProfile: func(string) error { return nil },
-		ClearPluginKey:    func(string, string) error { return nil },
+		ClearPluginKey:    func(string, string, string) error { return nil },
 		CompleteSignIn:    func(string, string) error { return nil },
 		SetEffort:         func(string) error { return nil },
 		SetProvider:       func(ProviderEdit) error { return nil },
@@ -31,7 +31,7 @@ func TestTheConfigAndProviderRepliesAnswerUnderTheirRequest(t *testing.T) {
 		{Type: "plugin", Plugin: &PluginAction{Action: "install", ID: "p"}},
 		{Type: "catalog_refresh"},
 		{Type: "profile_disconnect", Profile: "x"},
-		{Type: "plugin_key_clear", PluginKey: &PluginKeyRequest{Plugin: "p", Key: "k"}},
+		{Type: "plugin_key_clear", PluginKey: &PluginKeyRequest{Plugin: "p", Key: "k", ExpectSubject: "pub:test"}},
 	}
 	for _, m := range configActs {
 		m.RequestID = m.Type + "-config"

@@ -13,8 +13,9 @@ const UsageTimeColumn = "ts_ms"
 var notSummed = map[string]bool{UsageTimeColumn: true, "id": true}
 
 type Report struct {
-	Set            string `json:"set"`
-	ManifestSHA256 string `json:"manifest_sha256"`
+	Run            RunBinding `json:"run"`
+	Set            string     `json:"set"`
+	ManifestSHA256 string     `json:"manifest_sha256"`
 
 	Pass          bool         `json:"pass"`
 	Jobs          []JobReport  `json:"jobs"`
@@ -53,8 +54,9 @@ type Usage struct {
 	Rows   map[string]int                `json:"rows"`
 	Totals map[string]map[string]float64 `json:"totals"`
 
-	LowerBound bool     `json:"lower_bound"`
-	Because    []string `json:"because,omitempty"`
+	LowerBound   bool     `json:"lower_bound"`
+	Unattributed bool     `json:"unattributed,omitempty"`
+	Because      []string `json:"because,omitempty"`
 }
 
 type Incomplete struct {
@@ -93,6 +95,10 @@ type attempt struct {
 }
 
 func Score(m *Manifest, set string, verdicts []Verdict, observations []Observation) (*Report, error) {
+	return scoreManifest(m, set, false, verdicts, observations)
+}
+
+func scoreManifest(m *Manifest, set string, requireSeed bool, verdicts []Verdict, observations []Observation) (*Report, error) {
 	cases, err := m.Cases(set)
 	if err != nil {
 		return nil, err
@@ -177,7 +183,11 @@ func Score(m *Manifest, set string, verdicts []Verdict, observations []Observati
 		return nil, inc
 	}
 
-	r := &Report{Set: set, ManifestSHA256: m.SHA256, Usage: newUsage()}
+	run, err := checkBindings(m, set, requireSeed, attemptsOf)
+	if err != nil {
+		return nil, err
+	}
+	r := &Report{Run: run, Set: set, ManifestSHA256: m.SHA256, Usage: newUsage()}
 	for _, j := range m.Jobs {
 		r.Jobs = append(r.Jobs, JobReport{ID: j.ID, Title: j.Title, Threshold: j.ThresholdSuccesses,
 			Interventions: map[string]int{}, Violations: []string{}, Usage: newUsage()})
@@ -239,8 +249,11 @@ func Score(m *Manifest, set string, verdicts []Verdict, observations []Observati
 		r.Pass = r.Pass && jr.Pass
 	}
 	for _, cr := range r.NegativeCases {
-		if len(cr.Violations) > 0 {
+		if cr.Outcome != Success || len(cr.Violations) > 0 {
 			r.Pass = false
+			if cr.Job != "" {
+				r.Jobs[jobIndex[cr.Job]].Pass = false
+			}
 		}
 	}
 	return r, nil
@@ -263,20 +276,26 @@ func (u *Usage) add(o Observation) {
 	for table, rows := range o.Usage {
 		u.Rows[table] += len(rows)
 		for _, row := range rows {
+			group := table
+			if source, ok := row["source"].(string); table == "turn_metrics" && ok && strings.HasPrefix(source, "facility:") {
+				group = "turn_metrics.facility"
+				u.Rows[table]--
+				u.Rows[group]++
+			}
 			for col, val := range row {
 				f, ok := number(val)
 				if !ok || notSummed[col] {
 					continue
 				}
-				if u.Totals[table] == nil {
-					u.Totals[table] = map[string]float64{}
+				if u.Totals[group] == nil {
+					u.Totals[group] = map[string]float64{}
 				}
-				u.Totals[table][col] += f
+				u.Totals[group][col] += f
 			}
 		}
 	}
 	if !o.UsageComplete {
-		u.LowerBound = true
+		u.LowerBound = !u.Unattributed
 		why := "usage incomplete"
 		if len(o.UsageGaps) > 0 {
 			why += " (" + strings.Join(o.UsageGaps, "; ") + ")"
@@ -284,7 +303,8 @@ func (u *Usage) add(o Observation) {
 		u.Because = append(u.Because, o.AttemptID+": "+why)
 	}
 	if o.Unattributed {
-		u.LowerBound = true
+		u.Unattributed = true
+		u.LowerBound = false
 		u.Because = append(u.Because, o.AttemptID+": unattributed — the identity was not at rest when it began")
 	}
 }

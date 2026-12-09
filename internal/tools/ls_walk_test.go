@@ -12,9 +12,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
-// lsTree writes files (a name ending in / is a directory) and gives each
-// the modification time t0 plus its index in minutes, deepest first so a
-// directory's time is not moved by what is made inside it.
 func lsTree(t *testing.T, home string, names []string) time.Time {
 	t.Helper()
 	t0 := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
@@ -47,7 +44,6 @@ func lsCall(t *testing.T, r *Registry, args map[string]any) Result {
 	return modelCall(t, r, "ls", args)
 }
 
-// names is the name column of a listing, the note lines left out.
 func names(out string) []string {
 	var got []string
 	for _, l := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
@@ -87,9 +83,8 @@ func TestLsShowsTypeTimeSizeAndName(t *testing.T) {
 	if res := lsCall(t, r, map[string]any{"path": "a.txt"}); res.Output != "f  "+stamp(2)+"  5  a.txt\n" {
 		t.Errorf("a file lists itself: %+v", res)
 	}
-	if res := lsCall(t, r, map[string]any{"path": "sub", "pattern": "*.md"}); !strings.HasPrefix(res.Output, "no entries under ") ||
-		!strings.Contains(res.Output, "matching pattern=*.md") {
-		t.Errorf("an empty answer says what was asked: %+v", res)
+	if res := lsCall(t, r, map[string]any{"path": "sub", "pattern": "*.md"}); res.Output != "no entries under the path matching the pattern" {
+		t.Errorf("an empty answer says what was asked without repeating caller text: %+v", res)
 	}
 }
 
@@ -129,11 +124,11 @@ func TestLsRecursesWithAPatternAndADepth(t *testing.T) {
 	if !strings.Contains(res.Output, "1 directory(ies) at depth 2 not entered") {
 		t.Errorf("a depth bound must say what it did not enter:\n%s", res.Output)
 	}
-	// A positive depth is a recursive listing whatever recursive says.
+
 	if got := strings.Join(names(lsCall(t, r, map[string]any{"depth": 2}).Output), " "); got != ".git/ a/ a/b/ a/x.go node_modules/ top.go" {
 		t.Errorf("depth without recursive: %s", got)
 	}
-	// Asked for by name, a tree the walk does not enter is listed.
+
 	if got := strings.Join(names(lsCall(t, r, map[string]any{"path": "node_modules", "recursive": true}).Output), " "); got != "m.js" {
 		t.Errorf("node_modules named as the path: %s", got)
 	}
@@ -143,8 +138,7 @@ func TestLsSortsByTimeAndPagesWithExactTotals(t *testing.T) {
 	r, home := readHome(t, nil)
 	var files []string
 	for i := 0; i < 250; i++ {
-		// Times in an order that is not the names', the newest walked
-		// early: time order keeps only a page's worth as it walks.
+
 		files = append(files, fmt.Sprintf("f%03d", 249-(i*7)%250))
 	}
 	lsTree(t, home, files)
@@ -184,8 +178,6 @@ func TestLsSortsByTimeAndPagesWithExactTotals(t *testing.T) {
 	}
 }
 
-// The walk applies grep's floor: what read refuses is not named, and is
-// counted; in a granted root the home's kept names are the grant's own.
 func TestLsAppliesTheFloorGrepApplies(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -208,11 +200,10 @@ func TestLsAppliesTheFloorGrepApplies(t *testing.T) {
 				t.Errorf("recursive=%v named %s, which the floor keeps:\n%s", recursive, kept, res.Output)
 			}
 		}
-		if !strings.Contains(res.Output, "protected by the substrate floor were not listed") || !strings.Contains(res.Output, "notes.md") {
+		if !strings.Contains(res.Output, "kept by the host (on the substrate floor, or among the places the shell's wall keeps) were not listed") || !strings.Contains(res.Output, "notes.md") {
 			t.Errorf("recursive=%v: the floor's omissions must be counted:\n%s", recursive, res.Output)
 		}
-		// What the floor leaves open inside a kept place is listed, as
-		// read opens it.
+
 		if open := strings.Contains(res.Output, filepath.Join("data", "ui-layout.json")); open != recursive {
 			t.Errorf("recursive=%v: the kept place's exception listed: %v\n%s", recursive, open, res.Output)
 		}

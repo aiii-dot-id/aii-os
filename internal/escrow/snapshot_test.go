@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"filippo.io/age"
 
@@ -368,5 +369,198 @@ func TestSnapshotKeyOpensAsksTheHeaderAlone(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Dir(dst)); len(left) != 1 {
 		t.Fatalf("asking left something beside the snapshot: %v", left)
+	}
+}
+
+// A ciphertext file is synced to disk before EncryptSnapshot returns, and a
+// failing sync returns the error and removes the staging file so nothing
+// unsynced can be renamed into place.
+func TestEncryptSnapshotSyncsCiphertextBeforeReturnAndRemovesOnSyncFailure(t *testing.T) {
+	dir, names, _ := provedSet(t)
+	_, recipient := snapshotKey(t)
+
+	good := filepath.Join(t.TempDir(), "synced"+SnapshotSuffix)
+	var synced bool
+	var syncedSize int64
+	err := encryptSnapshotWithSync(dir, names, recipient, good, func(f *os.File) error {
+		info, statErr := f.Stat()
+		if statErr != nil {
+			return statErr
+		}
+		synced = true
+		syncedSize = info.Size()
+		return f.Sync()
+	})
+	if err != nil {
+		t.Fatalf("encryptSnapshotWithSync: %v", err)
+	}
+	if !synced || syncedSize == 0 {
+		t.Fatalf("ciphertext sync was not invoked on flushed bytes: synced=%v size=%d", synced, syncedSize)
+	}
+
+	bad := filepath.Join(t.TempDir(), "sync-fail"+SnapshotSuffix)
+	syncErr := errors.New("injected ciphertext sync failure")
+	err = encryptSnapshotWithSync(dir, names, recipient, bad, func(*os.File) error {
+		return syncErr
+	})
+	if !errors.Is(err, syncErr) {
+		t.Fatalf("expected %v, got %v", syncErr, err)
+	}
+	if _, statErr := os.Stat(bad); !os.IsNotExist(statErr) {
+		t.Fatalf("sync failure left staging ciphertext behind: %v", statErr)
+	}
+}
+
+func TestInspectSnapshotListsMembersAndSumsWithoutWriting(t *testing.T) {
+	dir, names, sums := provedSet(t)
+	var list strings.Builder
+	for _, n := range names {
+		list.WriteString(sums[n] + "  " + n + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, SumsName), []byte(list.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allNames := append(append([]string{}, names...), SumsName)
+	key, recipient := snapshotKey(t)
+	dst := filepath.Join(t.TempDir(), "ledger-20261120T110000Z-seq2"+SnapshotSuffix)
+	if err := EncryptSnapshot(dir, allNames, recipient, dst); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := InspectSnapshot(dst, key)
+	if err != nil {
+		t.Fatalf("InspectSnapshot: %v", err)
+	}
+	if len(summary.Members) != len(allNames) {
+		t.Fatalf("got %d members, want %d: %+v", len(summary.Members), len(allNames), summary.Members)
+	}
+	for i, wantName := range allNames {
+		fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(wantName)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summary.Members[i].Name != wantName || summary.Members[i].Size != fi.Size() {
+			t.Fatalf("member %d = %+v, want {%s %d}", i, summary.Members[i], wantName, fi.Size())
+		}
+	}
+	if summary.Signed {
+		t.Fatalf("unsigned archive reported Signed=true")
+	}
+	if left, _ := os.ReadDir(filepath.Dir(dst)); len(left) != 1 {
+		t.Fatalf("InspectSnapshot wrote files beside archive: %v", left)
+	}
+
+	signedSums := list.String() + strings.Repeat("a", 64) + "  " + SumsSigName + "\n"
+	if err := os.WriteFile(filepath.Join(dir, SumsName), []byte(signedSums), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, SumsSigName), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signedDst := filepath.Join(t.TempDir(), "ledger-20261120T110001Z-seq2"+SnapshotSuffix)
+	if err := EncryptSnapshot(dir, append(allNames, SumsSigName), recipient, signedDst); err != nil {
+		t.Fatal(err)
+	}
+	signedSummary, err := InspectSnapshot(signedDst, key)
+	if err != nil {
+		t.Fatalf("InspectSnapshot(signed): %v", err)
+	}
+	if !signedSummary.Signed {
+		t.Fatalf("signed archive reported Signed=false")
+	}
+}
+
+func TestSumsStreamNamesSignatureMatchesSignedPartAcrossEdgeCasesAndOver16MiB(t *testing.T) {
+	sigLine := strings.Repeat("0", 64) + "  " + SumsSigName + "\n"
+	cases := []string{
+		"",
+		"\n",
+		strings.Repeat("0", 64) + "  " + SumsSigName,
+		sigLine,
+		"  " + SumsSigName + "\n",
+		"abc   " + SumsSigName + "\n",
+		"abc  foo  " + SumsSigName + "\n",
+		sigLine + "deadbeef  other.txt\n",
+		"deadbeef  a.txt\n" + sigLine,
+		"deadbeef  a.txt\n",
+		strings.Repeat("a", 70000) + "  " + SumsSigName + "\n",
+	}
+	for i, tc := range cases {
+		_, want := SignedPart([]byte(tc))
+		for _, mode := range []struct {
+			name string
+			r    io.Reader
+		}{
+			{"whole", strings.NewReader(tc)},
+			{"one-byte-chunks", iotest.OneByteReader(strings.NewReader(tc))},
+			{"data-with-eof", iotest.DataErrReader(iotest.OneByteReader(strings.NewReader(tc)))},
+		} {
+			got, err := sumsStreamNamesSignature(mode.r)
+			if err != nil {
+				t.Fatalf("case %d (%s): %v", i, mode.name, err)
+			}
+			if got != want {
+				t.Fatalf("case %d (%s): sumsStreamNamesSignature=%v, SignedPart=%v", i, mode.name, got, want)
+			}
+		}
+	}
+
+	line := strings.Repeat("b", 64) + "  witness-abandoned/0000000000000000000000000000000000000000000000000000000000000000.json\n"
+	repeats := (17<<20)/len(line) + 1
+	chunk := strings.Repeat(line, 1024)
+	fullChunks := repeats / 1024
+	readers := make([]io.Reader, 0, fullChunks+2)
+	for i := 0; i < fullChunks; i++ {
+		readers = append(readers, strings.NewReader(chunk))
+	}
+	gotUnsigned, err := sumsStreamNamesSignature(io.MultiReader(readers...))
+	if err != nil || gotUnsigned {
+		t.Fatalf("17 MiB unsigned stream: got=%v err=%v, want false", gotUnsigned, err)
+	}
+	readersSigned := make([]io.Reader, 0, fullChunks+1)
+	for i := 0; i < fullChunks; i++ {
+		readersSigned = append(readersSigned, strings.NewReader(chunk))
+	}
+	readersSigned = append(readersSigned, strings.NewReader(sigLine))
+	gotSigned, err := sumsStreamNamesSignature(io.MultiReader(readersSigned...))
+	if err != nil || !gotSigned {
+		t.Fatalf("17 MiB signed stream: got=%v err=%v, want true", gotSigned, err)
+	}
+}
+
+func TestOpenSnapshotClassifiesLocalWriteFailureAsLocalWriteError(t *testing.T) {
+	dir, names, _ := provedSet(t)
+	key, recipient := snapshotKey(t)
+	dst := filepath.Join(t.TempDir(), "ledger-20261120T110000Z-seq2"+SnapshotSuffix)
+	if err := EncryptSnapshot(dir, names, recipient, dst); err != nil {
+		t.Fatal(err)
+	}
+
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := OpenSnapshot(dst, key, filepath.Join(blocker, "unpacked"))
+	var writeErr *LocalWriteError
+	if !errors.As(err, &writeErr) {
+		t.Fatalf("local mkdir failure: got err=%v, want *LocalWriteError", err)
+	}
+
+	raw, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[len(raw)-1] ^= 0xff
+	corrupt := filepath.Join(t.TempDir(), "corrupt"+SnapshotSuffix)
+	if err := os.WriteFile(corrupt, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = OpenSnapshot(corrupt, key, filepath.Join(t.TempDir(), "out"))
+	if err == nil {
+		t.Fatal("corrupted archive unexpectedly opened")
+	}
+	var corruptWriteErr *LocalWriteError
+	if errors.As(err, &corruptWriteErr) {
+		t.Fatalf("corrupted ciphertext falsely classified as *LocalWriteError: %v", err)
 	}
 }

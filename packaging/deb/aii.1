@@ -31,17 +31,45 @@ home of its own and adopts no data found elsewhere, so the directory must
 be named explicitly with
 .BR \-dir ,
 or be the current working directory.
+A bare
+.B aii
+run in an empty account home directory (with neither
+.B \-dir
+nor
+.B \-config
+and no existing identity there) is refused without writing any files; use
+.B aii init
+to create a managed slot or
+.B aii \-dir FOLDER
+to run in an explicit directory.
 .SH COMMANDS
 .TP
 .B init
 Create the next identity slot under
-.I ~/.aii
-and start its service. Slots are numbered
+.I ~/.aii ,
+start its service, and print its directory, loopback port, and shell\-quoted
+.B dashboard\-link
+and
+.B dashboard\-token
+commands. Slots are numbered
 .IR identity\-0 ,
 .IR identity\-1 ,
 and so on; slot
 .I N
-serves its dashboard on port 8180+\fIN\fR.
+tries loopback port 8180+\fIN\fR first and selects the next free loopback port
+if that port is already in use, saving and printing the selected port.
+.B dashboard\-link
+prints a one\-time sign\-in link (valid for two minutes by default; over SSH,
+forward the port printed by
+.B init
+first with
+.IR "ssh \-L <port>:127.0.0.1:<port> <host>" ).
+.B dashboard\-token
+prints the permanent access token to paste into the Access code box. On a
+desktop, opening
+.B AII OS
+.RI ( aii\-app )
+from the applications menu creates or opens the first slot already signed in.
 .TP
 .B slots
 List the identity slots under

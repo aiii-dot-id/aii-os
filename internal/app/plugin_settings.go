@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/oauth"
 	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
@@ -26,20 +27,36 @@ func (a *App) activePlugin(id string) *pluginhost.ActivePlugin {
 }
 
 func (a *App) applyPluginSetting(cfg *Config, key string, v any) error {
+	return a.applyPluginSettingTo(cfg, key, v, nil)
+}
+
+func (a *App) applyPluginSettingFor(c *configChange, key string, v any) error {
+	return a.applyPluginSettingTo(c.cfg, key, v, c)
+}
+
+func (a *App) applyPluginSettingTo(cfg *Config, key string, v any, c *configChange) error {
 	rest := strings.TrimPrefix(key, "plugins.settings.")
 	dot := strings.LastIndexByte(rest, '.')
 	if dot <= 0 || dot == len(rest)-1 {
 		return fmt.Errorf("%s: want plugins.settings.<plugin id>.<setting key>", key)
 	}
 	id, setting := rest[:dot], rest[dot+1:]
-	ap := a.activePlugin(id)
-	if ap == nil {
-		return fmt.Errorf("%s: no active plugin %q", key, id)
+	if c != nil {
+		c.markPluginTouched(id)
 	}
-	decl := ap.Setting(setting)
+	ap := a.activePlugin(id)
+	var decl *pluginhost.SettingDecl
+	if ap != nil {
+		decl = ap.Setting(setting)
+	}
 
-	account := asksForAccount(decl)
 	previous, _ := cfg.Plugins.Settings[id][setting].(string)
+	account := asksForAccount(decl)
+	if !account && previous != "" {
+		if prevProf, ok := cfg.Plugins.AuthProfiles[previous]; ok && prevProf.Scheme == broker.SchemeOAuth2 {
+			account = true
+		}
+	}
 
 	if v == nil || v == "" {
 		if cfg.Plugins.Settings == nil || cfg.Plugins.Settings[id] == nil {
@@ -69,8 +86,14 @@ func (a *App) applyPluginSetting(cfg *Config, key string, v any) error {
 		cfg.Plugins.Settings = next
 		if account && previous != "" {
 			releaseAccount(cfg, id, previous)
+			if c != nil {
+				c.recordGrantShrinkTarget(id)
+			}
 		}
 		return nil
+	}
+	if ap == nil {
+		return fmt.Errorf("%s: no active plugin %q", key, id)
 	}
 	if decl == nil {
 		return fmt.Errorf("%s: plugin %s declares no setting %q (declared: %s) — clear it by saving it empty", key, id, setting, strings.Join(pluginhost.SettingKeys(ap.Settings), ", "))
@@ -90,6 +113,16 @@ func (a *App) applyPluginSetting(cfg *Config, key string, v any) error {
 	case decl.Type == pluginhost.SettingSecret:
 		if _, ok := cfg.Plugins.AuthProfiles[handle]; !ok {
 			return fmt.Errorf("%s: %q names no credential handle in plugins.auth_profiles — a secret setting is a handle the operator configured, never a value typed here", key, handle)
+		}
+	}
+	if account && c != nil {
+		target, hasTarget, err := c.expectSubjectCheck(id, c.requirePluginExpectSubject)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if hasTarget {
+			c.prepareGrantBase(id, target, true)
+			c.recordGrantCommitTarget(id, target)
 		}
 	}
 
@@ -173,9 +206,7 @@ func (a *App) pluginViews(c *Config) []dashboard.PluginView {
 			}
 		}
 		values := c.Plugins.Settings[ap.ID]
-		if g, ok := c.Plugins.Grants[ap.ID]; ok {
-			view.Grants = pluginGrantView(g)
-		}
+		view.Grants = a.pluginGrantState(*c, ap)
 
 		view.Applies = "next_call"
 		if ap.Family == "voice_interface" {
@@ -218,8 +249,9 @@ func (a *App) pluginViews(c *Config) []dashboard.PluginView {
 func (a *App) settingViews(c *Config, ap *pluginhost.ActivePlugin, contracts func() (map[string]oauth.Provider, error), belongs func(pluginhost.SettingDecl) bool) []dashboard.PluginSettingView {
 	values := c.Plugins.Settings[ap.ID]
 	var handles []string
-	if g, ok := c.Plugins.Grants[ap.ID]; ok {
-		handles = append(handles, g.CredentialHandles...)
+	effGrant, hasEffGrant := a.effectiveGrant(*c, ap)
+	if hasEffGrant {
+		handles = append(handles, effGrant.CredentialHandles...)
 	}
 	effective := pluginhost.EffectiveSettings(ap.Settings, values)
 	profiles, _ := a.credentialsDir()
@@ -244,7 +276,7 @@ func (a *App) settingViews(c *Config, ap *pluginhost.ActivePlugin, contracts fun
 			sv.KeyKept, sv.KeyHost, sv.KeyNot = a.keyView(*c, ap, d.Key)
 		}
 		if asksForAccount(&d) {
-			sv.Account = accountView(c, ap, d, profiles, contracts)
+			sv.Account = accountView(c, ap, d, effGrant, hasEffGrant, profiles, contracts)
 		}
 		sv.Models = a.settingModelsView(c, ap, d.Key)
 		out = append(out, sv)

@@ -50,7 +50,7 @@ let parts = null;
 
 let state = null;
 const stateOf = () => (state ||= import('../../state.js').then(m => m.S || null, () => null));
-const nameOf = S => { const n = S && S.stats && S.stats.name; return n && n !== 'Unnamed' ? n : ''; };
+const nameOf = S => (S && S.stats && S.stats.name) || '';
 
 async function readJSON(url) {
   const res = await signedFetch(url, { cache: 'no-store', credentials: 'same-origin' });
@@ -259,7 +259,7 @@ function rowElement(row, rangeBytes, name) {
       try {
         const text = wordsOf(await read()), r = await inWords();
         if (!text) body.textContent = W.noWords; else if (r) r.draw(body, text); else body.textContent = text;
-        said.replaceWith(body);
+        if (said.parentNode) { said.after(body); said.remove(); }
       } catch (e) { said.textContent = unreadable(e); }
     })();
   };

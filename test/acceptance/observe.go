@@ -5,6 +5,8 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/acceptance"
@@ -17,6 +19,35 @@ var usageTables = []string{"turn_metrics", "subagent_metrics", "facility_usage"}
 // mount (mode=ro, query_only): the driver writes nothing there.
 type observer struct {
 	st *store.Store
+}
+
+// Re-resolve the path at each attempt. A restore can replace the slot's
+// database even when the configured filename stays the same.
+func (t target) openObserver() (observer, error) {
+	db, err := filepath.EvalSymlinks(t.configuredDB)
+	if err != nil {
+		return observer{}, err
+	}
+	if db != t.dbPath || db == t.slotDir || !under(db, t.slotDir) {
+		return observer{}, &refusal{needAttemptDB, db}
+	}
+	before, err := os.Stat(db)
+	if err != nil {
+		return observer{}, err
+	}
+	if !before.Mode().IsRegular() {
+		return observer{}, &refusal{needAttemptDB, db}
+	}
+	st, err := store.OpenReadOnly(db)
+	if err != nil {
+		return observer{}, err
+	}
+	after, err := os.Stat(t.configuredDB)
+	if err != nil || !os.SameFile(before, after) {
+		st.Close()
+		return observer{}, &refusal{needAttemptDB, "database path changed during open"}
+	}
+	return observer{st}, nil
 }
 
 // alarmIDs is every armed alarm, so an attempt can tell the ones it set

@@ -37,7 +37,7 @@ func skipWhereRaceCannotRun(t *testing.T, goBin string) {
 		if raceProbe.err = os.WriteFile(main, []byte("package main\n\nfunc main() {}\n"), 0o600); raceProbe.err != nil {
 			return
 		}
-		cmd := exec.Command(goBin, "run", "-race", main)
+		cmd := exec.Command(goBin, "run", "-buildvcs=false", "-race", main)
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
 		raceProbe.out, raceProbe.err = string(out), err

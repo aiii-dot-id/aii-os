@@ -31,6 +31,8 @@ func (m RuntimeMode) String() string {
 }
 
 type modeState struct {
+	sendingContinuity   bool
+	continuityChanged   bool
 	mu                  sync.RWMutex
 	mode                RuntimeMode
 	since               time.Time
@@ -63,6 +65,7 @@ func (a *App) enterSafe(reason string) { a.enterSafeFor(0, reason) }
 
 func (a *App) enterSafeFor(t safeTrigger, detail string) {
 	reason := safeReason(t, detail)
+	h := hold.Hold{Reason: reason, Waiting: safePostures[t].degraded}
 	a.mode.mu.Lock()
 	first := a.mode.mode != ModeSafe
 	a.mode.mode = ModeSafe
@@ -73,13 +76,21 @@ func (a *App) enterSafeFor(t safeTrigger, detail string) {
 	if a.mode.reason == "" {
 		a.mode.reason, a.mode.trigger, a.mode.detail = reason, t, detail
 	}
+	if first {
+
+		if a.ledger != nil {
+			a.ledger.SetHold(h)
+		}
+		if a.store != nil {
+			a.store.SetHold(true, h)
+		}
+		if a.engine != nil {
+			a.engine.SetHold(h)
+		}
+	}
 	a.mode.mu.Unlock()
 	if !first {
 		return
-	}
-
-	if a.ledger != nil {
-		a.ledger.SetHold(hold.Hold{Reason: reason, Waiting: safePostures[t].degraded})
 	}
 
 	degraded := safePostures[t].degraded
@@ -98,12 +109,15 @@ func (a *App) enterSafeFor(t safeTrigger, detail string) {
 	f := a.facility
 	a.pluginMu.Unlock()
 	if f != nil {
-		f.Hold(safeHoldSentence(reason))
+		if stop := f.HoldStopping(safeHoldSentence(reason), stopsInSafe); stop != nil {
+			a.engines.start("SAFE's stop of the native plugins", stop)
+		}
 	}
 	a.pokePluginSweep()
 	if !degraded {
 		a.startSafeBeacon()
 	}
+	a.tellContinuity()
 }
 
 func (a *App) integrityLost(t safeTrigger, err error) { a.enterSafeFor(t, err.Error()) }
@@ -132,7 +146,14 @@ func (a *App) applySafeState(reason string) {
 
 func (a *App) witnessAttempt(failed error) {
 	a.mode.mu.Lock()
-	defer a.mode.mu.Unlock()
+	before, whyBefore := a.mode.mode, a.mode.witnessWhy
+	defer func() {
+		changed := a.mode.mode != before || (a.mode.mode == ModeDegradedWitness && a.mode.witnessWhy != whyBefore)
+		a.mode.mu.Unlock()
+		if changed {
+			a.tellContinuity()
+		}
+	}()
 	if a.mode.mode == ModeSafe {
 		return
 	}
@@ -211,9 +232,37 @@ func (a *App) sayHeldCauseCleared(words string) {
 		a.mode.cleared = words
 	}
 	a.mode.mu.Unlock()
-	if safe && a.dashboard != nil {
-		a.dashboard.BroadcastContinuity()
+	if safe {
+		a.tellContinuity()
 	}
+}
+
+func (a *App) tellContinuity() {
+	d := a.dashboard
+	if d == nil {
+		return
+	}
+	a.mode.mu.Lock()
+	if a.mode.sendingContinuity {
+		a.mode.continuityChanged = true
+		a.mode.mu.Unlock()
+		return
+	}
+	a.mode.sendingContinuity = true
+	a.mode.mu.Unlock()
+	a.runBackground(func() {
+		for {
+			d.BroadcastContinuity()
+			a.mode.mu.Lock()
+			if !a.mode.continuityChanged {
+				a.mode.sendingContinuity = false
+				a.mode.mu.Unlock()
+				return
+			}
+			a.mode.continuityChanged = false
+			a.mode.mu.Unlock()
+		}
+	})
 }
 
 func (a *App) heldCauseCleared() string {
@@ -231,7 +280,8 @@ func (a *App) Hold() (hold.Hold, bool) {
 	if a.mode.mode != ModeSafe {
 		return hold.Hold{}, false
 	}
-	return hold.Hold{Reason: a.mode.reason, Waiting: safePostures[a.mode.trigger].degraded}, true
+	p := safePostures[a.mode.trigger]
+	return hold.Hold{Reason: a.mode.reason, Waiting: p.degraded, Own: p.what}, true
 }
 
 func (a *App) whileHeld() string {

@@ -14,9 +14,10 @@ func TestTheWindowsFirstStartSaysItsCommandIsForPowerShell(t *testing.T) {
 	aii := filepath.Join(`C:\Program Files`, "AII OS", "aii.exe")
 	dir := filepath.Join(t.TempDir(), "John’s slot")
 	note := firstStartTokenNote(aii, dir)
-	want, _ := install.PowerShell.Command(aii, "dashboard-token", "-dir", dir)
-	if !strings.Contains(note, "run this in PowerShell:\n\n"+want+"\n") || !strings.HasPrefix(want, "& '") {
-		t.Fatalf("the note is not PowerShell's command, or does not name PowerShell:\n%s\nwant the line\n%s", note, want)
+	wantLink, _ := install.PowerShell.Command(aii, "dashboard-link", "-dir", dir)
+	wantTok, _ := install.PowerShell.Command(aii, "dashboard-token", "-dir", dir)
+	if !strings.Contains(note, "run this in PowerShell:\n\n"+wantLink+"\n") || !strings.Contains(note, wantTok) || !strings.HasPrefix(wantLink, "& '") {
+		t.Fatalf("the note is not PowerShell's link+token commands, or does not name PowerShell:\n%s\nwant\n%s\n%s", note, wantLink, wantTok)
 	}
 }
 

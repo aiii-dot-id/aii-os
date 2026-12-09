@@ -23,3 +23,15 @@ targets:
     dependencies:
       - framework: Mobile.xcframework
         embed: true
+  AIIOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Tests
+      - path: AIIOS/WakeRunner.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    scheme:
+      testTargets: [AIIOSTests]

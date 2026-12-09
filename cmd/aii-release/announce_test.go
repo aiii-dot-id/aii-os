@@ -10,7 +10,9 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt/packagetest"
 	"github.com/aiii-dot-id/aii-os/internal/plugincatalog"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
+	"time"
 )
 
 // verb runs one aii-release verb and returns its rc, stdout and stderr.
@@ -171,4 +173,150 @@ func TestWhatTheReleaseVerbsRenderTheHostAccepts(t *testing.T) {
 	if rc, _, stderr := verb(t, append([]string{"catalog-verify", "-catalog", catalog}, rootArgs...)...); rc == 0 || !strings.Contains(stderr, "is not beside the catalog") {
 		t.Fatalf("catalog-verify passed an announcement with no list: rc %d %s", rc, stderr)
 	}
+}
+
+// With a prepublished
+// successor listed as Current() before activation, default announcement verbs
+// (status-payload, catalog-payload, catalog-verify with no -platform-root)
+// publish and verify predecessor-signed status and catalog announcements while
+// refusing premature successor signatures; and after activation an explicit
+// -platform-root matching the shipped predecessor preserves single-key scope.
+func TestH61DefaultAnnouncementVerbsWithPrepublishedSuccessorBeforeActivation(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	makePair := func(tStart, tAct, tEnd time.Time) (*packagetest.Role, *packagetest.Role, *rootlist.List) {
+		t.Helper()
+		prev, err := packagetest.NewRole("aiii_platform_release_cli_prev_k1", packagetest.KeyTypePlatformRelease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev.Env.CreatedAt = tStart.Format(time.RFC3339)
+		prev.Env.NotBefore = tStart.Format(time.RFC3339)
+		prev.Env.ExpiresAt = tEnd.Format(time.RFC3339)
+
+		next, err := packagetest.NewRole("aiii_platform_release_cli_next_k2", packagetest.KeyTypePlatformRelease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.Env.CreatedAt = tStart.Format(time.RFC3339)
+		next.Env.NotBefore = tAct.Format(time.RFC3339)
+		next.Env.ExpiresAt = tEnd.Add(365 * 24 * time.Hour).Format(time.RFC3339)
+
+		prevRaw, _ := json.Marshal(prev.Env)
+		nextRaw, _ := json.Marshal(next.Env)
+		endorsement, err := prev.Sign(rootlist.ArtifactKindEndorsement, next.Env)
+		if err != nil {
+			t.Fatalf("endorse next: %v", err)
+		}
+		list, err := rootlist.Parse(packagetest.KeyTypePlatformRelease, []rootlist.Entry{
+			{Envelope: prevRaw},
+			{Envelope: nextRaw, Endorsement: endorsement},
+		})
+		if err != nil {
+			t.Fatalf("rootlist.Parse: %v", err)
+		}
+		return prev, next, list
+	}
+
+	t.Run("before_activation_default_flags_publish_and_verify_predecessor", func(t *testing.T) {
+		prev, next, list := makePair(now.Add(-2*time.Hour), now.Add(2*time.Hour), now.Add(24*time.Hour))
+		orig := loadPlatformTrust
+		loadPlatformTrust = func(path string) (*rootlist.List, *sigenvelope.PublicKeyEnvelope, error) {
+			if path == "" {
+				return list, nil, nil
+			}
+			env, err := packagefmt.LoadPinnedRoot(path)
+			return nil, env, err
+		}
+		t.Cleanup(func() { loadPlatformTrust = orig })
+
+		dir := t.TempDir()
+		write := func(name string, b []byte) string {
+			t.Helper()
+			p := filepath.Join(dir, name)
+			if err := os.WriteFile(p, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+
+		prevAsset := signed(t, prev, packagefmt.ArtifactKindHostRelease, `{"archive_hash":"`+strings.Repeat("b", 64)+`","version":"0.2.3","platform":"linux","arch":"amd64","source_rev":"abc"}`)
+		prevEp1, err := prev.SignRevocationStatus(1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextEp1, err := next.SignRevocationStatus(1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// status-payload with default (no -platform-root): accepts prev, refuses premature next.
+		rc, nextPayload, stderr := verb(t, "status-payload", "-file", packagetest.StatusFilePlatform,
+			"-current", write("prev-ep1.json", prevEp1), "-withdraw", write("prev-asset.sig", prevAsset))
+		if rc != 0 {
+			t.Fatalf("default status-payload (prev before activation) failed: rc=%d stderr=%s", rc, stderr)
+		}
+		if rc, _, _ := verb(t, "status-payload", "-file", packagetest.StatusFilePlatform,
+			"-current", write("next-ep1.json", nextEp1)); rc == 0 {
+			t.Fatal("default status-payload accepted premature successor before activation")
+		}
+
+		prevEp2 := signed(t, prev, packagefmt.ArtifactKindRevocationStatus, nextPayload)
+		block, _ := json.MarshalIndent(plugincatalog.Index{Version: 1, Generated: "2026-10-01T00:00:00Z", MustUnderstand: []string{"compat", "host_line"}}, "", "  ")
+		catalog := write("aiios-plugins-0.2.md", []byte("# Catalog\n\n```json\n"+string(block)+"\n```\n"))
+		write(filepath.Base(plugincatalog.PublishedBeside(catalog, packagetest.StatusFilePlatform)), prevEp2)
+
+		// catalog-payload with default (no -platform-root): reads prev ep2 beside catalog.
+		rc, catPayload, stderr := verb(t, "catalog-payload", "-catalog", catalog, "-host-release", "0.2.3",
+			"-generated", now.Format(time.RFC3339))
+		if rc != 0 {
+			t.Fatalf("default catalog-payload (prev before activation) failed: rc=%d stderr=%s", rc, stderr)
+		}
+
+		// catalog-verify with default (no -platform-root): verifies prev-signed catalog + status, refuses premature next-signed catalog.
+		write("aiios-plugins-0.2.md.sig", signed(t, prev, plugincatalog.ArtifactKindPluginCatalog, catPayload))
+		if rc, out, stderr := verb(t, "catalog-verify", "-catalog", catalog); rc != 0 || !strings.Contains(out, "VERIFIED") {
+			t.Fatalf("default catalog-verify refused valid predecessor announcement before activation: rc=%d out=%s stderr=%s", rc, out, stderr)
+		}
+		write("aiios-plugins-0.2.md.sig", signed(t, next, plugincatalog.ArtifactKindPluginCatalog, catPayload))
+		if rc, _, _ := verb(t, "catalog-verify", "-catalog", catalog); rc == 0 {
+			t.Fatal("default catalog-verify accepted premature successor-signed catalog before activation")
+		}
+	})
+
+	t.Run("after_activation_explicit_predecessor_pin_keeps_single_key_scope", func(t *testing.T) {
+		prev, next, list := makePair(now.Add(-4*time.Hour), now.Add(-1*time.Hour), now.Add(24*time.Hour))
+		orig := loadPlatformTrust
+		loadPlatformTrust = func(path string) (*rootlist.List, *sigenvelope.PublicKeyEnvelope, error) {
+			if path == "" {
+				return list, nil, nil
+			}
+			env, err := packagefmt.LoadPinnedRoot(path)
+			return nil, env, err
+		}
+		t.Cleanup(func() { loadPlatformTrust = orig })
+
+		dir := t.TempDir()
+		prevRootPath := writeRoot(t, dir, "prev-root.json", prev)
+		prevEp1, _ := prev.SignRevocationStatus(1, nil)
+		nextEp1, _ := next.SignRevocationStatus(1, nil)
+		prevStatusPath := filepath.Join(dir, "prev-ep1.json")
+		nextStatusPath := filepath.Join(dir, "next-ep1.json")
+		_ = os.WriteFile(prevStatusPath, prevEp1, 0o644)
+		_ = os.WriteFile(nextStatusPath, nextEp1, 0o644)
+
+		// Explicit -platform-root matching shipped prev accepts prev and refuses next.
+		if rc, _, stderr := verb(t, "status-payload", "-platform-root", prevRootPath, "-file", packagetest.StatusFilePlatform, "-current", prevStatusPath); rc != 0 {
+			t.Fatalf("explicit predecessor pin refused its own status after activation: rc=%d stderr=%s", rc, stderr)
+		}
+		if rc, _, _ := verb(t, "status-payload", "-platform-root", prevRootPath, "-file", packagetest.StatusFilePlatform, "-current", nextStatusPath); rc == 0 {
+			t.Fatal("explicit predecessor pin accepted successor status after activation")
+		}
+		// Default empty -platform-root after activation accepts next and refuses retired prev.
+		if rc, _, stderr := verb(t, "status-payload", "-file", packagetest.StatusFilePlatform, "-current", nextStatusPath); rc != 0 {
+			t.Fatalf("default root list refused active successor status after activation: rc=%d stderr=%s", rc, stderr)
+		}
+		if rc, _, _ := verb(t, "status-payload", "-file", packagetest.StatusFilePlatform, "-current", prevStatusPath); rc == 0 {
+			t.Fatal("default root list accepted retired predecessor status after activation")
+		}
+	})
 }

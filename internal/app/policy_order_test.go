@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
+	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
@@ -22,13 +24,15 @@ func TestAReloadOnItsWayCannotPutBackAGrantTheDoorTookAway(t *testing.T) {
 	}
 	a := New(cfg)
 	st := newAdmissionStore(t, t.TempDir())
+	a.store = st
+	setPlugins(a, []*pluginhost.ActivePlugin{{ID: plugin, Tier: packagefmt.TierT1, PublisherID: "kept.test"}})
 	opts, err := a.buildPluginOptions(st, tools.NewRegistry(t.TempDir(), nil, tools.Timeouts{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.pluginOpts = opts
 	a.live.Store(true)
-	binding := opts.Broker.Bind(plugin, packagefmt.TierT1, []string{"ring4.kv"})
+	binding := opts.Broker.BindRelease(plugin, packagefmt.TierT1, []string{"ring4.kv"}, broker.Release{PublisherID: "kept.test"})
 	defer binding.Close()
 	put := func() string {
 		t.Helper()

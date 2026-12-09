@@ -29,9 +29,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/untrusted"
 )
 
-// TestSDKPlanningPlugin boots the actual authored native package under a
-// disposable platform test root. No released package, identity or key changes.
-// Fixture records are host-written synthetic facts, not claims of model work.
 func TestSDKPlanningPlugin(t *testing.T) {
 	dir := os.Getenv("AII_PLANNING_PLUGIN")
 	if dir == "" {
@@ -76,7 +73,7 @@ func TestSDKPlanningPlugin(t *testing.T) {
 	child := func(id, parent string) {
 		t.Helper()
 		raw, _ := json.Marshal(map[string]any{"ws_id": id, "parent_work_session_id": parent, "depth": 1})
-		// Completed retained queue rows prove ancestry without scheduling work.
+
 		item := &store.WorkItem{Kind: store.SubagentWorkKind, State: "DONE", Payload: string(raw), DedupKey: id, Source: "identity"}
 		if _, ok, err := st.EnqueueWorkWithSessionBelowLimit(item, 50, id, store.SubagentDescription(id)); err != nil || !ok {
 			t.Fatalf("child %s: %v %v", id, ok, err)
@@ -248,9 +245,6 @@ func TestSDKPlanningPlugin(t *testing.T) {
 	})
 }
 
-// Drive the real registered handlers and asynchronous host calibration
-// delivery. The three events below are explicit synthetic measurements;
-// no model execution or authored task outcome is inferred from them.
 func planningCalibrationRoundTrip(t *testing.T, h *compatHost) {
 	t.Helper()
 	h.grant(t, "kv")
@@ -323,9 +317,10 @@ func planningCalibrationRoundTrip(t *testing.T, h *compatHost) {
 }
 
 type planningRef struct {
-	ID       string `json:"id"`
-	Sequence string `json:"sequence"`
-	SHA256   string `json:"sha256"`
+	Incarnation string `json:"incarnation"`
+	ID          string `json:"id"`
+	Sequence    string `json:"sequence"`
+	SHA256      string `json:"sha256"`
 }
 type planningReview struct {
 	WorkSession       string `json:"work_session_id"`
@@ -346,18 +341,18 @@ type planningReview struct {
 		Unknown          int `json:"unknown"`
 	} `json:"counts"`
 	Attempts []struct {
-		ID            string       `json:"id"`
-		WorkSession   string       `json:"work_session_id"`
-		ResultID      string       `json:"result_id"`
-		RequestRef    *planningRef `json:"request_ref"`
-		ResultRef     *planningRef `json:"result_ref"`
-		ResultExcerpt string       `json:"result_excerpt"`
-		ResultRecord  string       `json:"result_record"`
+		ID            string              `json:"id"`
+		WorkSession   string              `json:"work_session_id"`
+		ResultID      string              `json:"result_id"`
+		Outcome       interaction.Outcome `json:"outcome"`
+		RequestRef    *planningRef        `json:"request_ref"`
+		ResultRef     *planningRef        `json:"result_ref"`
+		ResultExcerpt string              `json:"result_excerpt"`
+		ResultRecord  string              `json:"result_record"`
 	} `json:"attempts"`
 	Evidence []store.MemoryEvidenceRef `json:"evidence"`
 }
 
-// Keep the manifest and every payload byte; add only disposable test trust.
 func planningPackageFixture(t *testing.T, dir string) compatBuild {
 	return planningPackageFixtureVersion(t, dir, "planning-t0.aiiospkg", "0.7.0")
 }
@@ -396,8 +391,7 @@ func planningPackageFixtureVersion(t *testing.T, dir, archive, version string) c
 			continue
 		}
 		if spec.Root == "" {
-			// The package's own root, <id>-<version>: the id is the
-			// package's word, not a copy in this tree.
+
 			spec.Root, _, _ = strings.Cut(h.Name, "/")
 		}
 		if h.Typeflag != tar.TypeReg || h.Size > 32<<20 || !strings.HasPrefix(h.Name, spec.Root+"/") {

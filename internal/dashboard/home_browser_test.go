@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -8,31 +6,24 @@ import (
 	"testing"
 )
 
-// homeStyles are the stylesheets the conversation's head and its reply box
-// depend on: the note, the question, the box.
 var homeStyles = []string{"tokens/tokens.css", "views/home/home.css", "components/note/note.css", "components/ask/ask.css", "components/reply-box/reply-box.css", "components/button/button.css"}
 
-// runRealPage runs measureJS on the shipped page (runStatusMeasurement's
-// page) with the named stylesheets served as well.
 func runRealPage(t *testing.T, socketJS, measureJS string, styles []string) {
 	t.Helper()
 	page, modules := realPage(t, socketJS, measureJS, styles)
 	runPageInEnginesWithHeaders(t, page, modules, map[string]string{"Content-Security-Policy": uiCSP})
 }
 
-// runRealPageAtSize is runRealPage in a window of w by h.
 func runRealPageAtSize(t *testing.T, socketJS, measureJS string, styles []string, w, h int) {
 	t.Helper()
 	page, modules := realPage(t, socketJS, measureJS, styles)
 	runPageInEnginesAtSizeWithHeaders(t, page, modules, map[string]string{"Content-Security-Policy": uiCSP}, w, h)
 }
 
-// runPageInEnginesAtSizeWithHeaders is runPageInEnginesAtSize with headers
-// on every response, as runPageInEnginesWithHeaders sends them.
 func runPageInEnginesAtSizeWithHeaders(t *testing.T, page string, modules map[string][]byte, headers map[string]string, w, h int) {
 	t.Helper()
 
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -45,8 +36,6 @@ func runPageInEnginesAtSizeWithHeaders(t *testing.T, page string, modules map[st
 	}
 }
 
-// runRealPageServing is runRealPage with more paths served, such as the
-// record's pages (GET /record) a view reads.
 func runRealPageServing(t *testing.T, socketJS, measureJS string, styles []string, served map[string][]byte) {
 	t.Helper()
 	page, modules := realPage(t, socketJS, measureJS, styles)
@@ -85,15 +74,9 @@ func realPage(t *testing.T, socketJS, measureJS string, styles []string) (string
 	return page, modules
 }
 
-// A browser that last showed Home six days ago, at record entry 100, and
-// remembers no view: the page opens on Home.
 const sixDaysAgoJS = `try { localStorage.setItem('aii.lastSeenAt', String(Date.now() - 6 * 86400000 - 60000)); localStorage.setItem('aii.lastSeenSeq', '100'); localStorage.removeItem('aii.view'); } catch (e) {}
 `
 
-// A RELOAD IS THE SAME VISIT. What the page says of the last visit (About →
-// Between you, the note opening when it is new) must not change
-// when the page is reloaded, though this visit has already been kept for the
-// next. Coming to the page again is a new visit, and reads what this one kept.
 func TestAReloadIsTheSameVisit(t *testing.T) {
 	visit, err := os.ReadFile("static/shell/visit.js")
 	if err != nil {

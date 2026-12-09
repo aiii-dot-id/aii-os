@@ -32,6 +32,8 @@ type Wires struct {
 
 	Waiting func() bool
 
+	Anchoring func() bool
+
 	Store func() *store.Store
 
 	Capture func(ctx context.Context, tailDst string) (ledger.Capture, *store.Pin, error)
@@ -48,6 +50,8 @@ type Wires struct {
 
 	DisplayName func() string
 
+	SetSuccessorAside func(successorKeyFile []byte) (bool, error)
+
 	Go           func(func()) bool
 	UntilStopped func(context.Context) (context.Context, func())
 
@@ -56,7 +60,9 @@ type Wires struct {
 	StartLive  func() error
 	SwapToLive func()
 
-	DatabasePath func() string
+	Portable func() (map[string][]byte, error)
+
+	ApplyPortable func(ctx context.Context, members map[string][]byte) *dashboard.PortableRestored
 }
 
 type Seams struct {
@@ -69,6 +75,12 @@ type Seams struct {
 	SyncDir func(path string) error
 
 	KeyBackHolds func(secret []byte)
+
+	VolumeSpace func(path string) (freeBytes, allocUnit int64, volID string, err error)
+
+	SnapshotSpaceReserve *int64
+
+	OpenSnapshot func(src string, snapshotKey []byte, outDir string) ([]string, error)
 }
 
 type Runtime struct {
@@ -77,6 +89,12 @@ type Runtime struct {
 	maint maintenanceState
 
 	newMachine sync.Mutex
+
+	carriedMu       sync.Mutex
+	doorHolds       bool
+	readCarriedFile func(string) ([]byte, error)
+
+	recordHashes func(ledgerPath string, seqs []uint64) (map[uint64]string, error)
 }
 
 func New(w Wires) *Runtime {
@@ -225,6 +243,11 @@ func (r *Runtime) takeOnDemand(ctx context.Context, spaced bool, now time.Time) 
 	if err != nil {
 		r.recordPass(store.ContinuityStatus{Outcome: store.ContinuityFailed, OnDemand: true, Detail: err.Error()})
 		logsink.Error("maintenance.error", "a snapshot that was asked for FAILED (%v); older copies protected", err)
+		if errors.Is(err, ErrDataDirRedirected) {
+
+			r.alertRedirectedDataDir(err)
+			return publishedSnapshot{}, &snapshotRefusedAsRedirected{refusal: err}
+		}
 		return publishedSnapshot{}, fmt.Errorf("the snapshot was not kept: a step of it failed, and nothing was published. What you had before stands. Your operator is told what failed")
 	}
 	removed := pruneBackups(dir, MaintenanceKeep(cfg.Maintenance))
@@ -286,6 +309,10 @@ func (r *Runtime) verifyKept(ctx context.Context, name string, spaced bool, now 
 			r.Alert("snapshot-proof-fault", fmt.Sprintf("%s could not be proved on this host: %v", target.Name, err))
 			return "", refuseContinuity("host", "%s was not judged: this host could not run the proof (%s). Nothing is known of it beyond what was: prove it again later, and your operator is told what stood in the way", target.Name, fault.What)
 		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+
+			return "", fmt.Errorf("%s proof interrupted: %w", target.Name, err)
+		}
 
 		proof := "restore"
 		var failed *ProofFailure
@@ -299,31 +326,57 @@ func (r *Runtime) verifyKept(ctx context.Context, name string, spaced bool, now 
 	return fmt.Sprintf("proved: %s holds you through record %d — every file matches its checksum, the chain verifies, and the record and your memory restored together in scratch, which was then removed", target.Name, target.Record), nil
 }
 
+func (r *Runtime) openSnapshot(src string, snapshotKey []byte, outDir string) ([]string, error) {
+	if r.OpenSnapshot != nil {
+		return r.OpenSnapshot(src, snapshotKey, outDir)
+	}
+	return escrow.OpenSnapshot(src, snapshotKey, outDir)
+}
+
 func (r *Runtime) proveKept(ctx context.Context, cfg Settings, dir string, k keptSnapshot) (retErr error) {
-	work, err := makeWorkingSet(dir, SnapshotWorkPrefix+"verify-*.tmp")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := r.snapshotLayout(cfg, dir)
+	if err != nil {
+		return &HostFault{What: "working set", Err: err}
+	}
+	var (
+		key     []byte
+		summary *escrow.SnapshotSummary
+	)
+	if k.Encrypted {
+		key, err = os.ReadFile(r.snapshotKeyPath(cfg))
+		if err != nil {
+			return &HostFault{What: "the snapshot key", Err: fmt.Errorf("it is encrypted and the snapshot key on this host does not read: %w", err)}
+		}
+		defer escrow.Wipe(key)
+		inspected, err := escrow.InspectSnapshot(filepath.Join(dir, k.Name), key)
+		if err != nil {
+			return proofFailed("opening", fmt.Errorf("it does not open: %w", err))
+		}
+		summary = &inspected
+	}
+
+	work, err := r.privateSnapshotWorkForProve(root, dir, k, summary)
 	if err != nil {
 		return &HostFault{What: "working set", Err: err}
 	}
 	defer func() {
-		if rmErr := os.RemoveAll(work); rmErr != nil {
-			logsink.Error("maintenance.error", "a proof's plaintext working set could not be removed: %v — it stands in %s until the next normal boot sweeps it", rmErr, dir)
-			r.Alert("snapshot-debris", "a snapshot proof could not remove its plaintext working set ("+rmErr.Error()+") — remove "+work+" by hand, or restart the identity")
-			if retErr == nil {
-				retErr = &HostFault{What: "working set removal", Err: rmErr}
-			}
+		if err := r.clearSnapshotWork(work); err != nil {
+			retErr = errors.Join(retErr, &HostFault{What: "working set removal", Err: err})
 		}
 	}()
 
 	set := filepath.Join(dir, k.Name)
 	var present []string
 	if k.Encrypted {
-		key, err := os.ReadFile(r.snapshotKeyPath(cfg))
-		if err != nil {
-			return &HostFault{What: "the snapshot key", Err: fmt.Errorf("it is encrypted and the snapshot key on this host does not read: %w", err)}
-		}
-		defer escrow.Wipe(key)
 		set = filepath.Join(work, "set")
-		if present, err = escrow.OpenSnapshot(filepath.Join(dir, k.Name), key, set); err != nil {
+		if present, err = r.openSnapshot(filepath.Join(dir, k.Name), key, set); err != nil {
+			var writeErr *escrow.LocalWriteError
+			if errors.As(err, &writeErr) {
+				return &HostFault{What: "working set", Err: err}
+			}
 			return proofFailed("opening", fmt.Errorf("it does not open: %w", err))
 		}
 	} else {
@@ -379,6 +432,10 @@ func filesUnder(root string) ([]string, error) {
 }
 
 func (r *Runtime) continuityRead(query string, now time.Time) (string, error) {
+	return r.continuityReadWith(query, now, snapshotStagingUnavailable)
+}
+
+func (r *Runtime) continuityReadWith(query string, now time.Time, stagingUnavailable bool) (string, error) {
 	cfg := r.w.Settings()
 	dir := r.BackupsDir(cfg)
 	kept, _ := keptSnapshots(dir)
@@ -390,7 +447,7 @@ func (r *Runtime) continuityRead(query string, now time.Time) (string, error) {
 	default:
 		for _, k := range kept {
 			if strings.EqualFold(k.Name, strings.TrimSpace(query)) {
-				return r.renderOneSnapshot(dir, k, now), nil
+				return r.renderOneSnapshotWith(dir, k, now, stagingUnavailable), nil
 			}
 		}
 		return "", fmt.Errorf("continuity reads whole, or one part: query=snapshots lists them, query=<a snapshot's name> reads that one. %q is neither", query)
@@ -405,9 +462,9 @@ func (r *Runtime) continuityRead(query string, now time.Time) (string, error) {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("snapshots: " + snapshotsLine(kept, now, MaintenanceKeep(cfg.Maintenance)) + "\n")
+	b.WriteString("snapshots: " + snapshotsLineWith(kept, now, MaintenanceKeep(cfg.Maintenance), stagingUnavailable) + "\n")
 	b.WriteString("last pass: " + lastPassLine(st, have, now) + "\n")
-	encryption, escrowLine := r.encryptionLines(cfg)
+	encryption, escrowLine := r.encryptionLinesWith(cfg, stagingUnavailable)
 	b.WriteString("encryption: " + encryption + "\n")
 	b.WriteString("escrow of your keys: " + escrowLine + "\n")
 	chain := r.w.BootChain()
@@ -415,15 +472,7 @@ func (r *Runtime) continuityRead(query string, now time.Time) (string, error) {
 		chain = "not walked by this boot"
 	}
 	b.WriteString("chain: " + chain + "\n")
-	if r.waiting() {
-		b.WriteString("next pass: none while this start waits for Ring 5; the start that completes makes them")
-	} else if r.w.Safe() {
-		b.WriteString("next pass: this boot is SAFE — it walks your chain each day and makes no snapshot")
-	} else if !MaintenanceEnabled(cfg.Maintenance) {
-		b.WriteString("next pass: none — your operator has switched the pass off on this host")
-	} else {
-		b.WriteString("next pass: " + nextPass(now) + "; work action=backup.take makes one now, backup.verify proves one")
-	}
+	b.WriteString(r.nextPassLine(now, cfg, stagingUnavailable))
 
 	for _, set := range setAsideSets(cfg) {
 		at, err := time.Parse(time.RFC3339, set.Record.SetAsideAt)
@@ -436,10 +485,39 @@ func (r *Runtime) continuityRead(query string, now time.Time) (string, error) {
 	return b.String(), nil
 }
 
+func (r *Runtime) nextPassLine(now time.Time, cfg Settings, stagingUnavailable bool) string {
+	if stagingUnavailable {
+		const unavailable = "snapshot capture (backup.take), verification (backup.verify), and adopting a kept snapshot are unavailable on iOS"
+		switch {
+		case r.waiting():
+			return "next pass: none while this start waits for Ring 5; " + unavailable
+		case r.w.Safe():
+			return "next pass: this boot is SAFE — it walks your chain each day and makes no snapshot; " + unavailable
+		case !MaintenanceEnabled(cfg.Maintenance):
+			return "next pass: none — your operator has switched the pass off on this host; " + unavailable
+		default:
+			return "next pass: " + nextPass(now) + " — runs database checks and housekeeping, then fails snapshot capture (recording FAILED and alerting your operator); " + unavailable
+		}
+	}
+	if r.waiting() {
+		return "next pass: none while this start waits for Ring 5; the start that completes makes them"
+	}
+	if r.w.Safe() {
+		return "next pass: this boot is SAFE — it walks your chain each day and makes no snapshot"
+	}
+	if !MaintenanceEnabled(cfg.Maintenance) {
+		return "next pass: none — your operator has switched the pass off on this host"
+	}
+	return "next pass: " + nextPass(now) + "; work action=backup.take makes one now, backup.verify proves one"
+}
+
 const RestoreSaidFor = 30 * 24 * time.Hour
 
-func snapshotsLine(kept []keptSnapshot, now time.Time, keep int) string {
+func snapshotsLineWith(kept []keptSnapshot, now time.Time, keep int, stagingUnavailable bool) string {
 	if len(kept) == 0 {
+		if stagingUnavailable {
+			return "none yet — snapshot capture (backup.take), verification (backup.verify), and adopting a kept snapshot are unavailable on iOS without a qualified private staging root"
+		}
 		return "none yet — the daily pass makes the first"
 	}
 	newest, oldest := kept[len(kept)-1], kept[0]
@@ -480,24 +558,29 @@ func lastPassLine(st store.ContinuityStatus, have bool, now time.Time) string {
 	return when + " — " + st.Outcome
 }
 
-func (r *Runtime) encryptionLines(cfg Settings) (encryption, escrowLine string) {
-	key, _, reason, _ := r.snapshotEncryption(cfg)
+func (r *Runtime) encryptionLinesWith(cfg Settings, stagingUnavailable bool) (encryption, escrowLine string) {
+
+	key, _, reason, _, checkedAt := r.snapshotEncryptionChecked(cfg)
 	escrow.Wipe(key)
 	if reason == "" {
 		line := "checked — a copy of your keys, sealed under your operator's passphrase, was opened and proved"
-		if raw, err := atomicfile.ReadFile(r.escrowReceiptPath(cfg)); err == nil {
-			var receipt escrow.Receipt
-			if json.Unmarshal(raw, &receipt) == nil && receipt.CheckedAt != "" {
-				line += " on " + receipt.CheckedAt
-			}
+		if checkedAt != "" {
+			line += " on " + checkedAt
+		}
+		if stagingUnavailable {
+			return "unavailable on iOS — no qualified private staging root (backup.take, backup.verify, and adopting a kept snapshot are unavailable)", line
 		}
 		return "on — each snapshot is encrypted before it can leave this host", line
 	}
-	return "off — " + store.UnencryptedForIdentity(reason), escrowStateFor(reason)
+	return "new snapshots paused — " + store.UnencryptedForIdentity(reason), escrowStateFor(reason)
 }
 
 func escrowStateFor(reason string) string {
 	switch reason {
+	case store.UnencryptedOriginalKeyMissing:
+		return "escrow coverage cannot be confirmed while the original snapshot key is missing"
+	case store.UnencryptedKeyHistoryUnknown:
+		return "escrow coverage cannot be confirmed because snapshot key history could not be established"
 	case store.UnencryptedNoEscrow, store.UnencryptedNoKey:
 		return "none checked"
 	case store.UnencryptedReceiptMismatch:
@@ -525,9 +608,12 @@ func renderSnapshotList(kept []keptSnapshot, now time.Time) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (r *Runtime) renderOneSnapshot(dir string, k keptSnapshot, now time.Time) string {
+func (r *Runtime) renderOneSnapshotWith(dir string, k keptSnapshot, now time.Time, stagingUnavailable bool) string {
 	head := fmt.Sprintf("%s — %s ago, through record %d", k.Name, RoundAge(now.Sub(k.at())), k.Record)
 	if k.Encrypted {
+		if stagingUnavailable {
+			return head + "; encrypted, so its receipt is inside it — backup.verify and adopting a kept snapshot are unavailable on iOS without a qualified private staging root"
+		}
 		return head + "; encrypted, so its receipt is inside it: work action=backup.verify id=" + k.Name + " opens it in scratch, proves it and removes the scratch"
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, k.Name, snapshotReceiptName))

@@ -2,12 +2,20 @@ import { sheet } from './sheet.js';
 import { door } from '../views.js';
 import W from '../strings/shell.js';
 
-let menu = null;
+let menuMod = null, menu = null, tries = 0, failed = false;
+const loadMenu = () => (menuMod ||= (tries ? import('./menu.js?retry=' + tries) : import('./menu.js'))
+  .catch(err => { menuMod = null; tries++; throw err; }));
 export function fetchMenu() {
-  menu ||= Promise.all([import('./menu.js'), sheet('shell/menu.css')]).then(([m]) => m, err => { menu = null; throw err; });
+  menu ||= Promise.all([loadMenu(), sheet('shell/menu.css')]).then(([m]) => {
+    if (failed) { failed = false; import('./part-failure.js').then(f => f.clearPartFailure('search'), () => {}); }
+    return m;
+  }, err => { menu = null; throw err; });
   return menu;
 }
-const notOpened = err => import('../recovery.js').then(r => r.partFailed(W.search, err), () => {});
+const notOpened = err => {
+  failed = true;
+  import('./part-failure.js').then(f => { if (failed) f.reportPartFailure('search', W.search, err); }, () => {});
+};
 const opened = act => { const holds = door(); return fetchMenu().then(m => { if (holds()) m[act](); }, notOpened); };
 export const openSearch = () => opened('openMenu');
 const openKeysList = () => opened('openKeys');

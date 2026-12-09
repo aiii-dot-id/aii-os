@@ -2,8 +2,10 @@ package plugincatalog
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
+	neturl "net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 	"github.com/aiii-dot-id/aii-os/internal/version"
 )
@@ -153,10 +156,46 @@ func LineOfCatalogFile(name string) (string, bool) {
 }
 
 func LineURL(url, line string) string {
-	if i := strings.LastIndexByte(url, '/'); i >= 0 {
-		return url[:i+1] + CatalogFileFor(line)
+	return beside(url, func(string) string { return CatalogFileFor(line) })
+}
+
+func sigURL(url string) string {
+	return beside(url, func(file string) string { return file + ".sig" })
+}
+
+func beside(raw string, named func(file string) string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		i := strings.LastIndexByte(raw, '/')
+		return raw[:i+1] + named(raw[i+1:])
 	}
-	return CatalogFileFor(line)
+	path := u.EscapedPath()
+	i := strings.LastIndexByte(path, '/')
+	escaped := path[:i+1] + named(path[i+1:])
+	if i < 0 {
+		escaped = "/" + named(path)
+	}
+	unescaped, err := neturl.PathUnescape(escaped)
+	if err != nil {
+		unescaped = escaped
+	}
+	v := *u
+	v.Path, v.RawPath, v.Fragment, v.RawFragment = unescaped, escaped, "", ""
+	return v.String()
+}
+
+func CheckURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" {
+		return errors.New("must be an https URL, or empty for the platform's own catalog")
+	}
+	if strings.Contains(raw, "#") {
+		return errors.New("must not hold a #fragment, which a server is never sent")
+	}
+	return nil
 }
 
 var DefaultCatalogURL = catalogHome + CatalogFileFor(OwnLine())
@@ -247,6 +286,14 @@ func SignedPayload(md []byte, hostRelease, generated string, statusEpochs map[st
 	if hostRelease == "" {
 		return nil, fmt.Errorf("catalog: an announcement names the newest release (host_release)")
 	}
+	if !version.ValidCut(hostRelease) {
+		return nil, fmt.Errorf("catalog: host_release %q does not match the cut version grammar", hostRelease)
+	}
+	for _, e := range cat.Plugins {
+		if !version.ValidCut(e.Version) {
+			return nil, fmt.Errorf("catalog: %s version %q does not match the cut version grammar", e.ID, e.Version)
+		}
+	}
 
 	line := HostLine(hostRelease)
 	if line != LegacyLine && line != "" && !slices.Contains(cat.MustUnderstand, "host_line") {
@@ -267,6 +314,18 @@ func LoadCatalog(dir string, platformRoot *sigenvelope.PublicKeyEnvelope) (*Inde
 }
 
 func LoadCatalogForLine(dir string, platformRoot *sigenvelope.PublicKeyEnvelope, line string) (*Index, error) {
+	return loadCatalogForLine(dir, nil, platformRoot, time.Time{}, line)
+}
+
+func LoadCatalogForLineAt(dir string, platformRoot *sigenvelope.PublicKeyEnvelope, line string, at time.Time) (*Index, error) {
+	return loadCatalogForLine(dir, nil, platformRoot, at, line)
+}
+
+func LoadCatalogForLineWithList(dir string, list *rootlist.List, line string, at time.Time) (*Index, error) {
+	return loadCatalogForLine(dir, list, nil, at, line)
+}
+
+func loadCatalogForLine(dir string, list *rootlist.List, platformRoot *sigenvelope.PublicKeyEnvelope, at time.Time, line string) (*Index, error) {
 	name := CatalogFileFor(line)
 	mdBytes, err := atomicfile.ReadFile(filepath.Join(dir, name))
 	if err != nil {
@@ -276,7 +335,7 @@ func LoadCatalogForLine(dir string, platformRoot *sigenvelope.PublicKeyEnvelope,
 	if err != nil {
 		return nil, fmt.Errorf("catalog: %s.sig: %w", name, err)
 	}
-	return ParseCatalogForLine(mdBytes, sigBytes, platformRoot, line)
+	return parseCatalogForLine(mdBytes, sigBytes, list, platformRoot, at, line)
 }
 
 func ParseCatalog(mdBytes, sigBytes []byte, platformRoot *sigenvelope.PublicKeyEnvelope) (*Index, error) {
@@ -284,10 +343,41 @@ func ParseCatalog(mdBytes, sigBytes []byte, platformRoot *sigenvelope.PublicKeyE
 }
 
 func ParseCatalogForLine(mdBytes, sigBytes []byte, platformRoot *sigenvelope.PublicKeyEnvelope, line string) (*Index, error) {
-	if platformRoot == nil {
-		return nil, fmt.Errorf("catalog: no platform_release root is pinned — the catalog cannot be verified (unverifiable is not unsigned)")
+	return parseCatalogForLine(mdBytes, sigBytes, nil, platformRoot, time.Time{}, line)
+}
+
+func ParseCatalogForLineAt(mdBytes, sigBytes []byte, platformRoot *sigenvelope.PublicKeyEnvelope, line string, at time.Time) (*Index, error) {
+	return parseCatalogForLine(mdBytes, sigBytes, nil, platformRoot, at, line)
+}
+
+func ParseCatalogForLineWithList(mdBytes, sigBytes []byte, list *rootlist.List, line string, at time.Time) (*Index, error) {
+	return parseCatalogForLine(mdBytes, sigBytes, list, nil, at, line)
+}
+
+func parseCatalogForLine(mdBytes, sigBytes []byte, list *rootlist.List, platformRoot *sigenvelope.PublicKeyEnvelope, at time.Time, line string) (*Index, error) {
+	if at.IsZero() {
+		at = time.Now()
 	}
-	payloadRaw, err := sigenvelope.VerifyPayload(sigBytes, platformRoot, ArtifactKindPluginCatalog, crypto.ProfileRoot)
+	var signer *sigenvelope.PublicKeyEnvelope
+	if list != nil {
+		r, ok := list.Signer(sigBytes)
+		if !ok {
+			return nil, fmt.Errorf("catalog signature REFUSED: signer is not in the pinned platform_release root list")
+		}
+		if !r.Covers(at) {
+			return nil, fmt.Errorf("catalog signature REFUSED: platform_release root %s does not cover %s (retired or outside validity window)", r.Env.KeyID, at.UTC().Format(time.RFC3339))
+		}
+		signer = r.Env
+	} else {
+		if platformRoot == nil {
+			return nil, fmt.Errorf("catalog: no platform_release root is pinned — the catalog cannot be verified (unverifiable is not unsigned)")
+		}
+		if err := packagefmt.ValidatePlatformReleaseRootAt(platformRoot, at); err != nil {
+			return nil, fmt.Errorf("catalog signature REFUSED: platform_release root invalid: %w", err)
+		}
+		signer = platformRoot
+	}
+	payloadRaw, err := sigenvelope.VerifyPayload(sigBytes, signer, ArtifactKindPluginCatalog, crypto.ProfileRoot)
 	if err != nil {
 		return nil, fmt.Errorf("catalog signature REFUSED: %w", err)
 	}
@@ -373,6 +463,9 @@ func (c *Index) validate() error {
 		if e.ID == "" || e.Version == "" {
 			return fmt.Errorf("catalog: an entry is missing id or version")
 		}
+		if !version.Valid(trimV(e.Version)) {
+			return fmt.Errorf("catalog: %s names non-SemVer version %q", e.ID, e.Version)
+		}
 		if seen[e.ID] {
 			return fmt.Errorf("catalog: %s appears twice", e.ID)
 		}
@@ -435,14 +528,26 @@ func (e CatalogEntry) SupportedBy(hostVersion string) (bool, string) {
 	if e.AiiosMinVersion == "" && e.AiiosMaxExclusiveVersion == "" {
 		return true, ""
 	}
-	if !packagefmt.ValidHostBound(hostVersion) {
+	if !packagefmt.ValidHostVersion(hostVersion) {
 		return false, "this host cannot read its own version, so whether this release runs on it cannot be decided"
 	}
-	if e.AiiosMinVersion != "" && packagefmt.CompareHostBounds(hostVersion, e.AiiosMinVersion) < 0 {
-		return false, "needs AII OS " + e.AiiosMinVersion + " or newer"
+	if e.AiiosMinVersion != "" {
+		cmp, ok := packagefmt.CompareHostToBound(hostVersion, e.AiiosMinVersion)
+		if !ok {
+			return false, "this host cannot read its own version, so whether this release runs on it cannot be decided"
+		}
+		if cmp < 0 {
+			return false, "needs AII OS " + e.AiiosMinVersion + " or newer"
+		}
 	}
-	if e.AiiosMaxExclusiveVersion != "" && packagefmt.CompareHostBounds(hostVersion, e.AiiosMaxExclusiveVersion) >= 0 {
-		return false, "needs AII OS below " + e.AiiosMaxExclusiveVersion
+	if e.AiiosMaxExclusiveVersion != "" {
+		cmp, ok := packagefmt.CompareHostToBound(hostVersion, e.AiiosMaxExclusiveVersion)
+		if !ok {
+			return false, "this host cannot read its own version, so whether this release runs on it cannot be decided"
+		}
+		if cmp >= 0 {
+			return false, "needs AII OS below " + e.AiiosMaxExclusiveVersion
+		}
 	}
 	return true, ""
 }

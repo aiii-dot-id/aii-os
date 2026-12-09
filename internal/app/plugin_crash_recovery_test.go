@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/helpertest"
 	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost/pluginhosttest"
@@ -19,14 +20,20 @@ import (
 
 func TestRealWorkerCeilingReachesTheCardAndTryAgainRestoresService(t *testing.T) {
 	dir := t.TempDir()
-	worker := filepath.Join(dir, "worker")
-	if runtime.GOOS == "windows" {
-		worker += ".exe"
+	worker, prebuilt, err := helpertest.Copy("aii-plugin-worker", dir)
+	if err != nil {
+		t.Fatalf("pre-built worker: %v", err)
 	}
-	build := exec.Command("go", "build", "-o", worker, "./cmd/aii-plugin-worker")
-	build.Dir = filepath.Join("..", "..")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build worker: %v %s", err, out)
+	if !prebuilt {
+		worker = filepath.Join(dir, "worker")
+		if runtime.GOOS == "windows" {
+			worker += ".exe"
+		}
+		build := exec.Command("go", "build", "-buildvcs=false", "-o", worker, "./cmd/aii-plugin-worker")
+		build.Dir = filepath.Join("..", "..")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build worker: %v %s", err, out)
+		}
 	}
 	const id = "org.example.crashproof"
 	pkg := buildResponderPkg(t, dir, id)

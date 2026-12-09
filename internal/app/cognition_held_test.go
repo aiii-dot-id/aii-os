@@ -18,6 +18,7 @@ var cognitionBounds = map[string][2]int{
 	"cognition.consolidate_spacing_seconds":   {2, 259_200},
 	"cognition.consolidate_batch":             {1, 200},
 	"cognition.consolidate_max_ops":           {2, 512},
+	"cognition.facility_max_output_tokens":    {1, 1_000_000},
 	"agency.outcome_window":                   {1, 1_000_000},
 	"agency.tool_outcome_min":                 {1, 1_000_000},
 	"agency.tool_outcome_window":              {1, 8_760},
@@ -48,8 +49,7 @@ var cognitionBounds = map[string][2]int{
 	"agency.continuation_wall_seconds":        {1, 86_400},
 	"agency.alarm_wall_seconds":               {1, 86_400},
 	"agency.harvest_wall_seconds":             {1, 86_400},
-	// The limits that joined the table with the per-model budgets
-	// (the table's largest for a count of the kind).
+
 	"agency.max_tool_rounds":             {1, 1_000_000},
 	"agency.max_tool_calls":              {1, 1_000_000_000},
 	"agency.subagent_max_tool_rounds":    {1, 1_000_000},
@@ -71,13 +71,15 @@ var cognitionBounds = map[string][2]int{
 	"plugins.context_providers":          {1, 64},
 	"plugins.context_timeout_ms":         {1, 60_000},
 	"record.tool_result_runes":           {1, 100_000},
-	// How a plugin's child is kept (plugin_child_bounds.go).
+
 	"plugins.runtime.stop_ms":            {1, 600_000},
 	"plugins.runtime.hand_over_ms":       {1, 3_600_000},
 	"plugins.runtime.session_control_ms": {1, 60_000},
 	"plugins.runtime.restart_attempts":   {1, 100},
-	// How far apart the update checks are: GitHub's 60 unauthenticated
-	// requests an hour shared by fifteen identities, and a day at most.
+
+	"plugins.runtime.disk_floor_percent": {1, 100},
+	"plugins.runtime.disk_floor_cap_mb":  {1, 1 << 20},
+
 	"updates.check_interval_minutes": {15, 1_440},
 }
 
@@ -104,9 +106,6 @@ func TestTheRhythmsBoundsAreTheOnesTheRulingStates(t *testing.T) {
 	}
 }
 
-// setDotted states v at a dotted key in a config.json being built, each
-// part but the last an object: a key of the table may sit deeper than one
-// section (plugins.runtime.stop_ms).
 func setDotted(file map[string]any, key string, v any) {
 	parts := strings.Split(key, ".")
 	m := file
@@ -121,8 +120,6 @@ func setDotted(file map[string]any, key string, v any) {
 	m[parts[len(parts)-1]] = v
 }
 
-// fileWith is a config.json that states one rhythm setting and nothing
-// else of the rhythm's.
 func fileWith(t *testing.T, key string, v any) string {
 	t.Helper()
 	file := map[string]any{"prompt": map[string]any{"recent_turns": 20}}
@@ -138,7 +135,6 @@ func fileWith(t *testing.T, key string, v any) string {
 	return path
 }
 
-// fileWithAlso is fileWith stating one more key of the same section.
 func fileWithAlso(t *testing.T, key string, v any, also string, w any) string {
 	t.Helper()
 	file := map[string]any{"prompt": map[string]any{"recent_turns": 20}}
@@ -155,11 +151,9 @@ func fileWithAlso(t *testing.T, key string, v any, also string, w any) string {
 	return path
 }
 
-// limitDefaults are the defaults of the rows that joined the table with the
-// per-model budgets, written out as cognitionDefaults are for the card's.
 var limitDefaults = map[string]int{
 	"agency.max_tool_rounds":             30,
-	"agency.max_tool_calls":              0, // no limit: unlimitedDefault
+	"agency.max_tool_calls":              0,
 	"agency.subagent_max_tool_rounds":    30,
 	"agency.subagent_max_tool_calls":     64,
 	"agency.subagent_max_legs":           4,
@@ -184,7 +178,7 @@ func TestAValueOutsideItsBoundsLoadsHeldToThemAndSaidAndTheDoorStillRefusesIt(t 
 			dflt = d
 		}
 		spacing := s.key == spacingSetting.key
-		// what the file states, and what is then in force
+
 		cases := map[int]int{hi + 1: hi}
 		if lo > 1 {
 			cases[lo-1] = lo
@@ -196,20 +190,16 @@ func TestAValueOutsideItsBoundsLoadsHeldToThemAndSaidAndTheDoorStillRefusesIt(t 
 			cases[-1] = dflt
 		}
 		if spacing {
-			cases[lo-1], cases[600] = dflt, dflt // at the seeded 600-second cadence a tick meets both
+			cases[lo-1], cases[600] = dflt, dflt
 		}
 		if s.key == graceRoundsSetting.key {
-			// Under the seeded thirty rounds a grace of twenty-nine, and one
-			// over the most the row takes, leave no round for a checkpoint:
-			// each is held to the most that does, twenty-eight.
+
 			cases = map[int]int{hi + 1: 28, 29: 28}
 		}
 		for stated, force := range cases {
 			path := fileWith(t, s.key, stated)
 			if s.key == subRoundsSetting.key {
-				// A child's rounds are clamped to the resident's before they
-				// are held: lifted here, so the child's own bound is what
-				// holds it.
+
 				path = fileWithAlso(t, s.key, stated, "agency.max_tool_rounds", limits.Word)
 			}
 			before, _ := os.ReadFile(path)
@@ -256,18 +246,14 @@ func TestAValueOutsideItsBoundsLoadsHeldToThemAndSaidAndTheDoorStillRefusesIt(t 
 		}
 	}
 
-	// A value inside its bounds is read without a word.
 	quiet := logsink.CaptureForTest(t)
 	if cfg, err := ReadConfig(fileWith(t, "prompt.surfacing_max_chars", 600)); err != nil || cfg.cognitionHeld != nil || strings.Contains(quiet.String(), "config.decision") {
 		t.Errorf("a value at its floor was held or said: %v %v\n%s", err, cfg.cognitionHeld, quiet.String())
 	}
 
-	// What no bound stands in for is refused, as the loader always refused
-	// it: a value below zero and the two zeros, by their type; a value of
-	// the wrong JSON type; a key this build does not know.
 	for _, s := range cognitionSettings {
 		for _, stated := range []int{0, -1} {
-			if stated == 0 && s.zero || stated < 0 && (s.signed || stated >= s.min) { // below zero loads as the default where it always did, and -1 is a retries value
+			if stated == 0 && s.zero || stated < 0 && (s.signed || stated >= s.min) {
 				continue
 			}
 			var refusal *CognitionRefusal
@@ -345,8 +331,6 @@ func TestAReloadTakesAFileWithAValueOutsideItsBoundsAndTheCardSaysSoUntilTheFile
 		t.Fatalf("the note's bound is held at its floor and said: %d in force, the card says %q\n%s", now.Prompt.SurfacingMaxChars, held(), logs.String())
 	}
 
-	// The file put right by hand, then wrong again where the value in
-	// force does not move: the card follows the file both times.
 	edit(`{"recent_turns":20,"surfacing_max_chars":600}`, `{"consolidate_batch":7}`)
 	a.reloadConfig()
 	if said := held(); said != "" {
@@ -362,9 +346,6 @@ func TestAReloadTakesAFileWithAValueOutsideItsBoundsAndTheCardSaysSoUntilTheFile
 		t.Fatalf("what the loader held is in force now, and the reload said it waits for the next boot:\n%s", logs.String())
 	}
 
-	// A save through the door writes what is in force: the file no longer
-	// states 24, and neither does the card, before or after the reload
-	// that follows every save.
 	if _, err := a.applyConfigChange(map[string]any{"cognition.consolidate_batch": float64(9)}); err != nil {
 		t.Fatal(err)
 	}

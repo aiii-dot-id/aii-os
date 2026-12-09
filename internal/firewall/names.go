@@ -84,13 +84,52 @@ func (p *Policy) SteadyLook() *Policy {
 	return p.lookAs(true)
 }
 
+func (p *Policy) ExternalLook() *Policy {
+	if p.links != nil {
+		return p
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	rules := slices.Clone(p.rules)
+	if !p.boundaryLifted() {
+		rules = append(rules, p.beside...)
+	}
+	return &Policy{rules: rules, gone: slices.Clone(p.gone), links: &look{}, outerUnnamed: p.outerUnnamed, roots: slices.Clone(p.roots), rooted: p.rooted}
+}
+
 func (p *Policy) lookAs(steady bool) *Policy {
 	if p.links != nil {
 		return p
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return &Policy{rules: slices.Clone(p.rules), gone: slices.Clone(p.gone), links: &look{steady: steady}}
+	return &Policy{rules: slices.Clone(p.rules), gone: slices.Clone(p.gone), links: &look{steady: steady}, outerUnnamed: p.outerUnnamed}
+}
+
+func (p *Policy) LookWith(steady bool, extra []*Rule) *Policy {
+	if len(extra) == 0 {
+		return p.lookAs(steady)
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	rules := slices.Clone(p.rules)
+	ids, paths := map[string]bool{}, map[string]bool{}
+	for _, r := range rules {
+		ids[r.ID] = true
+		if r.Path != "" {
+			paths[r.Path] = true
+		}
+	}
+	for _, e := range extra {
+		if e == nil || e.Path == "" || (e.ID != "" && ids[e.ID]) || paths[e.Path] {
+			continue
+		}
+		c := *e
+		c.Except = slices.Clone(e.Except)
+		rules = append(rules, &c)
+		ids[c.ID], paths[c.Path] = true, true
+	}
+	return &Policy{rules: rules, gone: slices.Clone(p.gone), links: &look{steady: steady}, outerUnnamed: p.outerUnnamed}
 }
 
 func (p *Policy) inside() *inside {

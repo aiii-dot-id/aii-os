@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
@@ -63,13 +64,21 @@ func (a *App) bringTrustLists(ctx context.Context) (string, error) {
 		a.pokeTrust(len(wrote) > 0)
 		return "", nil
 	}
-	ownCatalog := !packagefmt.IsShippedRoot(roots.PlatformRelease)
+	isShippedPlatform := roots.PlatformReleaseList == packagefmt.ShippedPlatformReleaseRoots() ||
+		(roots.PlatformReleaseList == nil && packagefmt.IsShippedRoot(roots.PlatformRelease))
+	ownCatalog := !isShippedPlatform
+	now := time.Now().UTC()
 	for _, d := range packagefmt.RevocationDomains() {
 		want, ok := cat.Announced.StatusEpochs[d.RootKeyType]
 		if !ok {
 			continue
 		}
-		if pinned := pinnedFor(roots, d.RootKeyType); pinned != nil && !packagefmt.IsShippedRoot(pinned) != ownCatalog {
+		pinned := pinnedFor(roots, d.RootKeyType)
+		domainShipped := packagefmt.IsShippedRoot(pinned)
+		if d.RootKeyType == packagefmt.KeyTypePlatformRelease {
+			domainShipped = isShippedPlatform
+		}
+		if (pinned != nil || domainShipped) && !domainShipped != ownCatalog {
 			if ownCatalog {
 				notes = append(notes, fmt.Sprintf("%s is announced in the catalog signed with this machine's own platform release key (%s), and this machine keeps the platform's key for that list: the announcement does not speak for it, and it is not fetched.", listNames[d.RootKeyType], rootSettings[packagefmt.KeyTypePlatformRelease]))
 			} else {
@@ -77,7 +86,15 @@ func (a *App) bringTrustLists(ctx context.Context) (string, error) {
 			}
 			continue
 		}
-		held, have := roots.Revocation.Epoch(d.RootKeyType)
+		revView := roots.Revocation
+		if d.RootKeyType == packagefmt.KeyTypePlatformRelease && revView != nil {
+			var pinnedArg *sigenvelope.PublicKeyEnvelope
+			if roots.PlatformReleaseList == nil {
+				pinnedArg = roots.PlatformRelease
+			}
+			revView = revView.BindPlatformReleaseAt(roots.PlatformReleaseList, pinnedArg, now)
+		}
+		held, have := revView.Epoch(d.RootKeyType)
 		if have && held >= want {
 			continue
 		}

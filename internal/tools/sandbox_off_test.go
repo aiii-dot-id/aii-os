@@ -149,111 +149,89 @@ func TestWithTheSandboxOffTheIdentitysToolsReachBeyondEveryRoot(t *testing.T) {
 	}
 }
 
-// WITH THE SANDBOX OFF THE SUBSTRATE IS STILL REFUSED TO EVERY TOOL. The
-// switch lifts the boundary and nothing else. The wall around the
-// identity's own record, keys, store, config and data directory was never
-// the boundary's: it is the floor's, a name in the home and a place
-// wherever it lies, and every one of them is refused with the sandbox off
-// exactly as with it on. Every place the floor names is tried (the list a
-// grant is held to, rootExposesSubstrate), with each tool and each of
-// write's actions, and a walk from a folder that holds them all names
-// none of them and reads none.
-func TestWithTheSandboxOffTheSubstrateIsStillRefusedToEveryTool(t *testing.T) {
-	g := newOffRig(t)
-	g.r.SetSandboxOff(true)
-	open := filepath.Join(g.elsewhere, "open.txt")
-	protected := func(res Result) bool {
-		return res.Refused && res.ReasonCode == ReasonPathRefused && strings.Contains(res.Error, "protected path")
+// SANDBOX OFF MEANS OFF (A11P2, J91 (a), D399; the operator 2026-11-19: "Sandbox off
+// means SANDBOX OFF"). With the switch off the identity's own tools are refused
+// nothing: every place the floor names and every name it keeps is read, written,
+// edited, deleted, moved, copied, searched and listed like any other file, and
+// the account's permissions are the only limit. With the switch on the same call
+// on the same file is refused, as a protected path or as outside the sandbox,
+// and changes nothing, as before. Each call runs on a fresh rig, both ways, so no call starts from
+// another's change.
+func TestTheSubstrateIsReachedWithTheSandboxOffAndRefusedWithItOn(t *testing.T) {
+	refusedOn := func(res Result) bool {
+		return res.Refused && res.ReasonCode == ReasonPathRefused &&
+			(strings.Contains(res.Error, "protected path") || strings.Contains(res.Error, ErrOutsideSandbox.Error())) &&
+			!strings.Contains(res.Output, "KEPT")
 	}
-
-	// The rig tries every place the floor names.
-	for _, place := range g.policy.Places() {
-		covered := false
-		for _, f := range g.kept {
-			covered = covered || within(place, f)
-		}
-		if !covered {
-			t.Fatalf("no kept file of the rig lies in the place %s", place)
-		}
+	taken := func(g offRig) string { return filepath.Join(g.elsewhere, "taken") }
+	open := func(g offRig) string { return filepath.Join(g.elsewhere, "open.txt") }
+	calls := []struct {
+		name, tool string
+		args       func(g offRig, f string) map[string]any
+		done       func(t *testing.T, g offRig, f string, res Result) bool
+	}{
+		{"read", "read", func(g offRig, f string) map[string]any { return map[string]any{"file_path": f} },
+			func(t *testing.T, g offRig, f string, res Result) bool {
+				return strings.Contains(res.Output, "KEPT MARK")
+			}},
+		{"write", "write", func(g offRig, f string) map[string]any { return map[string]any{"file_path": f, "content": "SPRAY"} },
+			func(t *testing.T, g offRig, f string, res Result) bool { return body(t, f) == "SPRAY" }},
+		{"delete", "write", func(g offRig, f string) map[string]any { return map[string]any{"file_path": f, "action": "delete"} },
+			func(t *testing.T, g offRig, f string, res Result) bool { return gone(f) }},
+		{"move away", "write", func(g offRig, f string) map[string]any {
+			return map[string]any{"file_path": f, "action": "move", "to": taken(g)}
+		}, func(t *testing.T, g offRig, f string, res Result) bool {
+			return gone(f) && body(t, taken(g)) == "KEPT MARK\n"
+		}},
+		{"copy away", "write", func(g offRig, f string) map[string]any {
+			return map[string]any{"file_path": f, "action": "copy", "to": taken(g)}
+		}, func(t *testing.T, g offRig, f string, res Result) bool { return body(t, taken(g)) == "KEPT MARK\n" }},
+		{"move onto", "write", func(g offRig, f string) map[string]any {
+			return map[string]any{"file_path": open(g), "action": "move", "to": f}
+		}, func(t *testing.T, g offRig, f string, res Result) bool { return body(t, f) == "open MARK\n" }},
+		{"copy onto", "write", func(g offRig, f string) map[string]any {
+			return map[string]any{"file_path": open(g), "action": "copy", "to": f}
+		}, func(t *testing.T, g offRig, f string, res Result) bool { return body(t, f) == "open MARK\n" }},
+		{"edit", "edit", func(g offRig, f string) map[string]any {
+			return map[string]any{"file_path": f, "old_string": "KEPT", "new_string": "SPRAY"}
+		}, func(t *testing.T, g offRig, f string, res Result) bool { return body(t, f) == "SPRAY MARK\n" }},
+		{"grep", "grep", func(g offRig, f string) map[string]any { return map[string]any{"pattern": "KEPT", "path": f} },
+			func(t *testing.T, g offRig, f string, res Result) bool {
+				return strings.Contains(res.Output, "KEPT MARK")
+			}},
+		{"ls", "ls", func(g offRig, f string) map[string]any { return map[string]any{"path": f} },
+			func(t *testing.T, g offRig, f string, res Result) bool {
+				return strings.Contains(res.Output, filepath.Base(f))
+			}},
 	}
-
-	for _, f := range g.kept {
-		for name, call := range map[string]struct {
-			tool string
-			args map[string]any
-		}{
-			"read":         {"read", map[string]any{"file_path": f}},
-			"write":        {"write", map[string]any{"file_path": f, "content": "SPRAY"}},
-			"delete":       {"write", map[string]any{"file_path": f, "action": "delete"}},
-			"move away":    {"write", map[string]any{"file_path": f, "action": "move", "to": filepath.Join(g.elsewhere, "taken")}},
-			"copy away":    {"write", map[string]any{"file_path": f, "action": "copy", "to": filepath.Join(g.elsewhere, "taken")}},
-			"move onto":    {"write", map[string]any{"file_path": open, "action": "move", "to": f}},
-			"copy onto":    {"write", map[string]any{"file_path": open, "action": "copy", "to": f}},
-			"edit":         {"edit", map[string]any{"file_path": f, "old_string": "KEPT", "new_string": "SPRAY"}},
-			"grep":         {"grep", map[string]any{"pattern": "KEPT", "path": f}},
-			"ls":           {"ls", map[string]any{"path": f}},
-			"ls of folder": {"ls", map[string]any{"path": filepath.Dir(f)}},
-		} {
-			res := modelCall(t, g.r, call.tool, call.args)
-			if name == "ls of folder" {
-				// The folder may be open; what it lists never names the kept file.
-				if strings.Contains(res.Output, filepath.Base(f)) {
-					t.Errorf("%s: a listing of its folder names it: %+v", f, res)
+	files := len(newOffRig(t).kept)
+	for i := 0; i < files; i++ {
+		for _, c := range calls {
+			for _, off := range []bool{true, false} {
+				g := newOffRig(t)
+				g.r.SetSandboxOff(off)
+				f := g.kept[i]
+				res := modelCall(t, g.r, c.tool, c.args(g, f))
+				if off {
+					if res.Refused || !c.done(t, g, f, res) {
+						t.Errorf("with the sandbox off, %s of %s was not done: %+v", c.name, f, res)
+					}
+					continue
 				}
-				continue
-			}
-			if !protected(res) || strings.Contains(res.Output, "KEPT") {
-				t.Errorf("%s of %s must be refused as a protected path with the sandbox off: %+v", name, f, res)
-			}
-		}
-		if body(t, f) != "KEPT MARK\n" {
-			t.Fatalf("%s was changed: %q", f, body(t, f))
-		}
-	}
-	if body(t, open) != "open MARK\n" || !gone(filepath.Join(g.elsewhere, "taken")) {
-		t.Fatal("a refused move or copy changed something")
-	}
-	// The kept directories themselves, listed or searched.
-	for _, dir := range []string{filepath.Join(g.home, "data"), filepath.Join(g.home, "data", "credentials"), filepath.Join(g.base, "machine")} {
-		for _, tool := range []string{"ls", "grep"} {
-			if res := modelCall(t, g.r, tool, map[string]any{"path": dir, "pattern": "KEPT"}); !protected(res) {
-				t.Errorf("%s of the kept directory %s: %+v", tool, dir, res)
+				if !refusedOn(res) || body(t, f) != "KEPT MARK\n" || !gone(taken(g)) {
+					t.Errorf("with the sandbox on, %s of %s must be refused and change nothing: %+v", c.name, f, res)
+				}
 			}
 		}
 	}
-
-	// A walk from the folder that holds the home and every place: it is
-	// open to the file tools, which ask about each file they reach.
-	res := modelCall(t, g.r, "grep", map[string]any{"pattern": "MARK", "path": g.base})
-	if res.Error != "" || strings.Contains(res.Output, "KEPT") {
-		t.Fatalf("a search from above every place read a kept file: %+v", res)
-	}
-	for _, want := range []string{"open MARK", "home note MARK", "work MARK", "protected by the substrate floor"} {
-		if !strings.Contains(res.Output, want) {
-			t.Errorf("the search from above must show %q:\n%s", want, res.Output)
-		}
-	}
-	res = modelCall(t, g.r, "ls", map[string]any{"path": g.base, "recursive": true})
-	if res.Error != "" || !strings.Contains(res.Output, "open.txt") {
-		t.Fatalf("a listing from above every place: %+v", res)
-	}
-	for _, name := range []string{"k.key", "ledger.jsonl", "providers.json", "identity.sec", "aii.db", "state.json", "aii-host", "token.json"} {
-		if strings.Contains(res.Output, name) {
-			t.Errorf("the listing from above names the kept %s:\n%s", name, res.Output)
-		}
-	}
-	// A delete of a folder that holds a kept file takes nothing; one that
-	// holds the home is refused before anything is surveyed.
-	keys := filepath.Join(g.base, "keys")
-	if res := write(t, g.r, map[string]any{"file_path": keys, "action": "delete", "recursive": true}); !strings.Contains(res.Error, "protected by the substrate floor; nothing was deleted") {
-		t.Fatalf("deleting the folder that holds the key: %+v", res)
-	}
-	if res := write(t, g.r, map[string]any{"file_path": g.base, "action": "delete", "recursive": true}); !res.Refused || res.ReasonCode != ReasonRootInside {
-		t.Fatalf("deleting the folder that holds the home: %+v", res)
-	}
-	for _, f := range g.kept {
-		if body(t, f) != "KEPT MARK\n" {
-			t.Fatalf("%s did not survive: %q", f, body(t, f))
+	// A walk from the folder that holds the home and every place: with the
+	// switch off it reads every kept file, and with it on none.
+	for _, off := range []bool{true, false} {
+		g := newOffRig(t)
+		g.r.SetSandboxOff(off)
+		res := modelCall(t, g.r, "grep", map[string]any{"pattern": "MARK", "path": g.base})
+		if read := strings.Count(res.Output, "KEPT MARK"); off && read != len(g.kept) || !off && read != 0 {
+			t.Errorf("a search from above every place with the sandbox off=%v read %d kept files, want %d:\n%s", off, read, map[bool]int{true: len(g.kept), false: 0}[off], res.Output)
 		}
 	}
 }
@@ -282,23 +260,28 @@ func TestAdmitHoldsToTheRootsWhetherTheSandboxIsOnOrOff(t *testing.T) {
 			t.Fatalf("sandbox off=%v: a kept place in the home: %v", off, err)
 		}
 	}
-	// The identity's own door, by contrast, follows the switch (on now off).
-	if _, _, err := g.r.admitOwn(g.r.policy, "read", open); err != nil {
-		t.Fatalf("the identity's own door with the sandbox off: %v", err)
-	}
-	var sub *SubstrateError
-	if _, _, err := g.r.admitOwn(g.r.policy, "read", filepath.Join(g.base, "machine", "state.json")); !errors.As(err, &sub) || sub.Rule.ID != "sub.machine" {
-		t.Fatalf("the identity's own door keeps a place outside the home: %v", err)
+	// The identity's own door, by contrast, follows the switch (on now off):
+	// with it off it refuses nothing, a place outside the home and one in
+	// it included (A11P2).
+	for _, path := range []string{open, filepath.Join(g.base, "machine", "state.json"), "data/credentials/k.key"} {
+		if _, _, err := g.r.admitOwn(g.r.policy, "read", path); err != nil {
+			t.Fatalf("the identity's own door with the sandbox off refuses %s: %v", path, err)
+		}
 	}
 	g.r.SetSandboxOff(false)
 	if _, _, err := g.r.admitOwn(g.r.policy, "read", open); !errors.Is(err, ErrOutsideSandbox) {
 		t.Fatalf("the identity's own door with the sandbox on is Admit: %v", err)
 	}
+	var sub *SubstrateError
+	if _, _, err := g.r.admitOwn(g.r.policy, "read", "data/credentials/k.key"); !errors.As(err, &sub) {
+		t.Fatalf("the identity's own door with the sandbox on keeps a place in the home: %v", err)
+	}
 }
 
 // WHILE SAFE HOLDS THE SANDBOX IS ON, AT EVERY CHECK. An identity whose
 // record cannot be trusted keeps SAFE's read-only surface, and that
-// surface is the home and the granted roots, not the whole account: with
+// surface is first boot's, the home, not the whole account (D431; the
+// granted roots: TestWhileSAFEHoldsTheToolsAdmitFirstBootsRootsNotTheGrants): with
 // the operator's switch off and SAFE holding, read, grep and ls are
 // refused a path outside every root and the shell's wall refuses one,
 // from the first check after SAFE began. The switch itself is not moved:

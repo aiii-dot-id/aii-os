@@ -17,7 +17,7 @@ func TestABeliefTrailCrossesTheWireWithBothMeasures(t *testing.T) {
 			ID:         "belief_anchor",
 			Statement:  "A check is worth nothing until it can say no.",
 			Ring:       2,
-			Confidence: 0.88,
+			Confidence: stated(0.88),
 			Recall:     &recall,
 			Fading:     true,
 		},
@@ -129,7 +129,10 @@ func TestABeliefTrailCrossesTheWireWithBothMeasures(t *testing.T) {
 		t.Errorf("a read count must cross as itself, got %v (present=%v) in %s", v, present, rawCounted)
 	}
 
-	if back.Belief.Recall == nil || *back.Belief.Recall != 0.15 || !back.Belief.Fading || back.Belief.Confidence != 0.88 {
+	if back.Belief.Recall == nil || *back.Belief.Recall != 0.15 || !back.Belief.Fading || back.Belief.Confidence == nil || *back.Belief.Confidence != 0.88 {
 		t.Fatalf("round trip lost the measures: %+v", back.Belief)
 	}
 }
+
+// stated is a confidence the record stated.
+func stated(v float64) *float64 { return &v }

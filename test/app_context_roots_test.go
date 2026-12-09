@@ -21,7 +21,9 @@ var appContextRoots = []appContextRoot{
 	{"lifecycle.go", "App.stop", 1, "a shutdown root: the lifetime is already cancelled when it runs"},
 	{"lifecycle.go", "App.closeLiveResources", 2, "teardown roots bounded by each plugin's own stop (ActivePlugin.StopBudget), serving Shutdown and a failed birth's teardown alike"},
 	// Boot before the lifetime runs anything.
-	{"boot.go", "App.startLive", 3, "boot roots: each step of the integrity ladder finishes or fails before the lifetime runs anything"},
+	{"boot.go", "App.restoreAndFindRecord", 1, "boot roots: each step of the integrity ladder finishes or fails before the lifetime runs anything"},
+	{"boot.go", "App.openStore", 1, "boot roots: each step of the integrity ladder finishes or fails before the lifetime runs anything"},
+	{"boot.go", "App.activateStore", 1, "boot roots: each step of the integrity ladder finishes or fails before the lifetime runs anything"},
 	// Record writers that must complete, whose caller carries no context.
 	{"grades.go", "App.gradeResult", 1, "a record writer that must complete: the grade was admitted, and the page's hook carries no ctx"},
 	{"interaction_record.go", "App.wireProjectInteractionRecorder", 1, "a record writer that must complete: the manifest is saved, and project.Manager's recorder carries no ctx"},

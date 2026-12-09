@@ -18,7 +18,8 @@ type MaintenanceConfig struct {
 }
 
 type Settings struct {
-	Maintenance MaintenanceConfig
+	PrivateDataDir string
+	Maintenance    MaintenanceConfig
 
 	Identity    Identity
 	Compression store.CompressionOptimization

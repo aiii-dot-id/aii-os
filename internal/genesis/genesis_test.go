@@ -154,10 +154,18 @@ func TestLoadRing0(t *testing.T) {
 func TestBirthValidation(t *testing.T) {
 	root, bundle, _ := mintTestRing0(t)
 
-	// Missing name
-	_, err := Birth(&BirthConfig{Ring0Bundle: bundle, Root: root.Env, KeyPath: "k", LedgerPath: "l", DBPath: "d"})
-	if err == nil {
-		t.Error("should fail with empty name")
+	// NO NAME IS A VALID BIRTH: fresh paths, not the relative ones beside, so nothing is
+	// minted in the package directory; the record's first event is the
+	// birth, and it carries no name member.
+	dir := t.TempDir()
+	res, err := Birth(&BirthConfig{Ring0Bundle: bundle, Root: root.Env,
+		KeyPath: filepath.Join(dir, "identity.sec"), LedgerPath: filepath.Join(dir, "ledger.jsonl"), DBPath: filepath.Join(dir, "aii.db")})
+	if err != nil {
+		t.Fatalf("a birth with no name: %v", err)
+	}
+	res.Ledger.Close()
+	if res.BirthEvent.Seq != 1 || res.BirthEvent.Type != ledger.EventRing0Genesis || bytes.Contains(res.BirthEvent.Payload, []byte(`"name":`)) {
+		t.Errorf("a birth with no name: first event %d %s, payload carries a name member: %v", res.BirthEvent.Seq, res.BirthEvent.Type, bytes.Contains(res.BirthEvent.Payload, []byte(`"name":`)))
 	}
 
 	// Missing Ring 0 bundle.

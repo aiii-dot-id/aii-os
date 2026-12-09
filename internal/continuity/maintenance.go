@@ -82,6 +82,10 @@ type maintenanceState struct {
 }
 
 func (r *Runtime) runMaintenance(ctx context.Context) {
+	r.runMaintenanceWith(ctx, snapshotRootAccess)
+}
+
+func (r *Runtime) runMaintenanceWith(ctx context.Context, checkAccess func(string) (bool, error)) {
 
 	r.maint.mu.Lock()
 	defer r.maint.mu.Unlock()
@@ -139,7 +143,7 @@ func (r *Runtime) runMaintenance(ctx context.Context) {
 		return
 	}
 
-	made, err := r.takeSnapshot(ctx, cfg, dir, false)
+	made, err := r.takeSnapshotWith(ctx, cfg, dir, false, checkAccess)
 	if err != nil {
 		r.Alert("backup", err.Error())
 		logsink.Error("maintenance.error", "chain/copy FAILED (%v); %s; older copies protected (%.1fs)", err, dbNote, time.Since(start).Seconds())
@@ -175,23 +179,48 @@ type publishedSnapshot struct {
 	Unencrypted string
 }
 
-func (r *Runtime) takeSnapshot(ctx context.Context, cfg Settings, dir string, onDemand bool) (publishedSnapshot, error) {
+func (r *Runtime) takeSnapshot(ctx context.Context, cfg Settings, dir string, onDemand bool) (made publishedSnapshot, retErr error) {
+	return r.takeSnapshotWith(ctx, cfg, dir, onDemand, snapshotRootAccess)
+}
+
+func (r *Runtime) prepareSnapshotCapture(cfg Settings, dir string, checkAccess func(string) (bool, error)) (key []byte, recipient, tmp string, err error) {
+	root, err := r.snapshotLayoutWith(cfg, dir, checkAccess)
+	if err != nil {
+		return nil, "", "", err
+	}
+
+	if why, err := retainedBackupRefused(dir); err != nil {
+		return nil, "", "", fmt.Errorf("no new snapshot: %w", err)
+	} else if why != "" {
+		return nil, "", "", fmt.Errorf("no new snapshot: %s", why)
+	}
+	key, recipient, _, whyNot := r.snapshotEncryption(cfg)
+	if whyNot != "" {
+		return nil, "", "", fmt.Errorf("no new snapshot: %s", whyNot)
+	}
+	tmp, err = r.privateSnapshotWorkForCapture(cfg, root, dir)
+	if err != nil {
+		escrow.Wipe(key)
+		return nil, "", "", err
+	}
+	return key, recipient, tmp, nil
+}
+
+func (r *Runtime) takeSnapshotWith(ctx context.Context, cfg Settings, dir string, onDemand bool, checkAccess func(string) (bool, error)) (made publishedSnapshot, retErr error) {
 	none := func(err error) (publishedSnapshot, error) { return publishedSnapshot{}, err }
+	key, recipient, tmp, err := r.prepareSnapshotCapture(cfg, dir, checkAccess)
+	if err != nil {
+		return none(err)
+	}
+	defer escrow.Wipe(key)
+	defer func() {
+		if tmp != "" {
+			retErr = errors.Join(retErr, r.clearSnapshotWork(tmp))
+		}
+	}()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return none(fmt.Errorf("backups dir: %w", err))
 	}
-
-	tmp, err := os.MkdirTemp(dir, SnapshotWorkPrefix+"*.tmp")
-	if err != nil {
-		return none(fmt.Errorf("copy: %w", err))
-	}
-
-	defer func() {
-		if rmErr := os.RemoveAll(tmp); rmErr != nil {
-			logsink.Error("maintenance.error", "the pass's plaintext working set could not be removed: %v — it stands in %s until the next normal boot sweeps it", rmErr, dir)
-			r.Alert("snapshot-debris", "a snapshot pass could not remove its plaintext working set ("+rmErr.Error()+") — remove "+tmp+" by hand, or restart the identity")
-		}
-	}()
 
 	srcDir := filepath.Dir(r.w.Active(cfg.Identity).LedgerPath)
 	tailRaw, tailErr := atomicfile.ReadFile(witness.TailPath(srcDir))
@@ -227,23 +256,11 @@ func (r *Runtime) takeSnapshot(ctx context.Context, cfg Settings, dir string, on
 		}
 		names = append(names, n)
 	}
-
-	if keys, err := os.ReadDir(witness.WitnessKeysDir(srcDir)); err == nil {
-		sub := filepath.Join(tmp, witness.WitnessKeysDirName)
-		if err := os.MkdirAll(sub, 0o700); err != nil {
-			return none(fmt.Errorf("copy witness keys: %w", err))
-		}
-		for _, e := range keys {
-			n := e.Name()
-			if e.IsDir() || strings.HasPrefix(n, ".") || !strings.HasSuffix(n, ".json") {
-				continue
-			}
-			if err := copyFile(filepath.Join(srcDir, witness.WitnessKeysDirName, n), filepath.Join(sub, n)); err != nil {
-				return none(fmt.Errorf("copy witness key %s: %w", n, err))
-			}
-			names = append(names, witness.WitnessKeysDirName+"/"+n)
-		}
+	keys, err := copyWitnessKeys(srcDir, tmp)
+	if err != nil {
+		return none(err)
 	}
+	names = append(names, keys...)
 
 	if tailErr == nil {
 		if err := writeFileDurably(filepath.Join(tmp, witness.TailFileName), tailRaw); err != nil {
@@ -274,6 +291,12 @@ func (r *Runtime) takeSnapshot(ctx context.Context, cfg Settings, dir string, on
 		return none(fmt.Errorf("the captured %s: %w", witness.AbandonedDirName, err))
 	}
 
+	portable, err := r.writePortable(tmp)
+	if err != nil {
+		return none(err)
+	}
+	names = append(names, portable...)
+
 	receipt := snapshotReceipt{
 		Identity:   r.w.DoorKey().Fingerprint(),
 		CapturedAt: stamp.Format(time.RFC3339),
@@ -299,73 +322,53 @@ func (r *Runtime) takeSnapshot(ctx context.Context, cfg Settings, dir string, on
 	name := fmt.Sprintf("ledger-%s-seq%d", stamp.Format("20060102T150405Z"), at.LastSeq)
 	if onDemand {
 		name += onDemandMark
-
-		for _, taken := range []string{name, name + escrow.SnapshotSuffix} {
-			if _, err := os.Lstat(filepath.Join(dir, taken)); err == nil {
-				aside, err := os.MkdirTemp(dir, SnapshotWorkPrefix+"replaced-*.tmp")
-				if err != nil {
-					return none(fmt.Errorf("publish: %w", err))
-				}
-				defer os.RemoveAll(aside)
-				if err := os.Rename(filepath.Join(dir, taken), filepath.Join(aside, taken)); err != nil {
-					return none(fmt.Errorf("publish: %w", err))
-				}
-			}
-		}
 	}
 
-	key, recipient, reason, whyNot := r.snapshotEncryption(cfg)
-	if whyNot != "" {
-
-		if reason != store.UnencryptedNoEscrow {
-			r.Alert("snapshot-unencrypted", "today's snapshot is NOT encrypted: "+whyNot)
-		} else {
-			r.sayNoLongerEncrypted(dir, name)
-		}
-
-		if err := r.syncTree(tmp); err != nil {
-			return none(fmt.Errorf("publish: %w", err))
-		}
-		if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
-			return none(fmt.Errorf("publish: %w", err))
-		}
-	} else {
-		defer escrow.Wipe(key)
-		members := append(append([]string{}, names...), SnapshotSums, escrow.SumsSigName)
-		sealed, err := os.CreateTemp(dir, SnapshotWorkPrefix+"*"+escrow.SnapshotSuffix+".tmp")
+	members := append(append([]string{}, names...), SnapshotSums, escrow.SumsSigName)
+	sealed, err := os.CreateTemp(dir, SnapshotWorkPrefix+"*"+escrow.SnapshotSuffix+".tmp")
+	if err != nil {
+		return none(fmt.Errorf("encrypt: %w", err))
+	}
+	sealedPath := sealed.Name()
+	sealed.Close()
+	os.Remove(sealedPath)
+	defer os.Remove(sealedPath)
+	if err := escrow.EncryptSnapshot(tmp, members, recipient, sealedPath); err != nil {
+		return none(fmt.Errorf("encrypt — not published: %w", err))
+	}
+	r.snapshotStep("encrypted:" + sealedPath)
+	for _, n := range []string{SnapshotSums, escrow.SumsSigName} {
+		raw, err := os.ReadFile(filepath.Join(tmp, n))
 		if err != nil {
-			return none(fmt.Errorf("encrypt: %w", err))
-		}
-		sealedPath := sealed.Name()
-		sealed.Close()
-		os.Remove(sealedPath)
-		defer os.Remove(sealedPath)
-		if err := escrow.EncryptSnapshot(tmp, members, recipient, sealedPath); err != nil {
 			return none(fmt.Errorf("encrypt — not published: %w", err))
 		}
-		r.snapshotStep("encrypted:" + sealedPath)
-		for _, n := range []string{SnapshotSums, escrow.SumsSigName} {
-			raw, err := os.ReadFile(filepath.Join(tmp, n))
-			if err != nil {
-				return none(fmt.Errorf("encrypt — not published: %w", err))
-			}
-			h := sha256.Sum256(raw)
-			sums[n] = hex.EncodeToString(h[:])
-		}
-		if err := escrow.VerifySnapshot(sealedPath, key, members, sums); err != nil {
-			return none(fmt.Errorf("the encrypted snapshot does not verify — not published: %w", err))
-		}
-		name += escrow.SnapshotSuffix
-		if err := os.Rename(sealedPath, filepath.Join(dir, name)); err != nil {
-			return none(fmt.Errorf("publish: %w", err))
-		}
+		h := sha256.Sum256(raw)
+		sums[n] = hex.EncodeToString(h[:])
+	}
+	if err := escrow.VerifySnapshot(sealedPath, key, members, sums); err != nil {
+		return none(fmt.Errorf("the encrypted snapshot does not verify — not published: %w", err))
+	}
+
+	if closed, err := snapshotDestinationAccess(sealedPath); err != nil {
+		return none(fmt.Errorf("the encrypted snapshot's permissions could not be read — not published: %w", err))
+	} else if !closed {
+		return none(errors.New("the encrypted snapshot would be open to other accounts where it is written — not published"))
+	}
+
+	if err := r.clearSnapshotWork(tmp); err != nil {
+		return none(err)
+	}
+	tmp = ""
+	name += escrow.SnapshotSuffix
+	if err := os.Rename(sealedPath, filepath.Join(dir, name)); err != nil {
+		return none(fmt.Errorf("publish: %w", err))
 	}
 	if err := r.syncDir(dir); err != nil {
 		return none(fmt.Errorf("publish: %w", err))
 	}
 	logsink.Info("maintenance.end", "identity %s; captured at record %d with %d lived ticks, last turn %d",
 		receipt.Identity, at.LastSeq, facts.LifetimeTicks, facts.LastTurnSeq)
-	return publishedSnapshot{Name: name, Record: at.LastSeq, Encrypted: reason == "", Unencrypted: reason}, nil
+	return publishedSnapshot{Name: name, Record: at.LastSeq, Encrypted: true}, nil
 }
 
 func (r *Runtime) proveSnapshot(ctx context.Context, cfg Settings, dir string, want snapshotReceipt) error {
@@ -395,8 +398,15 @@ func (r *Runtime) proveSnapshotIn(ctx context.Context, cfg Settings, dir string,
 	if uint64(n) != want.LastSeq {
 		return proofFailed("chain", fmt.Errorf("copy does not verify — not published: the record copy holds %d records, captured at %d", n, want.LastSeq))
 	}
-	head, copied, err := store.InspectCopy(ctx, dbCopy)
+	head, copied, err := store.InspectCopy(ctx, dbCopy, scratch)
 	if err != nil {
+		var writeErr *store.ScratchWriteError
+		if errors.As(err, &writeErr) {
+			return &HostFault{What: "working set", Err: err}
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return proofFailed("database", fmt.Errorf("copy does not verify — not published: database: %w", err))
 	}
 	if head.Hash != want.LastHash {
@@ -407,6 +417,13 @@ func (r *Runtime) proveSnapshotIn(ctx context.Context, cfg Settings, dir string,
 	}
 	head, restored, err := store.ProveRestore(ctx, dbCopy, ledgerCopy, scratch, verified)
 	if err != nil {
+		var writeErr *store.ScratchWriteError
+		if errors.As(err, &writeErr) {
+			return &HostFault{What: "working set", Err: err}
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return proofFailed("restore", fmt.Errorf("copy does not restore — not published: %w", err))
 	}
 	if head.Hash != want.LastHash {
@@ -420,6 +437,57 @@ func (r *Runtime) proveSnapshotIn(ctx context.Context, cfg Settings, dir string,
 }
 
 const SnapshotDB = "aii.db"
+
+func copyWitnessKeys(srcDir, tmp string) ([]string, error) {
+	keys, err := os.ReadDir(witness.WitnessKeysDir(srcDir))
+	if err != nil {
+		return nil, nil
+	}
+	sub := filepath.Join(tmp, witness.WitnessKeysDirName)
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		return nil, fmt.Errorf("copy witness keys: %w", err)
+	}
+	var names []string
+	for _, e := range keys {
+		n := e.Name()
+		if e.IsDir() || strings.HasPrefix(n, ".") || !strings.HasSuffix(n, ".json") {
+			continue
+		}
+		if err := copyFile(filepath.Join(srcDir, witness.WitnessKeysDirName, n), filepath.Join(sub, n)); err != nil {
+			return nil, fmt.Errorf("copy witness key %s: %w", n, err)
+		}
+		names = append(names, witness.WitnessKeysDirName+"/"+n)
+	}
+	return names, nil
+}
+
+func (r *Runtime) writePortable(tmp string) ([]string, error) {
+	if r.w.Portable == nil {
+		return nil, nil
+	}
+	members, err := r.w.Portable()
+	if err != nil {
+		logsink.Warn("snapshot.error", "this snapshot carries no portable settings or plugin list: %v", err)
+		return nil, nil
+	}
+	var names []string
+	for _, n := range []string{SnapshotSettings, SnapshotPlugins} {
+		data, ok := members[n]
+		if !ok {
+			continue
+		}
+		if err := writeFileDurably(filepath.Join(tmp, n), data); err != nil {
+			return nil, fmt.Errorf("write %s: %w", n, err)
+		}
+		names = append(names, n)
+	}
+	return names, nil
+}
+
+const (
+	SnapshotSettings = "settings.json"
+	SnapshotPlugins  = "plugins.json"
+)
 
 const snapshotReceiptName = "RECEIPT.json"
 
@@ -438,18 +506,6 @@ func writeReceipt(dir string, r snapshotReceipt) error {
 		return err
 	}
 	return writeFileDurably(filepath.Join(dir, snapshotReceiptName), append(raw, '\n'))
-}
-
-func (r *Runtime) syncTree(root string) error {
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return r.syncDir(path)
-		}
-		return nil
-	})
 }
 
 func writeFileDurably(path string, data []byte) error {
@@ -584,40 +640,6 @@ var backupSeqRe = regexp.MustCompile(`^ledger-([0-9]{8}T[0-9]{6}Z)-seq([0-9]+)(`
 
 const onDemandMark = "-ondemand"
 
-func (r *Runtime) sayNoLongerEncrypted(dir, today string) {
-	kept, _ := keptSnapshots(dir)
-	var last keptSnapshot
-	for _, k := range kept {
-		if k.Encrypted {
-			last = k
-		}
-	}
-	if last.Name == "" {
-		return
-	}
-	detail := "this identity's snapshots were encrypted and are not any more: " + today + " is being written in the clear, because no checked recovery copy of the snapshot key is recorded on this machine. The last encrypted one is " + last.Name + ". Anything that copies the backups folder off this machine now copies the whole record unencrypted. Check your escrow file in Settings → Backups to encrypt again"
-	logsink.Error("maintenance.error", "ALERT (snapshots-no-longer-encrypted): %s", detail)
-	if r.w.Store() == nil {
-		return
-	}
-	said, err := r.w.Store().OutboxIDsUnder(noLongerEncryptedNotice)
-	if err != nil {
-		logsink.Error("maintenance.error", "could not read the outbox (%v) — the log line above is the only record", err)
-		return
-	}
-	for _, id := range said {
-		if m := backupSeqRe.FindStringSubmatch(strings.TrimPrefix(id, noLongerEncryptedNotice)); m != nil && m[1] >= last.Stamp {
-			return
-		}
-	}
-	if _, err := r.w.Store().AddOutboxNoticeOnce(noLongerEncryptedNotice+last.Name, "operator", "",
-		"[maintenance] snapshots-no-longer-encrypted: "+detail, nil); err != nil {
-		logsink.Error("maintenance.error", "could not reach the outbox (%v) — the log line above is the only record", err)
-	}
-}
-
-const noLongerEncryptedNotice = "maint_snapshots-no-longer-encrypted_"
-
 type keptSnapshot struct {
 	Name      string
 	Stamp     string
@@ -715,21 +737,64 @@ const onDemandKeep = 1
 
 const SnapshotWorkPrefix = ".snapshot-"
 
+var snapshotWorkDirName = regexp.MustCompile(`^\.snapshot-(?:(?:verify|sign|seal)-)?[0-9]+\.tmp$`)
+var snapshotCipherWorkName = regexp.MustCompile(`^\.snapshot-[0-9]+` + regexp.QuoteMeta(escrow.SnapshotSuffix) + `\.tmp$`)
+
 func (r *Runtime) SweepSnapshotDebrisAtBoot(cfg Settings) {
+	r.sweepSnapshotDebrisAtBootWith(cfg, snapshotRootAccess, os.ReadDir)
+}
+
+func (r *Runtime) sweepSnapshotDebrisAtBootWith(cfg Settings, checkAccess func(string) (bool, error), readDir func(string) ([]os.DirEntry, error)) {
 	if r.w.Safe() {
 		return
 	}
 	dir := r.BackupsDir(cfg)
+
+	root, err := r.snapshotLayoutPaths(cfg, dir)
+	if err != nil {
+		logsink.Warn("maintenance.refusal", "skipped snapshot debris sweep because the storage layout could not be verified: %v", err)
+		r.alertRedirectedDataDir(err)
+		return
+	}
+	hasDebris, probeErr := hasSnapshotDebrisWith(root, dir, readDir)
+	if probeErr != nil {
+
+		logsink.Warn("maintenance.refusal", "skipped snapshot debris sweep because the storage directory could not be inspected: %v", probeErr)
+		return
+	}
+	if !hasDebris {
+		return
+	}
+	private, err := checkAccess(root)
+	if err != nil {
+		logsink.Warn("maintenance.refusal", "preserved interrupted snapshot work because the storage layout could not be verified: no private snapshot workspace: %v", err)
+		return
+	}
+	if !private {
+		logsink.Warn("maintenance.refusal", "preserved interrupted snapshot work because the storage layout could not be verified: no private snapshot workspace: the data directory is accessible to other accounts")
+		return
+	}
+	r.sweepPrivateSnapshotWork(root)
 	n, err := sweepSnapshotDebris(dir)
 	if err != nil {
-		logsink.Error("maintenance.error", "a snapshot pass that never returned left its plaintext working set in %s and it could not all be removed: %v", dir, err)
+		logsink.Error("maintenance.error", "could not remove interrupted snapshot work in %s: %v", dir, err)
 	}
 	if n > 0 {
-		logsink.Warn("maintenance.end", "removed %d working set(s) a snapshot pass that never returned left in %s — the identity in the clear, in the directory that leaves the host", n, dir)
+		logsink.Warn("maintenance.end", "removed %d interrupted snapshot working entries in %s", n, dir)
 	}
 }
 
 func sweepSnapshotDebris(dir string) (removed int, err error) {
+	st, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !st.IsDir() {
+		return 0, fmt.Errorf("cannot sweep a redirected or non-directory backup path: %s", dir)
+	}
 	entries, rerr := os.ReadDir(dir)
 	if rerr != nil {
 		if os.IsNotExist(rerr) {
@@ -738,7 +803,9 @@ func sweepSnapshotDebris(dir string) (removed int, err error) {
 		return 0, rerr
 	}
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), SnapshotWorkPrefix) {
+		isWorkDir := e.IsDir() && snapshotWorkDirName.MatchString(e.Name())
+		isCipherFile := e.Type().IsRegular() && snapshotCipherWorkName.MatchString(e.Name())
+		if !isWorkDir && !isCipherFile {
 			continue
 		}
 		if rmErr := os.RemoveAll(filepath.Join(dir, e.Name())); rmErr != nil {
@@ -748,6 +815,12 @@ func sweepSnapshotDebris(dir string) (removed int, err error) {
 		removed++
 	}
 	return removed, err
+}
+
+func (r *Runtime) alertRedirectedDataDir(err error) {
+	if errors.Is(err, ErrDataDirRedirected) {
+		r.Alert("backup-layout", err.Error())
+	}
 }
 
 func (r *Runtime) Alert(kind, detail string) {

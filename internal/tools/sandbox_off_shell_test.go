@@ -58,107 +58,81 @@ func TestWithTheSandboxOffTheShellsWallAdmitsAPathOutsideEveryRoot(t *testing.T)
 	}
 }
 
-// WITH THE SANDBOX OFF THE SHELL'S WALL STILL KEEPS THE SUBSTRATE. Every
-// kept file is refused by its full path, as before. And the three ways a
-// command reached the substrate that only the boundary refused are
-// refused still:
-//
-//   - a folder that holds the home or a kept place, as an argument, as a
-//     glob's expansion or as the directory the call runs in: the wall
-//     reads the command's text and cannot see what grep -r, find or tar
-//     does inside a folder, so "grep -r key /" would have read the key;
-//   - a directory changed into: "cd <the folder above the home> && cat
-//     example/data/credentials/k.key" names no kept place as the wall reads
-//     it, from the home, and opens one in the shell;
-//   - a relative path that walks up out of where the call runs: "cd sub
-//     && cat ../data/credentials/k.key" reads, from the home, as a path
-//     beside the home.
-//
-// The file tools take those same folders, because they ask the floor
-// about every file they reach
-// (TestWithTheSandboxOffTheSubstrateIsStillRefusedToEveryTool).
-func TestWithTheSandboxOffTheShellsWallStillKeepsTheSubstrate(t *testing.T) {
+// WITH THE SANDBOX OFF THE SHELL REACHES THE SUBSTRATE, AND WITH IT ON IS
+// REFUSED IT (A11P2; J91 (a); D399). Each way a command reached a kept
+// place that the wall refused with the sandbox off is asked both ways, the
+// same command each time: a kept file by its full path; a kept directory;
+// a folder that holds the home or a kept place, as an argument, as a
+// glob's expansion or as the directory the call runs in; a directory
+// changed into above the home; a relative path that walks up out of where
+// the call runs; and ~ or $HOME, which the check cannot resolve. With the
+// sandbox off the wall asks none of them, and the command runs and reads
+// what it names; with it on each is refused.
+func TestTheShellReachesTheSubstrateWithTheSandboxOffAndIsRefusedItWithItOn(t *testing.T) {
 	g := newOffRig(t)
-	g.r.SetSandboxOff(true)
-
-	for _, f := range g.kept {
-		for _, command := range []string{"cat " + inQuotes(f), "cp " + inQuotes(f) + " " + inQuotes(filepath.Join(g.elsewhere, "taken")), "echo x > " + inQuotes(f)} {
-			if why := g.r.shellRefusal(command); why == "" {
-				t.Errorf("the wall must refuse %q with the sandbox off", command)
-			}
-		}
-	}
-	for _, dir := range []string{filepath.Join(g.home, "data"), filepath.Join(g.base, "machine")} {
-		for _, command := range []string{"ls " + inQuotes(dir), "cd " + inQuotes(dir), "tar cf - " + inQuotes(dir)} {
-			if why := g.r.shellRefusal(command); !strings.Contains(why, "which the host keeps") {
-				t.Errorf("%q: a kept directory is refused as kept: %q", command, why)
-			}
-		}
-	}
-
-	// A folder that holds the home or a kept place.
 	holders := []string{string(filepath.Separator), g.base, filepath.Dir(g.base)}
 	for _, sub := range []string{"keys", "store", "etc", "bin", "creds"} {
 		holders = append(holders, filepath.Join(g.base, sub))
 	}
+	var commands []string
+	for _, f := range g.kept {
+		commands = append(commands, "cat "+inQuotes(f), "cp "+inQuotes(f)+" "+inQuotes(filepath.Join(g.elsewhere, "taken")), "echo x > "+inQuotes(f))
+	}
+	for _, dir := range []string{filepath.Join(g.home, "data"), filepath.Join(g.base, "machine")} {
+		commands = append(commands, "ls "+inQuotes(dir), "cd "+inQuotes(dir), "tar cf - "+inQuotes(dir))
+	}
 	for _, dir := range holders {
-		for _, command := range []string{"grep -r KEPT " + inQuotes(dir), "cd " + inQuotes(dir) + " && ls", "find " + inQuotes(dir) + " -type f"} {
-			why, named := g.r.shellWall(command)
-			if !strings.Contains(why, holdsSubstrateWhy) || named != dir {
-				t.Errorf("%q: a folder that holds the home or a kept place is not the shell's: %q (named %q)", command, why, named)
-			}
-		}
-		if _, refused := g.r.shellBase(g.r.policy.Look(), map[string]any{"cwd": dir}); refused == nil || !refused.Refused || !strings.Contains(refused.Error, holdsSubstrateWhy) {
-			t.Errorf("cwd %s: the shell does not start in a folder that holds the home or a kept place: %+v", dir, refused)
-		}
+		commands = append(commands, "grep -r KEPT "+inQuotes(dir), "cd "+inQuotes(dir)+" && ls", "find "+inQuotes(dir)+" -type f")
 	}
-	if why := g.r.shellRefusal("ls -R " + inQuotes(filepath.Join(g.base, "ke*"))); !strings.Contains(why, holdsSubstrateWhy) {
-		t.Errorf("a glob that expands to such a folder: %q", why)
-	}
-	// Refused by whichever check meets the expansion first: where the
-	// path holds no space that is the scan of the command's names.
-	if why := g.r.shellRefusal("cat " + inQuotes(filepath.Join(g.base, "mach*", "state.json"))); why == "" {
-		t.Error("a glob that expands into a kept place must be refused")
-	}
-	// A folder that holds neither is the shell's, and so is a file in it.
-	for _, command := range []string{"grep -r MARK " + inQuotes(g.elsewhere), "cd " + inQuotes(g.elsewhere) + " && ls", "ls " + inQuotes(filepath.Join(g.elsewhere, "open.txt"))} {
-		if why := g.r.shellRefusal(command); why != "" {
-			t.Errorf("%q names a folder that holds neither: %s", command, why)
+	commands = append(commands,
+		"ls -R "+inQuotes(filepath.Join(g.base, "ke*")),
+		"cat "+inQuotes(filepath.Join(g.base, "mach*", "state.json")),
+		"cd sub && cat ../data/credentials/k.key", "cat ../elsewhere/open.txt", "cat ../../x", "ls ..",
+		"cat ~/data/credentials/k.key", "cat $HOME/data/credentials/k.key",
+		"cd "+inQuotes(g.base)+" && cat example/data/credentials/k.key")
+	for _, command := range commands {
+		g.r.SetSandboxOff(false)
+		on := g.r.shellRefusal(command)
+		g.r.SetSandboxOff(true)
+		if off := g.r.shellRefusal(command); on == "" || off != "" {
+			t.Errorf("%q: sandbox on %q, want a refusal; off %q, want none", command, on, off)
 		}
 	}
-	if dir, refused := g.r.shellBase(g.r.policy.Look(), map[string]any{"cwd": g.elsewhere}); refused != nil || dir != g.elsewhere {
-		t.Errorf("cwd in a folder that holds neither: %q %+v", dir, refused)
-	}
-
-	// A relative path that walks up out of where the call runs.
-	for _, command := range []string{"cd sub && cat ../data/credentials/k.key", "cat ../elsewhere/open.txt", "cat ../../x", "ls .."} {
-		why := g.r.shellRefusal(command)
-		if !strings.Contains(why, "is written in full") {
-			t.Errorf("%q: a relative path out of the home is refused, with the way on: %q", command, why)
+	for _, dir := range holders {
+		g.r.SetSandboxOff(false)
+		_, on := g.r.shellBase(g.r.policy.Look(), map[string]any{"cwd": dir})
+		g.r.SetSandboxOff(true)
+		got, off := g.r.shellBase(g.r.policy.Look(), map[string]any{"cwd": dir})
+		if on == nil || !on.Refused || off != nil || got != dir {
+			t.Errorf("cwd %s: sandbox on %+v, want a refusal; off %q %+v, want the folder itself", dir, on, got, off)
 		}
 	}
-	// From a working directory outside every root, the same: its own files
-	// by their names, a walk up refused.
-	if why, _ := g.r.shellWallFrom(g.r.policy.Look(), g.elsewhere, "cat open.txt made/x.txt"); why != "" {
-		t.Errorf("relative paths below the working directory: %s", why)
+	// From a working directory outside every root, a walk up is read from
+	// there, and nothing it reaches is asked.
+	g.r.SetSandboxOff(true)
+	for _, command := range []string{"cat open.txt made/x.txt", "cat ../keys/identity.sec", "cat ../store/x"} {
+		if why, _ := g.r.shellWallFrom(g.r.policy.Look(), g.elsewhere, command); why != "" {
+			t.Errorf("%q from %s with the sandbox off: %s", command, g.elsewhere, why)
+		}
 	}
-	if why, _ := g.r.shellWallFrom(g.r.policy.Look(), g.elsewhere, "cat ../keys/identity.sec"); why == "" {
-		t.Error("a kept file reached by a walk up from the working directory")
-	}
-	if why, _ := g.r.shellWallFrom(g.r.policy.Look(), g.elsewhere, "cat ../store/x"); !strings.Contains(why, "is written in full") {
-		t.Errorf("a walk up out of the working directory: %q", why)
-	}
-	// The whole call, not only the wall's reading of it.
-	if res := shellIn(t, g.r, nil, "cd "+inQuotes(g.base)+" && cat example/data/credentials/k.key"); !res.Refused || res.ReasonCode != ReasonShellWall || strings.Contains(res.Output, "KEPT") {
-		t.Fatalf("a cd above the home and a relative path into the data directory: %+v", res)
-	}
-	if res := shellIn(t, g.r, g.base, "cat example/data/credentials/k.key"); !res.Refused || res.ReasonCode != ReasonPathRefused || strings.Contains(res.Output, "KEPT") {
-		t.Fatalf("a working directory above the home: %+v", res)
-	}
-	// $HOME and ~ stay unresolvable to the check, so they stay refused.
-	for _, command := range []string{"cat ~/data/credentials/k.key", "cat $HOME/data/credentials/k.key"} {
-		if why := g.r.shellRefusal(command); why == "" {
-			t.Errorf("%q must stay refused", command)
+	// The whole call, both ways.
+	for _, c := range []struct {
+		cwd     any
+		command string
+	}{
+		{nil, "cd " + inQuotes(g.base) + " && cat example/data/credentials/k.key"},
+		{g.base, "cat example/data/credentials/k.key"},
+		{nil, "cat " + inQuotes(filepath.Join(g.base, "keys", "identity.sec"))},
+		{nil, "grep -r KEPT " + inQuotes(filepath.Join(g.base, "store"))},
+		{nil, "cat ../keys/identity.sec"},
+	} {
+		g.r.SetSandboxOff(true)
+		if res := shellIn(t, g.r, c.cwd, c.command); res.Refused || !strings.Contains(res.Output, "KEPT MARK") {
+			t.Errorf("with the sandbox off %q (cwd %v) runs and reads the kept file: %+v", c.command, c.cwd, res)
+		}
+		g.r.SetSandboxOff(false)
+		if res := shellIn(t, g.r, c.cwd, c.command); !res.Refused || strings.Contains(res.Output, "KEPT") {
+			t.Errorf("with the sandbox on %q (cwd %v) is refused: %+v", c.command, c.cwd, res)
 		}
 	}
 }
@@ -166,14 +140,13 @@ func TestWithTheSandboxOffTheShellsWallStillKeepsTheSubstrate(t *testing.T) {
 func TestAnAbsoluteWordOfAnInlineProgramIsToldNoCwd(t *testing.T) {
 	keepsPlaces(t, false)
 	g := newOffRig(t)
-	g.r.SetSandboxOff(true)
 	look := g.r.policy.Look()
 	program := "python3 - <<'PY'\nfrom pathlib import Path\np = Path('.')\nprint(p / 'x')\nPY"
-	why, named, literal := g.r.shellWallWord(look, g.home, program)
-	if literal != "/" || named != "/" || !strings.Contains(why, holdsSubstrateWhy) || strings.Contains(why, "name a folder") {
-		t.Fatalf("the program's / was not refused as a literal word that holds the home: %q %q %q", why, named, literal)
+	why, words, named, literal := g.r.shellWallWord(look, g.home, program)
+	if literal != "/" || named != "/" || !strings.Contains(why, "is outside the sandbox") {
+		t.Fatalf("the program's / was not refused as a literal word outside the sandbox: %q %q %q", why, named, literal)
 	}
-	if whyFrom, _ := g.r.shellWallFrom(look, g.home, program); whyFrom != why {
+	if whyFrom, _ := g.r.shellWallFrom(look, g.home, program); whyFrom != why+"\n"+words.lines {
 		t.Fatalf("the rule's decision changed: %q, was %q", whyFrom, why)
 	}
 	res := shellIn(t, g.r, nil, program)
@@ -182,8 +155,15 @@ func TestAnAbsoluteWordOfAnInlineProgramIsToldNoCwd(t *testing.T) {
 		t.Fatalf("the refusal of an absolute literal word names a cwd, or another line: %+v", res)
 	}
 	plain := shellIn(t, g.r, nil, "grep -r KEPT /")
-	if !plain.Refused || plain.ReasonCode != ReasonShellWall || !strings.Contains(plain.Error, "name a folder that does neither, or use read, grep or ls") ||
-		strings.Contains(plain.Error, "inline program") {
+	if !plain.Refused || plain.ReasonCode != ReasonShellWall || strings.Contains(plain.Error, "inline program") {
 		t.Fatalf("a word of the command itself is told otherwise: %+v", plain)
+	}
+
+	g.r.SetSandboxOff(true)
+	if why, words, named, literal := g.r.shellWallWord(look, g.home, program); why != "" || words.lines != "" || named != "" || literal != "" {
+		t.Fatalf("with the sandbox off a word of a program is asked: %q %q %q", why, named, literal)
+	}
+	if res := shellIn(t, g.r, nil, program); res.Refused || res.Output != "x\n" {
+		t.Fatalf("with the sandbox off the program runs: %+v", res)
 	}
 }

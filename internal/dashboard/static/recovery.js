@@ -207,10 +207,18 @@ function failed(err) {
   return nameTheCause(cause);
 }
 
-export function partFailed(title, err) {
-  if (document.getElementById('part-failure')) return;
+export function partFailed(title, err, part) {
+  const existing = document.getElementById('part-failure');
+  if (existing) {
+    if (!part || existing.dataset.part === part) return;
+    existing.remove();
+  }
   const why = (err && err.message) ? err.message : String(err);
   const words = bar('part-failure', 'alert');
+  if (part) {
+    const box = document.getElementById('part-failure');
+    if (box) box.dataset.part = part;
+  }
   line(words, title + ' did not open.', true);
   line(words, why);
   if (onShipped || onPlain) { actions(words, [['Try again', () => location.reload()]]); return; }
@@ -219,6 +227,12 @@ export function partFailed(title, err) {
   line(words, 'Safe mode: your custom scripts are off. Your identity is unchanged.');
   actions(words, [['Open safe mode', SHIPPED + location.hash], ['Try again', () => location.reload()]]);
   return nameTheCause(cause);
+}
+
+export function partOpened(part) {
+  const box = document.getElementById('part-failure');
+  if (!box) return;
+  if (!part || !box.dataset.part || box.dataset.part === part) box.remove();
 }
 
 export function startFailed(err) {

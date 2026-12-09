@@ -196,7 +196,7 @@ func (g *LocalGuard) Guard(ctx context.Context, rawURL string) error {
 	if ip, perr := netip.ParseAddr(host); perr == nil {
 		ip = ip.Unmap()
 		if isMetadataIP(ip.AsSlice()) {
-			return fmt.Errorf("%w: %s is the cloud metadata address", ErrEgressBlocked, ip)
+			return fmt.Errorf("%w: the url's address is the cloud metadata address", ErrEgressBlocked)
 		}
 		if !IsLocalIP(ip.AsSlice()) {
 			return g.base(ctx, rawURL)
@@ -208,10 +208,10 @@ func (g *LocalGuard) Guard(ctx context.Context, rawURL string) error {
 	}
 	addrs, err := ipResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return fmt.Errorf("local egress: resolve %s: %w", host, err)
+		return fmt.Errorf("local egress: resolving the url's host: %w", lookupCause(err))
 	}
 	if len(addrs) == 0 {
-		return fmt.Errorf("%w: %s resolves to nothing", ErrEgressBlocked, host)
+		return fmt.Errorf("%w: the url's host resolves to nothing", ErrEgressBlocked)
 	}
 	pins := make([]netip.AddrPort, 0, len(addrs))
 	for _, a := range addrs {
@@ -221,10 +221,10 @@ func (g *LocalGuard) Guard(ctx context.Context, rawURL string) error {
 		}
 		ip = ip.Unmap()
 		if !IsLocalIP(ip.AsSlice()) {
-			return fmt.Errorf("%w: %s resolves to %s, which is not on the local network", ErrEgressBlocked, host, ip)
+			return fmt.Errorf("%w: the url's host resolves to %s, which is not on the local network", ErrEgressBlocked, ip)
 		}
 		if g.refuse != nil && g.refuse(ip.AsSlice(), port) {
-			return fmt.Errorf("%w: %s resolves to %s:%d, this host's own listener", ErrEgressBlocked, host, ip, port)
+			return fmt.Errorf("%w: the url's host resolves to %s:%d, this host's own listener", ErrEgressBlocked, ip, port)
 		}
 		pins = append(pins, netip.AddrPortFrom(ip, uint16(port)))
 	}

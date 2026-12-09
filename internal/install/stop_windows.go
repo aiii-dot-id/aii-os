@@ -50,7 +50,11 @@ func Stop(slot string) error {
 	if _, err := os.Stat(dir); err != nil {
 		return fmt.Errorf("inspect slot %s: %w", dir, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	return stopWithin(dir, StopWait)
+}
+
+func stopWithin(dir string, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	return stopDirectory(ctx, dir)
 }
@@ -65,7 +69,8 @@ func stopDirectory(ctx context.Context, dir string) error {
 
 func stopAndWait(ctx context.Context, dir string, wait func() error) error {
 	if err := ctx.Err(); err != nil {
-		return err
+
+		return &StopError{Err: ErrStopUnknown, Seen: "the wait ended before the stop was requested for " + dir, Cause: err}
 	}
 	found, err := probeStopChannels(StopChannelNames(dir), func(name string) error {
 		n, err := windows.UTF16PtrFromString(name)
@@ -86,6 +91,10 @@ func stopAndWait(ctx context.Context, dir string, wait func() error) error {
 		return ErrNotRunning
 	}
 	if err := wait(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+
+			return &StopError{Err: ErrStillRunning, Asked: true, Cause: err, Seen: "its stop channel for " + dir + " was still there at the last look before the wait ended"}
+		}
 		return fmt.Errorf("stop requested for %s, but shutdown is not confirmed (check the identity log or retry stop): %w", dir, err)
 	}
 	return nil

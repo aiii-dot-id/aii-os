@@ -16,6 +16,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/genesis/genesistest"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt/packagetest"
+	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/pluginworker/wasmgen"
 )
 
@@ -188,7 +189,8 @@ func TestAlwaysRunsTheActAndStandsUntilRevoked(t *testing.T) {
 		t.Fatalf("the standing word runs the call before SAFE: %+v", res)
 	}
 	app.enterSafe("test: the record is frozen")
-	if _, ok := app.standingConfirmation(id, "enroll"); ok {
+	ap := app.activePlugin(id)
+	if _, ok := app.standingConfirmation(id, "enroll", pluginhost.StandingSubject{Tier: ap.Tier, PublisherID: ap.PublisherID, PackageHash: ap.PackageHash}); ok {
 		t.Fatal("SAFE ignores auto_confirm at the seam")
 	}
 	res, _ = app.toolReg.Execute(ctx, enroll, map[string]any{"label": "Safe"})

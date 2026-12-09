@@ -13,12 +13,14 @@ if [ "$VERSION" != "$authored" ]; then
   echo "archives: VERSION=$VERSION is set, but the VERSION file says $authored — the binaries report the file's version (it is compiled in); unset VERSION or bump the file" >&2
   exit 1
 fi
+. packaging/vcs-mode.sh
+aii_prepare_vcs "$root"
 mkdir -p "$OUT"
 out=$(cd "$OUT" && pwd)
 
 if [ -z "${TOOL:-}" ]; then
   TOOL="$out/aii-release"
-  "$GO" build -o "$TOOL" ./cmd/aii-release
+  "$GO" build -o "$TOOL" "$AII_BUILDVCS" ./cmd/aii-release
 fi
 case "$TOOL" in /*) ;; *) TOOL="$root/$TOOL" ;; esac
 
@@ -41,7 +43,7 @@ tab=$(printf '\t')
     stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
     "$TOOL" programs -platform linux | while IFS="$tab" read -r command name; do
       ld="-s -w -d"; [ "$command" = ./cmd/aii-vulkan-probe ] && ld="-s -w"
-      CGO_ENABLED=0 GOOS="$goos" GOARCH="$arch" "$GO" build -trimpath -ldflags "$ld" -o "$stage/$name" "$command"
+      CGO_ENABLED=0 GOOS="$goos" GOARCH="$arch" "$GO" build -trimpath "$AII_BUILDVCS" -ldflags "$ld" -o "$stage/$name" "$command"
     done
     cp LICENSE "$stage/LICENSE" # §4(a): recipients get a copy of the License
     cp THIRD_PARTY_LICENSES "$stage/THIRD_PARTY_LICENSES"

@@ -24,14 +24,16 @@ func TestNameReadsTheGenesisEvent(t *testing.T) {
 		record(t, 1, ledger.EventRing0Genesis, `{"model_id":"zai-org/glm-5.2","name":"TestIdentity"}`),
 		record(t, 2, ledger.EventExperienceCreate, `{"name":"NotTheIdentityName"}`),
 	)
-	if got := Name(dir); got != "TestIdentity" {
+	if got := atDefault(dir).Name; got != "TestIdentity" {
 		t.Fatalf("Name = %q, want %q", got, "TestIdentity")
 	}
 }
 
-// A later event carrying a name field must not win: only genesis names
-// the identity.
-func TestNameIgnoresLaterNameFields(t *testing.T) {
+// Only the record's first entry, its birth, names the identity. A record
+// that begins with anything else is a fault in the record: it names no one,
+// and Born says it could not tell, rather than searching on for a later
+// birth.
+func TestARecordThatDoesNotBeginWithABirthNamesNoOne(t *testing.T) {
 	root := t.TempDir()
 	dir, err := Create(root, 0)
 	if err != nil {
@@ -41,8 +43,11 @@ func TestNameIgnoresLaterNameFields(t *testing.T) {
 		record(t, 1, ledger.EventExperienceCreate, `{"name":"Impostor"}`),
 		record(t, 2, ledger.EventRing0Genesis, `{"name":"TestPeer"}`),
 	)
-	if got := Name(dir); got != "TestPeer" {
-		t.Fatalf("Name = %q, want %q — a non-genesis event named the identity", got, "TestPeer")
+	if got := atDefault(dir).Name; got != "" {
+		t.Fatalf("Name = %q: a record that does not begin with a birth named the identity", got)
+	}
+	if b := atDefault(dir); b.State != CouldNotTell {
+		t.Fatalf("Born = %+v, want CouldNotTell", b)
 	}
 }
 
@@ -54,7 +59,7 @@ func TestNameOfAnUnbornSlotIsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Name(dir); got != "" {
+	if got := atDefault(dir).Name; got != "" {
 		t.Fatalf("Name of an unborn slot = %q, want empty", got)
 	}
 }
@@ -75,7 +80,7 @@ func TestNameSurvivesALongLedgerLine(t *testing.T) {
 	writeLedger(t, dir,
 		record(t, 1, ledger.EventRing0Genesis, `{"name":"TestIdentity","pad":"`+string(pad)+`"}`),
 	)
-	if got := Name(dir); got != "TestIdentity" {
+	if got := atDefault(dir).Name; got != "TestIdentity" {
 		t.Fatalf("Name = %q, want %q — a long signed line defeated the scanner", got, "TestIdentity")
 	}
 }
@@ -109,7 +114,7 @@ func TestNameOfASealedRecordIsReadFromItsFirstSegment(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, filepath.Dir(ledgerRelPath), name), seg.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := Name(dir); got != "TestIdentity" {
+	if got := atDefault(dir).Name; got != "TestIdentity" {
 		t.Fatalf("Name = %q, want %q: the genesis record is in the first segment, not the tail", got, "TestIdentity")
 	}
 }
@@ -133,9 +138,9 @@ func TestRefreshNamesRebuildsFromTheLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	names := RefreshNames(root)
-	if names[SlotName(0)] != "TestPeer" {
-		t.Fatalf("RefreshNames = %v, want slot 0 -> TestPeer", names)
+	births := Births(root, []int{0, 1}, atDefault)
+	if births[SlotName(0)].Name != "TestPeer" {
+		t.Fatalf("Births = %v, want slot 0 -> TestPeer", births)
 	}
 	got, err := os.Readlink(filepath.Join(root, ByName, "TestPeer"))
 	if err != nil {

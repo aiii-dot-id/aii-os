@@ -3,6 +3,7 @@ package jsonschema
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,7 +58,9 @@ func TestTheSubsetValidatesAndNamesThePath(t *testing.T) {
 		{`{"id":1,"ratio":0.3}`, "$.ratio"},
 		{`{"id":1,"kind":"other"}`, "$.kind"},
 		{`{"id":1,"maybe":2}`, "$.maybe"},
-		{`{"id":1,"extra":true}`, "$.extra"},
+		// An undeclared name is the caller's: the violation is at the object
+		// that holds it, and the name rides in Undeclared.
+		{`{"id":1,"extra":true}`, "$"},
 		{`[]`, "$"},
 	} {
 		err := s.Validate(decode(t, tc.value))
@@ -118,15 +121,18 @@ func TestAnUndeclaredPropertyIsRefusedWithTheDeclaredNames(t *testing.T) {
 		"content":{"type":"string"},"supersedes":{"type":"string"}
 	},"required":["content"],"additionalProperties":false}`)
 	err := s.Validate(decode(t, `{"content":"a note","project":"x"}`))
+	// The undeclared names are the caller's: the sentence speaks of them
+	// by what they are, and they ride apart.
 	var ve *ValidationError
-	if !errors.As(err, &ve) || ve.Path != "$.project" {
-		t.Fatalf("want a violation at $.project, got %v", err)
+	if !errors.As(err, &ve) || ve.Path != "$" || !slices.Equal(ve.Undeclared, []string{"project"}) {
+		t.Fatalf("want a violation at $ holding project apart, got %v", err)
 	}
-	if want := "$.project: is not a declared property; it takes content, supersedes"; err.Error() != want {
+	if want := "$: holds a property it does not declare; it takes content, supersedes"; err.Error() != want {
 		t.Errorf("got %q, want %q", err.Error(), want)
 	}
 	none := compileText(t, `{"type":"object","additionalProperties":false}`)
-	if err := none.Validate(decode(t, `{"x":1}`)); err == nil || err.Error() != "$.x: is not a declared property; it takes none" {
+	err = none.Validate(decode(t, `{"y":1,"x":1}`))
+	if err == nil || err.Error() != "$: holds properties it does not declare; it takes none" || !errors.As(err, &ve) || !slices.Equal(ve.Undeclared, []string{"x", "y"}) {
 		t.Errorf("an object that declares nothing: got %v", err)
 	}
 }

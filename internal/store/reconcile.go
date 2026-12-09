@@ -28,6 +28,14 @@ type ReconcileReport struct {
 	Unneeded         bool
 
 	RebuildSidecars []string
+
+	SuccessorDrops []SuccessorDrop
+}
+
+type SuccessorDrop struct {
+	Kind  string
+	Name  string
+	Count int64
 }
 
 func (r ReconcileReport) empty() bool {
@@ -396,6 +404,7 @@ func (s *Store) reconcileSuccessorTables(schemaText string, rep *ReconcileReport
 			return fmt.Errorf("drop %s, a later version's table: %w", name, err)
 		}
 		rep.SuccessorTables = append(rep.SuccessorTables, fmt.Sprintf("%s (%d row(s); marked droppable by %s, which added it)", name, n, version))
+		rep.SuccessorDrops = append(rep.SuccessorDrops, SuccessorDrop{Kind: "table", Name: name, Count: n})
 	}
 	return nil
 }
@@ -424,6 +433,7 @@ func (s *Store) reconcileSuccessorViews(schemaText string, rep *ReconcileReport)
 			return fmt.Errorf("drop view %s, which read what a later version marked: %w", name, err)
 		}
 		rep.SuccessorViews = append(rep.SuccessorViews, name)
+		rep.SuccessorDrops = append(rep.SuccessorDrops, SuccessorDrop{Kind: "view", Name: name})
 	}
 	return nil
 }
@@ -537,6 +547,7 @@ func (s *Store) reconcileTables(schemaText string, rep *ReconcileReport) error {
 			droppable[c] = true
 		}
 		var successors []string
+		var drops []SuccessorDrop
 		marks := successorColumns(liveSQL)
 		if s.marksUnread {
 			marks = nil
@@ -551,12 +562,14 @@ func (s *Store) reconcileTables(schemaText string, rep *ReconcileReport) error {
 			}
 			droppable[c] = true
 			successors = append(successors, fmt.Sprintf("%s.%s (%d row(s) held values; marked droppable by %s, which added it)", table, c, held, marks[c]))
+			drops = append(drops, SuccessorDrop{Kind: "column", Name: table + "." + c, Count: int64(held)})
 		}
 		lost, err := s.populatedDroppedColumns(table, live, want, droppable)
 		if err != nil {
 			return err
 		}
 		rep.SuccessorColumns = append(rep.SuccessorColumns, successors...)
+		rep.SuccessorDrops = append(rep.SuccessorDrops, drops...)
 
 		if len(lost) > 0 && !derived && s.schemaStartup && live["temp"] && (table == "plugin_kv" || table == "plugin_memories") {
 			if table == "plugin_kv" {

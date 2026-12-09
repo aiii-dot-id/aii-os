@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -59,7 +57,7 @@ async function serve(before) {
 async function open(hide) {
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 300, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 300, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 300 } });
   say({ type: 'interaction_changed' });
   // The tab hides between the last window read's request and its answer.
@@ -73,8 +71,7 @@ const underNote = text => [...$('thread-inner').querySelectorAll(':scope > .inte
 const done = () => report(problems.length ? 'FAIL: ' + problems.join('\n  - ') : 'OK');
 `
 
-// A READING THE PERSON'S HAND GIVES UP IS NOT KEPT OVER THEIRS (the reload
-// e2e's drift at 390, traced at opus 1901). After a reload the conversation
+// A READING THE PERSON'S HAND GIVES UP IS NOT KEPT OVER THEIRS. After a reload the conversation
 // reads its kept range back, one source at a time; while a source's read is
 // still on its way the person scrolls down the conversation, and the page
 // goes. What is saved is where they are, not the bookmark they scrolled away
@@ -102,7 +99,7 @@ async function run() {
   }
   await until(() => sockets.length > 0);
   sockets[0].open(); await tick();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 300, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 300, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 300 } });
   say({ type: 'interaction_changed' });
   // The record's read comes back; the other source's is still on its way.

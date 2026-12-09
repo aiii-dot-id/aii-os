@@ -193,7 +193,7 @@ func (f *fakeEngineSession) synthed() []string {
 	return append([]string(nil), f.synths...)
 }
 
-func TestSafeBeginningMidSessionAbortsWhatEntryWouldHaveRefused(t *testing.T) {
+func TestSafeBeginningMidSessionAbortsEverySession(t *testing.T) {
 	a := &App{}
 	plane := a.AudioPlane()
 	src := func() audio.Source { return &liveSource{f: mono16k, every: 50 * time.Millisecond, total: 16000} }
@@ -225,19 +225,23 @@ func TestSafeBeginningMidSessionAbortsWhatEntryWouldHaveRefused(t *testing.T) {
 	a.enterSafe("the record cannot be trusted")
 	defer a.resetModeForTest()
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && (len(remote.closes()) == 0 || len(uncontained.closes()) == 0) {
+	for time.Now().Before(deadline) && (len(remote.closes()) == 0 || len(uncontained.closes()) == 0 || len(kept.closes()) == 0) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	for name, f := range map[string]*fakeEngineSession{"remote": remote, "trusted-native": uncontained} {
+	for name, f := range map[string]*fakeEngineSession{"remote": remote, "trusted-native": uncontained, "contained, on the host's endpoints": kept} {
 		if c := f.closes(); len(c) != 1 || c[0] != "abort: SAFE: the record cannot be trusted" {
-			t.Fatalf("SAFE must abort the %s session on the engine's own path, got %q", name, c)
+			t.Fatalf("SAFE must abort the %s session on the engine's own path, once, got %q", name, c)
 		}
 	}
-	if c := kept.closes(); len(c) != 0 {
-		t.Fatalf("the contained engine on the host's endpoints keeps its session, got %q", c)
+	// SAFE's entry runs again for organs wired after a startup SAFE
+	// (applySafeState): SAFE asks each session once.
+	a.applySafeState("the record cannot be trusted")
+	time.Sleep(50 * time.Millisecond)
+	if c := kept.closes(); len(c) != 1 {
+		t.Fatalf("SAFE asked a session to end twice: %q", c)
 	}
 
-	// Entry under SAFE, on the application's plane.
+	// The plane's own rule at a binding, under SAFE.
 	if _, err := plane.Bind("r2", "call2-in", "call2-out", true); !errors.Is(err, audio.ErrSafe) {
 		t.Fatalf("a remote endpoint is refused at entry under SAFE: %v", err)
 	}
@@ -246,7 +250,7 @@ func TestSafeBeginningMidSessionAbortsWhatEntryWouldHaveRefused(t *testing.T) {
 	}
 	b, err := plane.Bind("h2", "mic3", "spk3", true)
 	if err != nil {
-		t.Fatalf("a contained engine on the host's endpoints is allowed under SAFE: %v", err)
+		t.Fatalf("the plane alone still binds a contained engine on the host's endpoints under SAFE: %v", err)
 	}
 	if !b.Contained || b.Remote {
 		t.Fatalf("the binding carries what SAFE decided on: %+v", b)

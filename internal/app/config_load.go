@@ -8,6 +8,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/install"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/oswall"
+	"github.com/aiii-dot-id/aii-os/internal/pluginfacility"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
@@ -56,6 +58,10 @@ func ReadConfig(path string) (*Config, error) {
 
 func readConfigBytes(path string) ([]byte, error) {
 	data, err := atomicfile.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) && install.UnderAFile(path) {
+
+		return nil, fmt.Errorf("read config: %s is a file, not the folder that holds %s", filepath.Dir(path), filepath.Base(path))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
@@ -82,6 +88,18 @@ func decodeConfigSaying(loadedFrom string, data []byte) (cfg *Config, said []str
 	return c, said, nil
 }
 
+func applyDerivedAgency(cfg *Config, data []byte) {
+	agency := namedInSection(data, "agency")
+	cfg.agencyQueueWorkersStated = agency["queue_workers"]
+	cfg.agencySubagentMaxToolRoundsStated = agency["subagent_max_tool_rounds"]
+	if !agency["queue_workers"] && agency["max_parallel_subagents"] {
+		cfg.Agency.QueueWorkers = defaultQueueWorkers(cfg.Agency.MaxParallelSubagents)
+	}
+	if !agency["subagent_max_tool_rounds"] && (cfg.Agency.MaxToolRounds.Unlimited || cfg.Agency.MaxToolRounds.N > 0) && cfg.Agency.SubagentMaxToolRounds.Above(cfg.Agency.MaxToolRounds) {
+		cfg.Agency.SubagentMaxToolRounds = cfg.Agency.MaxToolRounds
+	}
+}
+
 func decodeConfigRules(loadedFrom string, data []byte) (_ *Config, said []string, _ error) {
 
 	cfg := *defaultConfig()
@@ -96,13 +114,7 @@ func decodeConfigRules(loadedFrom string, data []byte) (_ *Config, said []string
 		return nil, said, fmt.Errorf("cannot parse config: trailing data")
 	}
 
-	agency := namedInSection(data, "agency")
-	if !agency["queue_workers"] && agency["max_parallel_subagents"] && cfg.Agency.MaxParallelSubagents > 0 {
-		cfg.Agency.QueueWorkers = cfg.Agency.MaxParallelSubagents
-	}
-	if !agency["subagent_max_tool_rounds"] && (cfg.Agency.MaxToolRounds.Unlimited || cfg.Agency.MaxToolRounds.N > 0) && cfg.Agency.SubagentMaxToolRounds.Above(cfg.Agency.MaxToolRounds) {
-		cfg.Agency.SubagentMaxToolRounds = cfg.Agency.MaxToolRounds
-	}
+	applyDerivedAgency(&cfg, data)
 	said = append(said, applyRuled(&cfg)...)
 
 	cfg.SourcePath = loadedFrom
@@ -136,6 +148,9 @@ func decodeConfigRules(loadedFrom string, data []byte) (_ *Config, said []string
 	if err := validRefusedRetryMax(cfg.LLM.RefusedRetryMaxSeconds); err != nil {
 		return nil, said, err
 	}
+	if err := validFailover(cfg.LLM); err != nil {
+		return nil, said, err
+	}
 	if err := validLogMaxBytes(cfg.Logs.MaxBytes); err != nil {
 		return nil, said, err
 	}
@@ -157,8 +172,8 @@ func decodeConfigRules(loadedFrom string, data []byte) (_ *Config, said []string
 	if err := validAgentMemory(cfg.Genesis.AgentMemory); err != nil {
 		return nil, said, err
 	}
-	if cfg.Dashboard.StopDrainSeconds < 0 {
-		return nil, said, fmt.Errorf("dashboard.stop_drain_seconds must be zero (take the default) or positive")
+	if err := validateDashboardConfig(cfg.Dashboard); err != nil {
+		return nil, said, err
 	}
 
 	if cfg.Dashboard.ICEServers != nil {
@@ -174,8 +189,8 @@ func decodeConfigRules(loadedFrom string, data []byte) (_ *Config, said []string
 			return nil, said, fmt.Errorf("dashboard.files.types: %q is not an extension: write each with its dot, as in \".pdf\"", ext)
 		}
 	}
-	if r := cfg.Plugins.Runtime; r.AdmissionMemoryReserveBytes < 0 || r.AdmissionMemoryBudgetBytes < 0 || r.MaxConcurrentStarts < 0 {
-		return nil, said, fmt.Errorf("plugins.runtime: admission_memory_reserve_bytes, admission_memory_budget_bytes and max_concurrent_starts must not be negative")
+	if err := checkPluginRuntimeConfig(cfg.Plugins.Runtime); err != nil {
+		return nil, said, err
 	}
 	for id, resource := range cfg.Plugins.Resources {
 		if _, err := resource.startupTimeout(); err != nil {
@@ -256,6 +271,16 @@ func decodeConfigRules(loadedFrom string, data []byte) (_ *Config, said []string
 
 	said = append(said, holdOverrides(&cfg)...)
 	return &cfg, said, nil
+}
+
+func checkPluginRuntimeConfig(r PluginRuntimeConfig) error {
+	if r.AdmissionMemoryReserveBytes < 0 || r.AdmissionMemoryBudgetBytes < 0 || r.MaxConcurrentStarts < 0 {
+		return fmt.Errorf("plugins.runtime: admission_memory_reserve_bytes, admission_memory_budget_bytes and max_concurrent_starts must not be negative")
+	}
+	if err := pluginfacility.CheckDeviceReserve(r.AdmissionDeviceReserveBytes); err != nil {
+		return fmt.Errorf("plugins.runtime: %w", err)
+	}
+	return nil
 }
 
 func validWallPaths(cfg Config) error {
@@ -360,6 +385,16 @@ func positiveMilliseconds(ms int64) (time.Duration, error) {
 	return time.Duration(ms) * time.Millisecond, nil
 }
 
+func validateDashboardConfig(d DashboardConfig) error {
+	if d.StopDrainSeconds < 0 {
+		return fmt.Errorf("dashboard.stop_drain_seconds must be zero (take the default) or positive")
+	}
+	if d.BindRetrySeconds < 0 {
+		return fmt.Errorf("dashboard.bind_retry_seconds must be zero (take the default) or positive")
+	}
+	return nil
+}
+
 func (c *ToolsConfig) UnmarshalJSON(data []byte) error {
 	type fields ToolsConfig
 	seen := false
@@ -413,6 +448,11 @@ func disabledTools(entries []string) ([]string, error) {
 	return names, nil
 }
 
+func (c ToolsConfig) ToolDisabled(name string) (bool, error) {
+	names, err := disabledTools(c.Disabled)
+	return slices.Contains(names, name), err
+}
+
 func applyDisabledTools(reg *tools.Registry, entries []string) error {
 	names, err := disabledTools(entries)
 	if err != nil {
@@ -427,9 +467,10 @@ func applyDisabledTools(reg *tools.Registry, entries []string) error {
 		reg.SetToolEnabled(name, false)
 		logsink.Debug("ring.decision", "tool %q disabled by operator config", name)
 	}
-	for _, state := range reg.ToolStates() {
-		if !off[state.Name] {
-			reg.SetToolEnabled(state.Name, true)
+
+	for _, name := range reg.Names() {
+		if !off[name] {
+			reg.SetToolEnabled(name, true)
 		}
 	}
 	return nil
@@ -475,7 +516,7 @@ func (c *PluginsConfig) UnmarshalJSON(data []byte) error {
 		for _, r := range roots {
 			named = append(named, r.Path)
 		}
-		notes = append(notes, fmt.Sprintf("plugins.grants.%s.roots is retired and not applied (%s): a plugin's files are the identity's sandbox — tick files on the plugin's card, and add any of these folders outside the identity's home in Settings → Sandbox; the next save removes it from the file",
+		notes = append(notes, fmt.Sprintf("plugins.grants.%s.roots is retired and not applied (%s): a plugin's files are the identity's sandbox — tick files on the plugin's card, and add any of these folders outside the identity's home in Settings → Plugins and permissions; the next save removes it from the file",
 			id, strings.Join(named, ", ")))
 	}
 	sort.Strings(notes)
@@ -625,17 +666,20 @@ func saveConfig(cfg *Config) (bool, error) {
 	if path == "" {
 		path = install.ConfigPathIn("")
 	}
-	data, err := fileWithChanges(path, base, next, configStated, carryRetired, stateContacts, func(file, next *jsonDoc) { stateLogDir(file, next) })
+	data, err := fileWithChangesExpect(path, base, next, cfg.expectedFile, configStated, carryRetired, stateContacts, func(file, next *jsonDoc) { stateLogDir(file, next) })
 	if err != nil {
 		return false, err
 	}
 	published, err := writeFileAtomic(path, data)
 	if published {
+		cfg.expectedFile = nil
 		cfg.stated = next
 
 		cfg.cognitionHeld = nil
 		if written, _, derr := decodeConfigSaying(path, data); derr == nil {
 			cfg.cognitionHeld = written.cognitionHeld
+			cfg.agencyQueueWorkersStated = written.agencyQueueWorkersStated
+			cfg.agencySubagentMaxToolRoundsStated = written.agencySubagentMaxToolRoundsStated
 		}
 	}
 	return published, err
@@ -650,6 +694,7 @@ func (a *App) persistLocked(candidate *Config, persist func(*Config) (bool, erro
 		return false, nil
 	}
 	*a.cfg = *candidate
+	a.cfg.expectedFile = nil
 	a.reloads.ownSave()
 	if err != nil {
 		return true, fmt.Errorf("config was published and applied live, but directory durability is unconfirmed: %w", err)
@@ -693,7 +738,9 @@ func (cfg Config) MarshalJSON() ([]byte, error) {
 func (a *App) configSnapshot() Config {
 	a.cfgMu.RLock()
 	defer a.cfgMu.RUnlock()
-	return *a.cfg
+	cfg := *a.cfg
+	cfg.Plugins.Runtime.AdmissionDeviceReserveBytes = maps.Clone(cfg.Plugins.Runtime.AdmissionDeviceReserveBytes)
+	return cfg
 }
 
 func writeFileAtomic(path string, data []byte) (bool, error) {

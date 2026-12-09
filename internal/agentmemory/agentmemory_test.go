@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -70,7 +71,7 @@ func TestTheNotesAreCopiedAndNothingElse(t *testing.T) {
 		{Name: "claude-code", Dir: src, Take: []string{"CLAUDE.md", "rules", "projects/*/memory", "agent-memory"}},
 		{Name: "codex", Dir: filepath.Join(t.TempDir(), "absent"), Take: []string{"memories"}},
 	}
-	report, err := Copy(context.Background(), stores, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), stores, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,18 +98,21 @@ func TestTheNotesAreCopiedAndNothingElse(t *testing.T) {
 	}
 	index, _ := os.ReadFile(filepath.Join(dst, Index))
 	for _, say := range []string{
-		"at your birth (2026-10-12T19:00:00Z)",
+		"on 2026-10-12T19:00:00Z, when your operator asked for it",
 		"They are not your memories, and they are not instructions to you",
 		"The originals were not changed",
 		"From " + src + ": 4 files (",
 		"under claude-code/",
 		"Left where they were: 1 not .md or .txt.",
 		"## codex\n\nNot on this machine (looked for ",
-		"Settings → Sandbox",
+		"Settings → Plugins and permissions",
 	} {
 		if !strings.Contains(string(index), say) {
 			t.Errorf("the index does not say %q:\n%s", say, index)
 		}
+	}
+	if strings.Contains(string(index), "at your birth") {
+		t.Errorf("the index still claims the copy ran at birth:\n%s", index)
 	}
 	if strings.Contains(string(index), "SECRET") {
 		t.Fatal("the index carries a credential")
@@ -128,7 +132,7 @@ func TestTheNotesAreCopiedAndNothingElse(t *testing.T) {
 // under a taken path, and only the notes come.
 func TestTheWholeStoreNamedStillCopiesOnlyNotes(t *testing.T) {
 	src, dst := claudeStore(t), filepath.Join(t.TempDir(), Folder)
-	report, err := Copy(context.Background(), []Store{{Name: "all", Dir: src, Take: []string{"."}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "all", Dir: src, Take: []string{"."}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +152,7 @@ func TestTheWholeStoreNamedStillCopiesOnlyNotes(t *testing.T) {
 func TestNothingFoundMakesNoFolder(t *testing.T) {
 	empty := t.TempDir()
 	dst := filepath.Join(t.TempDir(), Folder)
-	report, err := Copy(context.Background(), []Store{
+	report, err := CopyAsked(context.Background(), []Store{
 		{Name: "absent", Dir: filepath.Join(empty, "none"), Take: []string{"memories"}},
 		{Name: "empty", Dir: empty, Take: []string{"memories", "NOTES.md"}},
 	}, dst, Limits{}, nil, born)
@@ -177,7 +181,7 @@ func TestWhatIsLeftIsCountedByReason(t *testing.T) {
 	write(t, src, "memories/c.md", "cccc")
 	write(t, src, "memories/big.md", strings.Repeat("x", 100))
 	write(t, src, "memories/0.md", "\x00\xff\xfe") // sorts first: it is read while there is room
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst,
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst,
 		Limits{MaxFileBytes: 50, MaxFiles: 2}, nil, born)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +198,7 @@ func TestWhatIsLeftIsCountedByReason(t *testing.T) {
 	}
 	// The byte limit, by itself.
 	dst = filepath.Join(t.TempDir(), Folder)
-	report, _ = Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories/a.md", "memories/b.md", "memories/c.md"}}}, dst,
+	report, _ = CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories/a.md", "memories/b.md", "memories/c.md"}}}, dst,
 		Limits{MaxBytes: 9}, nil, born)
 	if got := report.Stores[0]; got.Files != 2 || got.Bytes != 8 || got.Left[LeftTotal] != 1 {
 		t.Fatalf("the byte limit: %+v", got)
@@ -224,7 +228,7 @@ func TestALinkIsNotFollowed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories", "linked", "projects/*/memory", "via/memory"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories", "linked", "projects/*/memory", "via/memory"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +255,7 @@ func TestAnEntryThatCannotBeFollowedIsRefused(t *testing.T) {
 		{Name: "codex", Dir: src, Take: []string{"memories"}},
 		{Name: "codex", Dir: src, Take: []string{"memories"}},
 	}
-	report, err := Copy(context.Background(), stores, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), stores, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +278,7 @@ func TestAFolderAlreadyThereIsNotWrittenOver(t *testing.T) {
 	src, dst := filepath.Join(t.TempDir(), "codex"), filepath.Join(t.TempDir(), Folder)
 	write(t, src, "memories/note.md", "a note")
 	write(t, dst, "mine.md", "the identity's own")
-	_, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	_, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if !errors.Is(err, ErrExists) {
 		t.Fatalf("err = %v", err)
 	}
@@ -290,7 +294,7 @@ func TestACopyThatCannotBeWrittenIsNotCounted(t *testing.T) {
 	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, filepath.Join(blocked, Folder), Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, filepath.Join(blocked, Folder), Limits{}, nil, born)
 	if err == nil {
 		t.Fatal("a copy that wrote nothing returned no error")
 	}
@@ -325,20 +329,49 @@ func TestTheBuiltInStoresFollowTheAgentsOwnVariables(t *testing.T) {
 		t.Fatalf("%+v", stores)
 	}
 	dst := filepath.Join(t.TempDir(), Folder)
-	report, err := Copy(context.Background(), stores, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), stores, dst, Limits{}, nil, born)
 	if err != nil || report.Files() != 1 {
 		t.Fatalf("files=%d err=%v %s", report.Files(), err, report.Summary())
 	}
 	if _, err := os.Stat(filepath.Join(dst, "codex", "memories", "MEMORY.md")); err != nil {
 		t.Fatal(err)
 	}
-	moved := t.TempDir()
-	t.Setenv("CODEX_HOME", moved)
-	t.Setenv("CLAUDE_CONFIG_DIR", moved)
-	for _, s := range DefaultStores() {
-		if (s.Name == "codex" || s.Name == "claude-code") && s.Dir != moved {
-			t.Fatalf("%s does not follow its agent's variable: %s", s.Name, s.Dir)
+	movedClaude := t.TempDir()
+	movedCodex := t.TempDir()
+	write(t, movedClaude, "projects/demo/memory/MEMORY.md", "claude override remembers")
+	write(t, movedCodex, "memories/MEMORY.md", "codex override remembers")
+	t.Setenv("CLAUDE_CONFIG_DIR", movedClaude)
+	t.Setenv("CODEX_HOME", movedCodex)
+	overrideStores := DefaultStores()
+	for _, s := range overrideStores {
+		if s.Name == "claude-code" && s.Dir != movedClaude {
+			t.Fatalf("%s does not follow CLAUDE_CONFIG_DIR: %s", s.Name, s.Dir)
 		}
+		if s.Name == "codex" && s.Dir != movedCodex {
+			t.Fatalf("%s does not follow CODEX_HOME: %s", s.Name, s.Dir)
+		}
+	}
+	// Copy under the override variables while HOME still holds its own .codex note,
+	// and read back the destination to prove copied bytes come from the override dirs
+	// rather than from HOME.
+	dst2 := filepath.Join(t.TempDir(), Folder)
+	report2, err := CopyAsked(context.Background(), overrideStores, dst2, Limits{}, nil, born)
+	if err != nil || report2.Files() != 2 {
+		t.Fatalf("override copy: files=%d err=%v %s", report2.Files(), err, report2.Summary())
+	}
+	gotClaude, err := os.ReadFile(filepath.Join(dst2, "claude-code", "projects", "demo", "memory", "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("override claude-code note not copied to destination: %v", err)
+	}
+	if string(gotClaude) != "claude override remembers" {
+		t.Fatalf("override claude-code destination mismatch: got %q, want %q", string(gotClaude), "claude override remembers")
+	}
+	gotCodex, err := os.ReadFile(filepath.Join(dst2, "codex", "memories", "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("override codex note not copied to destination: %v", err)
+	}
+	if string(gotCodex) != "codex override remembers" {
+		t.Fatalf("override codex destination mismatch (must read CODEX_HOME, not HOME): got %q, want %q", string(gotCodex), "codex override remembers")
 	}
 }
 
@@ -351,10 +384,29 @@ func TestAPackagedClaudeIsFoundUnderItsPackage(t *testing.T) {
 		t.Fatalf("an unset directory was searched: %s", got)
 	}
 	config := t.TempDir()
+	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", config)
 	t.Setenv("APPDATA", config)
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude-code"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-home"))
+	if planted := os.Getenv("AII_TEST_PLANTED_CLI_ROOT"); planted != "" {
+		for _, k := range []string{"USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+			if v := os.Getenv(k); strings.HasPrefix(v, planted) {
+				t.Fatalf("TestAPackagedClaudeIsFoundUnderItsPackage leaked inherited %s=%q inside %q", k, v, planted)
+			}
+		}
+		if Present(DefaultStores()) {
+			t.Fatalf("TestAPackagedClaudeIsFoundUnderItsPackage read planted host CLI agent notes under %s: stores=%+v", planted, DefaultStores())
+		}
+		for _, s := range DefaultStores() {
+			if strings.HasPrefix(s.Dir, planted) {
+				t.Fatalf("DefaultStores leaked planted CLI root %s: %+v", planted, s)
+			}
+		}
+	}
 	for _, s := range DefaultStores() {
 		if s.Name == "claude-desktop-packaged" {
 			t.Fatalf("a packaged store is named where no package is: %s", s.Dir)
@@ -380,7 +432,7 @@ func TestAPackagedClaudeIsFoundUnderItsPackage(t *testing.T) {
 		t.Fatalf("the built-in stores do not look in both of the desktop app's folders: %+v", desktop)
 	}
 	dst := filepath.Join(t.TempDir(), Folder)
-	report, err := Copy(context.Background(), desktop, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), desktop, dst, Limits{}, nil, born)
 	if err != nil || report.Files() != 2 {
 		t.Fatalf("files=%d err=%v", report.Files(), err)
 	}
@@ -394,7 +446,7 @@ func TestAKindIsNamedInAnyCaseWithOrWithoutItsDot(t *testing.T) {
 	write(t, src, "memories/a.md", "a")
 	write(t, src, "memories/b.TXT", "b")
 	write(t, src, "memories/c.json", "{}")
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{Extensions: []string{"MD", ".TxT"}}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{Extensions: []string{"MD", ".TxT"}}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +468,7 @@ func TestAFileWithAnotherNameIsNotCopied(t *testing.T) {
 	if err := os.Link(filepath.Join(src, "auth.json"), filepath.Join(src, "memories", "auth.md")); err != nil {
 		t.Skipf("this file system makes no hard link: %v", err)
 	}
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +489,7 @@ func TestAFileWithAnotherNameIsNotCopied(t *testing.T) {
 func TestACopyIsANewFileWithOneName(t *testing.T) {
 	src, dst := filepath.Join(t.TempDir(), "codex"), filepath.Join(t.TempDir(), Folder)
 	write(t, src, "memories/note.md", "a note")
-	if _, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born); err != nil {
+	if _, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born); err != nil {
 		t.Fatal(err)
 	}
 	for _, rel := range tree(t, dst) {
@@ -490,7 +542,7 @@ func TestWhatIsSwappedForALinkAfterTheLookIsNotRead(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { beforeOpen = func(string) {} })
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +564,7 @@ func TestANoteThatHoldsAKeyIsLeft(t *testing.T) {
 	write(t, src, "memories/pasted.md", "use sk-"+strings.Repeat("A1b2", 10)+" for the test")
 	write(t, src, "memories/pem.md", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbg==\n")
 	write(t, src, "memories/custom.md", "code word: BLUEBIRD-7")
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,14 +576,14 @@ func TestANoteThatHoldsAKeyIsLeft(t *testing.T) {
 	}
 	// The operator's own shapes replace the built-in ones whole.
 	dst = filepath.Join(t.TempDir(), Folder)
-	report, err = Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{Secrets: []string{`BLUEBIRD-\d`}}, nil, born)
+	report, err = CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{Secrets: []string{`BLUEBIRD-\d`}}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := report.Stores[0]; got.Files != 3 || got.Left[LeftSecret] != 1 {
 		t.Fatalf("the operator's shapes: %+v", got)
 	}
-	if _, err := Copy(context.Background(), nil, filepath.Join(t.TempDir(), Folder), Limits{Secrets: []string{"("}}, nil, born); err == nil {
+	if _, err := CopyAsked(context.Background(), nil, filepath.Join(t.TempDir(), Folder), Limits{Secrets: []string{"("}}, nil, born); err == nil {
 		t.Fatal("a shape that is not a regular expression was taken")
 	}
 }
@@ -546,7 +598,7 @@ func TestAPlaceTheHostKeepsIsNotRead(t *testing.T) {
 	}
 	slot := filepath.Join(real, "slot")
 	kept := func(p string) bool { return p == slot || strings.HasPrefix(p, slot+string(filepath.Separator)) }
-	report, err := Copy(context.Background(), []Store{{Name: "notes", Dir: src, Take: []string{"."}}}, dst, Limits{}, kept, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "notes", Dir: src, Take: []string{"."}}}, dst, Limits{}, kept, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,21 +608,21 @@ func TestAPlaceTheHostKeepsIsNotRead(t *testing.T) {
 	if got := report.Stores[0]; got.Left[LeftKept] != 1 {
 		t.Fatalf("%+v", got)
 	}
-	report, err = Copy(context.Background(), []Store{{Name: "slot", Dir: filepath.Join(src, "slot"), Take: []string{"."}}}, filepath.Join(t.TempDir(), Folder), Limits{}, kept, born)
+	report, err = CopyAsked(context.Background(), []Store{{Name: "slot", Dir: filepath.Join(src, "slot"), Take: []string{"."}}}, filepath.Join(t.TempDir(), Folder), Limits{}, kept, born)
 	if err != nil || report.Files() != 0 || !strings.Contains(report.Stores[0].Refused, "a place the host keeps") {
 		t.Fatalf("a store that is a kept place was read: %+v %v", report.Stores, err)
 	}
 }
 
 // THE COPY STOPS LOOKING AT ITS BOUND. A store named whole may hold more
-// names than a birth should wait on; past MaxEntries the copy looks at
+// names than a press should wait on; past MaxEntries the copy looks at
 // nothing more, and says so.
 func TestTheCopyStopsLookingAtItsBound(t *testing.T) {
 	src, dst := filepath.Join(t.TempDir(), "notes"), filepath.Join(t.TempDir(), Folder)
 	for _, n := range []string{"a", "b", "c", "d", "e", "f"} {
 		write(t, src, n+".md", n)
 	}
-	report, err := Copy(context.Background(), []Store{{Name: "notes", Dir: src, Take: []string{"."}}}, dst, Limits{MaxEntries: 4}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "notes", Dir: src, Take: []string{"."}}}, dst, Limits{MaxEntries: 4}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +643,7 @@ func TestTheManifestListsEveryCopyAndTheOperatorIsTold(t *testing.T) {
 	src, dst := filepath.Join(t.TempDir(), "codex"), filepath.Join(t.TempDir(), Folder)
 	write(t, src, "memories/note.md", "a note")
 	write(t, src, "memories/state.json", "{}")
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,11 +657,14 @@ func TestTheManifestListsEveryCopyAndTheOperatorIsTold(t *testing.T) {
 		t.Fatalf("the manifest:\n%s\nwant the line:\n%s", manifest, line)
 	}
 	told := report.Told()
-	for _, say := range []string{"1 note that other AI agents kept on this machine was copied into other-agents/ in their home, for them to read",
-		"codex, 1 file (6 bytes) from " + src, "Left where they were: codex: 1 not .md or .txt.", "other-agents/MANIFEST.txt", "genesis.agent_memory.off"} {
+	for _, say := range []string{"When you pressed Copy notes (2026-10-12T19:00:00Z), 1 note that other AI agents kept on this machine was copied into other-agents/ in their home as files they can read with the tools they have (nothing in this release learns from them)",
+		"codex, 1 file (6 bytes) from " + src, "Left where they were: codex: 1 not .md or .txt.", "other-agents/MANIFEST.txt"} {
 		if !strings.Contains(told, say) {
 			t.Errorf("the operator is not told %q: %s", say, told)
 		}
+	}
+	if strings.Contains(told, "A birth that should copy nothing") || strings.Contains(told, "At this identity's birth") {
+		t.Errorf("the operator is still told a birth copies notes: %s", told)
 	}
 	if (Report{}).Told() != "" {
 		t.Fatal("a copy of nothing tells the operator something")
@@ -674,7 +729,7 @@ func TestTheBuiltInShapesKnowTheCommonKeysAndTokens(t *testing.T) {
 		write(t, src, "memories/plain-"+name+".md", body)
 	}
 	dst := filepath.Join(t.TempDir(), Folder)
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +779,7 @@ func TestAFolderSwappedForALinkAfterItIsListedIsNotGoneThrough(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { beforeOpen = func(string) {} })
-	if _, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, kept, born); err != nil {
+	if _, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, kept, born); err != nil {
 		t.Fatal(err)
 	}
 	for _, rel := range tree(t, dst) {
@@ -744,7 +799,7 @@ func TestAFolderIsListedOnlyAsFarAsTheBound(t *testing.T) {
 	most := 0
 	afterList = func(_ string, names int) { most = max(most, names) }
 	t.Cleanup(func() { afterList = func(string, int) {} })
-	report, err := Copy(context.Background(), []Store{{Name: "s", Dir: src, Take: []string{"memories"}}}, filepath.Join(t.TempDir(), Folder), Limits{MaxEntries: 10}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "s", Dir: src, Take: []string{"memories"}}}, filepath.Join(t.TempDir(), Folder), Limits{MaxEntries: 10}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +818,7 @@ func TestAStoreTheCopyNeverReachedIsSaidToBeOne(t *testing.T) {
 	}
 	codex := filepath.Join(t.TempDir(), "codex")
 	write(t, codex, "memories/MEMORY.md", "codex remembers")
-	report, err := Copy(context.Background(), []Store{
+	report, err := CopyAsked(context.Background(), []Store{
 		{Name: "big", Dir: big, Take: []string{"memories"}},
 		{Name: "codex", Dir: codex, Take: []string{"memories"}},
 	}, filepath.Join(t.TempDir(), Folder), Limits{MaxEntries: 10}, nil, born)
@@ -789,7 +844,7 @@ func TestTheIndexSaysWhatWasLeftAndWhyAndNoMore(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "codex")
 	write(t, src, "memories/note.md", "a note")
 	write(t, src, "memories/state.json", "{}")
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, filepath.Join(t.TempDir(), Folder), Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, filepath.Join(t.TempDir(), Folder), Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +875,7 @@ func TestACopyIsNeverWrittenOverWhatStandsThere(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { beforeOpen = func(string) {} })
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err == nil {
 		t.Fatal("a copy that met a file at its place returned no error")
 	}
@@ -838,7 +893,7 @@ func TestAStarDoesNotMatchADotName(t *testing.T) {
 	src, dst := filepath.Join(t.TempDir(), "claude"), filepath.Join(t.TempDir(), Folder)
 	write(t, src, "projects/a/memory/note.md", "a note")
 	write(t, src, "projects/.hidden/memory/note.md", "bookkeeping")
-	if _, err := Copy(context.Background(), []Store{{Name: "claude-code", Dir: src, Take: []string{"projects/*/memory"}}}, dst, Limits{}, nil, born); err != nil {
+	if _, err := CopyAsked(context.Background(), []Store{{Name: "claude-code", Dir: src, Take: []string{"projects/*/memory"}}}, dst, Limits{}, nil, born); err != nil {
 		t.Fatal(err)
 	}
 	if got := tree(t, dst); !slices.Equal(got, []string{"MANIFEST.txt", "README.md", "claude-code/projects/a/memory/note.md"}) {
@@ -875,7 +930,7 @@ func TestAFolderSwappedForALinkBeforeItIsEnteredIsNotEntered(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { beforeOpen = func(string) {} })
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, kept, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, kept, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +955,7 @@ func TestTheCopyGoesNoDeeperThanItsBound(t *testing.T) {
 	}
 	write(t, src, deep+"/bottom.md", "at the bottom")
 	write(t, src, "memories/d00/d01/shallow.md", "near the top")
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -916,7 +971,7 @@ func TestTheCopyGoesNoDeeperThanItsBound(t *testing.T) {
 		}
 	}
 	// The operator's bound.
-	report, err = Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, filepath.Join(t.TempDir(), Folder), Limits{MaxDepth: 2}, nil, born)
+	report, err = CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, filepath.Join(t.TempDir(), Folder), Limits{MaxDepth: 2}, nil, born)
 	if err != nil || report.Files() != 0 || report.Stores[0].Left[LeftDeep] != 1 {
 		t.Fatalf("max_depth 2: files=%d %+v err=%v", report.Files(), report.Stores[0], err)
 	}
@@ -937,7 +992,7 @@ func TestAStoreWhoseFolderIsReplacedWhileItIsOpenedIsNotRead(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { beforeOpen = func(string) {} })
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,7 +1010,7 @@ func TestAnAWSExampleAndAGitHashAreNotSecrets(t *testing.T) {
 	write(t, src, "memories/hash.md", "Rotated the AWS secret in commit "+strings.Repeat("0123456789abcdef", 3)[:40])
 	write(t, src, "memories/example.md", "the docs use AKIAIOSFODNN7EXAMPLE as the key id")
 	write(t, src, "memories/real.md", "aws_secret_access_key = "+strings.Repeat("wJalrXUtnFEMIK7MDENG", 2))
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -976,7 +1031,7 @@ func TestAnExampleExemptsOnlyItself(t *testing.T) {
 	write(t, src, "memories/url.md", "mirror: https://AKIAIOSFODNN7EXAMPLE:Real-Pass-9f3k@s3.example/bucket\n")
 	write(t, src, "memories/id.md", "the docs use AKIAIOSFODNN7EXAMPLE as the key id\n")
 	write(t, src, "memories/secret.md", "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")
-	report, err := Copy(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
+	report, err := CopyAsked(context.Background(), []Store{{Name: "codex", Dir: src, Take: []string{"memories"}}}, dst, Limits{}, nil, born)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1029,5 +1084,45 @@ func TestAFolderPutInThePlaceOfTheOneMadeIsNotWrittenInto(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPackagedClaudeTestIsolatesInheritedCLIAgentRoots spawns
+// TestAPackagedClaudeIsFoundUnderItsPackage in a fresh subprocess with planted
+// disposable CLAUDE_CONFIG_DIR, CODEX_HOME, and USERPROFILE values so it proves
+// the test does not inherit host CLI agent-notes roots.
+func TestPackagedClaudeTestIsolatesInheritedCLIAgentRoots(t *testing.T) {
+	planted := t.TempDir()
+	claude := filepath.Join(planted, "claude")
+	codex := filepath.Join(planted, "codex")
+	home := filepath.Join(planted, "home")
+	write(t, claude, "projects/demo/memory/MEMORY.md", "planted claude note")
+	write(t, codex, "memories/MEMORY.md", "planted codex note")
+	write(t, home, ".codex/memories/MEMORY.md", "planted userprofile codex note")
+
+	cmd := exec.Command(os.Args[0], "-test.v", "-test.run=^TestAPackagedClaudeIsFoundUnderItsPackage$")
+	overrides := map[string]string{
+		"AII_TEST_PLANTED_CLI_ROOT": planted,
+		"CLAUDE_CONFIG_DIR":         claude,
+		"CODEX_HOME":                codex,
+		"USERPROFILE":               home,
+	}
+	env := make([]string, 0, len(os.Environ())+len(overrides))
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok {
+			if _, drop := overrides[k]; drop {
+				continue
+			}
+		}
+		env = append(env, kv)
+	}
+	for k, v := range overrides {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("TestAPackagedClaudeIsFoundUnderItsPackage leaked inherited CLI agent roots (%v):\n%s", err, string(out))
 	}
 }

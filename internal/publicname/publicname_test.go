@@ -25,10 +25,13 @@ func TestBootAdviceNamesTheTrustedURLAndNeverTheRootWhenANameIsHeld(t *testing.T
 		{"name held", true, "10.0.0.5", issued, mat, false, 1, "https://ui.abc.example.test:8180", "certutil"},
 		{"name held and resolving", true, "10.0.0.5", dashboard.PublicNameState{Status: StatusIssued, Origin: "https://ui.abc.example.test:8180", Address: "10.0.0.5", ResolvesTo: "10.0.0.5"}, mat, false, 1, "resolves to 10.0.0.5", "certutil"},
 		{"name claiming", true, "10.0.0.5", dashboard.PublicNameState{Status: StatusClaiming, Origin: "https://ui.abc.example.test:8180"}, mat, false, 1, "being issued", "certutil"},
-		{"no name, root just minted", true, "10.0.0.5", dashboard.PublicNameState{Status: StatusNone}, mat, false, 5, "certutil", ""},
+		{"no name, root just minted", true, "10.0.0.5", dashboard.PublicNameState{Status: StatusNone}, &dashboard.TLSMaterial{CACertPath: "/x/dashboard-ca.crt", Regenerated: true, RootMinted: true}, false, 5, "certutil", ""},
 		{"no name, root reused", true, "10.0.0.5", dashboard.PublicNameState{Status: StatusNone}, &dashboard.TLSMaterial{CACertPath: "/x/dashboard-ca.crt"}, false, 1, "not claimed yet", "certutil"},
 		{"declined", true, "10.0.0.5", dashboard.PublicNameState{Status: StatusNone}, nil, true, 1, "server_url = none", "certutil"},
 		{"tls on loopback", true, "127.0.0.1", dashboard.PublicNameState{Status: StatusNone}, nil, false, 1, "secure context", "certutil"},
+		// a host the local certificate leaves off is said.
+		{"no name, host left off the local certificate", true, "mybox.example", dashboard.PublicNameState{Status: StatusNone}, &dashboard.TLSMaterial{CACertPath: "/x/dashboard-ca.crt", Unnamed: "mybox.example"}, false, 2, "cannot name mybox.example. To connect from another device, set 'Listens on'", "certutil"},
+		{"name held, host left off", true, "mybox.example", issued, &dashboard.TLSMaterial{CACertPath: "/x/dashboard-ca.crt", Unnamed: "mybox.example"}, false, 1, "https://ui.abc.example.test:8180", "cannot name"},
 	} {
 		got := dashboardAdvice(c.tlsOn, c.host, c.st, c.mat, c.declined)
 		joined := strings.Join(got, "\n")

@@ -46,7 +46,7 @@ func TestEveryTableDeclaresItsProvenance(t *testing.T) {
 		t.Fatalf("catalog has %d tables, schema.sql declares %d", len(Catalog), len(declared))
 	}
 	d, e := DerivedTables(), EphemeralTables()
-	if len(d) != 11 || len(e) != 24 {
+	if len(d) != 11 || len(e) != 25 {
 		t.Fatalf("derived=%d ephemeral=%d; the counts changed — say so in contract and the docs", len(d), len(e))
 	}
 	if d[len(d)-1] != "ledger" {

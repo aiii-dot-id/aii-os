@@ -36,7 +36,7 @@ func (a *App) admitOperatorChat(ctx context.Context, text string) (bool, error) 
 }
 
 func (a *App) admitConstrainedChat(ctx context.Context, text string) error {
-	if _, present := conversation.RequestOptionsFromContext(ctx); !present {
+	if !conversation.HasRequestOptions(ctx) {
 		return errors.New("request options are missing")
 	}
 	if a.turnGate == nil || a.toolReg == nil {

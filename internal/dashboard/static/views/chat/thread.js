@@ -2,6 +2,7 @@
 import { holdUntilHand } from '../../shell/keep.js';
 import { S } from '../../state.js';
 import { $, copyText, esc, composing } from '../../util.js';
+import { morphHTML, patchChildren } from '../../dom.js';
 import { send, wsReady } from '../../ws.js';
 import { ownsThread } from '../../registry.js';
 import { setThinking } from '../../presence.js';
@@ -39,7 +40,7 @@ export function appendThread(el, before = null) {
 export function renderSteering(pending) {
   const el = $('steerq');
   if (!el) return;
-  if (!pending || !pending.length) { el.className = 'steerq'; el.innerHTML = ''; return; }
+  if (!pending || !pending.length) { el.className = 'steerq'; morphHTML(el, ''); return; }
   el.className = 'steerq on';
   const title = pending.length + (pending.length === 1 ? ' message waiting' : ' messages waiting') + ' for the next tool call';
   let details = el.querySelector('details');
@@ -51,16 +52,16 @@ export function renderSteering(pending) {
 
 const COPY_ICON = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.5v-.3A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7h.3"/></svg>';
 const COPIED_ICON = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>';
-const theirName = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+const theirName = () => (S.stats && S.stats.name) || '';
 export function copyButton(text) {
   const b = document.createElement('button');
   const label = '<span>' + esc(W.copy) + '</span>';
   b.type = 'button'; b.className = 'msg-chip copyb';
-  b.innerHTML = COPY_ICON + label; b.dataset.copyText = text;
+  morphHTML(b, COPY_ICON + label); b.dataset.copyText = text;
   b.onclick = async () => {
     if (!(await copyText(b.dataset.copyText))) { toast('Could not copy \u2014 the browser refused the clipboard.'); return; }
-    b.innerHTML = COPIED_ICON + label;
-    setTimeout(() => { b.innerHTML = COPY_ICON + label; }, 1200);
+    morphHTML(b, COPIED_ICON + label);
+    setTimeout(() => { morphHTML(b, COPY_ICON + label); }, 1200);
   };
   return b;
 }
@@ -76,8 +77,8 @@ function messageEl(role, text, whoNote, voiceRef) {
   const d = document.createElement('div');
   d.className = 'msg ' + role;
   const who = role === 'identity' ? theirName() || W.yourIdentity : role === 'operator' ? W.you : role === 'participant' ? 'participant' : '';
-  d.innerHTML = (who ? '<div class="who">' + esc(who) + (whoNote ? ' · <span class="speaker">' + esc(whoNote) + '</span>' : '') + '</div>' : '') +
-    '<div class="body">' + esc(text) + '</div>';
+  morphHTML(d, (who ? '<div class="who">' + esc(who) + (whoNote ? ' · <span class="speaker">' + esc(whoNote) + '</span>' : '') + '</div>' : '') +
+    '<div class="body">' + esc(text) + '</div>');
   if (role === 'identity' || role === 'operator') d.appendChild(messageActs(text));
   if (voiceRef) d.dataset.voiceRef = voiceRef;
   return d;
@@ -109,7 +110,7 @@ function thinkingMarker() {
   if (!thinkingEl) {
     thinkingEl = document.createElement('div');
     thinkingEl.className = 'msg identity thinking-row';
-    thinkingEl.innerHTML = '<div class="thinking"><i></i><i></i><i></i></div>';
+    morphHTML(thinkingEl, '<div class="thinking"><i></i><i></i><i></i></div>');
   }
   return thinkingEl;
 }
@@ -414,7 +415,7 @@ export function presentationRow(el, item) {
     if (said.length && !sent) { sent = document.createElement('div'); sent.className = 'delivery-notes'; el.querySelector('.record-qualification').before(sent); }
     if (sent) {
       const sig = JSON.stringify(said);
-      if (sent.dataset.signature !== sig) { sent.dataset.signature = sig; sent.replaceChildren(...said.map(n => osNote.render(Object.assign({ live: false }, n)))); }
+      if (sent.dataset.signature !== sig) { sent.dataset.signature = sig; patchChildren(sent, ...said.map(n => osNote.render(Object.assign({ live: false }, n)))); }
     }
   }
   const notes = [];

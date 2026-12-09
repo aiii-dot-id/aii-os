@@ -7,6 +7,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 )
 
@@ -97,6 +99,8 @@ type Catalog struct {
 	cache     string
 	line      string
 	root      *sigenvelope.PublicKeyEnvelope
+	roots     *rootlist.List
+	now       func() time.Time
 	url       func() string
 	poke      chan struct{}
 	fetch     func(ctx context.Context, url string, max int64) ([]byte, error)
@@ -163,13 +167,45 @@ func before(fetched, held string) bool {
 }
 
 func (c *Catalog) Open(dir, cache string, root *sigenvelope.PublicKeyEnvelope, url func() string) {
-	c.dir, c.cache, c.root, c.url = dir, cache, root, url
+	c.dir, c.cache, c.root, c.roots, c.url = dir, cache, root, nil, url
+	c.openInit()
+}
+
+func (c *Catalog) OpenWithRootList(dir, cache string, list *rootlist.List, url func() string) {
+	c.dir, c.cache, c.root, c.roots, c.url = dir, cache, nil, list, url
+	c.openInit()
+}
+
+func (c *Catalog) clockNow() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *Catalog) hasRoot() bool { return c.root != nil || c.roots != nil }
+
+func (c *Catalog) loadForLine(dir, line string) (*Index, error) {
+	if c.roots != nil {
+		return LoadCatalogForLineWithList(dir, c.roots, line, c.clockNow())
+	}
+	return LoadCatalogForLineAt(dir, c.root, line, c.clockNow())
+}
+
+func (c *Catalog) parseForLine(md, sig []byte, line string) (*Index, error) {
+	if c.roots != nil {
+		return ParseCatalogForLineWithList(md, sig, c.roots, line, c.clockNow())
+	}
+	return ParseCatalogForLineAt(md, sig, c.root, line, c.clockNow())
+}
+
+func (c *Catalog) openInit() {
 	if c.line == "" {
 		c.line = OwnLine()
 	}
 	c.poke = make(chan struct{}, 1)
 	if c.dir != "" {
-		cat, err := LoadCatalogForLine(c.dir, root, c.line)
+		cat, err := c.loadForLine(c.dir, c.line)
 		if err != nil {
 			c.refused(fmt.Errorf("catalog at %s unavailable: %w", c.dir, err))
 			return
@@ -183,7 +219,7 @@ func (c *Catalog) Open(dir, cache string, root *sigenvelope.PublicKeyEnvelope, u
 		return
 	}
 
-	cat, err := LoadCatalogForLine(c.cache, root, c.line)
+	cat, err := c.loadForLine(c.cache, c.line)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) || !cacheAbsent(c.cache, c.line) {
 
@@ -219,20 +255,24 @@ func (c *Catalog) adopt(cat *Index, fetchedAt string) {
 }
 
 func (c *Catalog) Refresh(ctx context.Context) error {
-	if c.root == nil {
+	if !c.hasRoot() {
 		return c.refused(errors.New("no platform_release root is pinned — a fetched catalog cannot be verified"))
 	}
 	url := c.url()
+	if err := unfetchable(url); err != nil {
+		return c.refused(err)
+	}
 	lim := c.Limits()
 	md, err := c.get(ctx, url, lim.MaxIndexBytes)
 	if err != nil {
-		return c.refused(fmt.Errorf("fetching the index: %w", notPublished(err, c.line, url)))
+
+		return c.refused(&fetchError{what: "fetching the index", dest: Destination(url), err: notPublished(err, c.line, url)})
 	}
-	sig, err := c.get(ctx, url+".sig", lim.MaxSignatureBytes)
+	sig, err := c.get(ctx, sigURL(url), lim.MaxSignatureBytes)
 	if err != nil {
-		return c.refused(fmt.Errorf("fetching the index signature: %w", err))
+		return c.refused(&fetchError{what: "fetching the index signature", dest: Destination(url), err: err})
 	}
-	cat, err := ParseCatalogForLine(md, sig, c.root, c.line)
+	cat, err := c.parseForLine(md, sig, c.line)
 	if err != nil {
 		return c.refused(err)
 	}
@@ -263,7 +303,7 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 	}
 	c.mu.Unlock()
 	c.keep.Unlock()
-	logsink.Info("catalog.end", "catalog refreshed from %s — %d plugin(s) available", url, len(cat.Plugins))
+	logsink.Info("catalog.end", "catalog refreshed from %s — %d plugin(s) available", Destination(url), len(cat.Plugins))
 	if kept != nil {
 		logsink.Warn("catalog.error", "%v", kept)
 		return kept
@@ -286,17 +326,55 @@ const catalogNotPublished = "no catalog for AII OS %s is published at %s yet"
 func notPublished(err error, line, url string) error {
 	var status *StatusError
 	if errors.As(err, &status) && status.Code == http.StatusNotFound {
-		return &NotPublishedError{Line: lineOrLegacy(line), URL: url}
+		return &NotPublishedError{Line: lineOrLegacy(line), URL: Destination(url)}
 	}
 	return err
 }
 
+func Destination(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "the configured catalog address"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+type fetchError struct {
+	what, dest string
+	err        error
+}
+
+func (e *fetchError) Error() string { return e.what + " from " + e.dest + ": " + fetchCause(e.err) }
+
+func fetchCause(err error) string {
+	var np *NotPublishedError
+	var st *StatusError
+	var big *tooBigError
+	switch {
+	case errors.As(err, &np):
+		return np.Error()
+	case errors.As(err, &st):
+		return st.Error()
+	case errors.As(err, &big):
+		return big.Error()
+	}
+	return firewall.FetchFailure(err)
+}
+
+type tooBigError struct{ max int64 }
+
+func (e *tooBigError) Error() string {
+	return fmt.Sprintf("the answer exceeds the %d-byte bound", e.max)
+}
+
+func (e *fetchError) Unwrap() error { return e.err }
+
 func (c *Catalog) FetchLine(ctx context.Context, line string) (*Index, error) {
-	if c.root == nil {
+	if !c.hasRoot() {
 		return nil, errors.New("no platform_release root is pinned — a fetched catalog cannot be verified")
 	}
 	if c.dir != "" {
-		cat, err := LoadCatalogForLine(c.dir, c.root, line)
+		cat, err := c.loadForLine(c.dir, line)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, &NotPublishedError{Line: lineOrLegacy(line), URL: filepath.Join(c.dir, CatalogFileFor(line))}
 		}
@@ -305,17 +383,21 @@ func (c *Catalog) FetchLine(ctx context.Context, line string) (*Index, error) {
 	if c.url == nil {
 		return nil, errors.New("no catalog is configured")
 	}
-	url := LineURL(c.url(), line)
+	base := c.url()
+	if err := unfetchable(base); err != nil {
+		return nil, err
+	}
+	url := LineURL(base, line)
 	lim := c.Limits()
 	md, err := c.get(ctx, url, lim.MaxIndexBytes)
 	if err != nil {
-		return nil, notPublished(err, line, url)
+		return nil, &fetchError{what: "fetching the " + lineOrLegacy(line) + " index", dest: Destination(url), err: notPublished(err, line, url)}
 	}
-	sig, err := c.get(ctx, url+".sig", lim.MaxSignatureBytes)
+	sig, err := c.get(ctx, sigURL(url), lim.MaxSignatureBytes)
 	if err != nil {
-		return nil, err
+		return nil, &fetchError{what: "fetching the " + lineOrLegacy(line) + " index signature", dest: Destination(url), err: err}
 	}
-	return ParseCatalogForLine(md, sig, c.root, line)
+	return c.parseForLine(md, sig, line)
 }
 
 func (c *Catalog) Line() string {
@@ -329,7 +411,24 @@ func (c *Catalog) FetchBeside(ctx context.Context, name string, max int64) ([]by
 	if c.url == nil {
 		return nil, errors.New("no catalog is configured, so nothing is published beside it")
 	}
-	return c.get(ctx, PublishedBeside(c.url(), name), max)
+	base := c.url()
+	if err := unfetchable(base); err != nil {
+		return nil, err
+	}
+	url := beside(base, func(file string) string { return PublishedBeside(file, name) })
+	raw, err := c.get(ctx, url, max)
+	if err != nil {
+
+		return nil, &fetchError{what: "fetching " + name + " beside the catalog", dest: Destination(url), err: err}
+	}
+	return raw, nil
+}
+
+func unfetchable(url string) error {
+	if err := CheckURL(url); err != nil {
+		return fmt.Errorf("plugins.catalog_url %w; nothing was fetched from it", err)
+	}
+	return nil
 }
 
 func (c *Catalog) SetLimits(limits func() LimitsConfig) { c.limits = limits }
@@ -393,8 +492,23 @@ func keepFile(dir, name string, data []byte) error {
 	return err
 }
 
+var (
+	fetchGuard                       = firewall.FetchGuard
+	fetchTransport http.RoundTripper = nil
+)
+
+func catalogClient(guard func(context.Context, string) error, transport http.RoundTripper) *http.Client {
+	client := firewall.GuardedClient(0, guard, transport)
+	next := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Referer")
+		return next(req, via)
+	}
+	return client
+}
+
 func fetchSmall(ctx context.Context, url string, max int64) ([]byte, error) {
-	if err := firewall.FetchGuard(ctx, url); err != nil {
+	if err := fetchGuard(ctx, url); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -402,7 +516,7 @@ func fetchSmall(ctx context.Context, url string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "AII-OS/1.0 (plugin catalog)")
-	client := firewall.GuardedClient(0, nil, nil)
+	client := catalogClient(fetchGuard, fetchTransport)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -416,7 +530,7 @@ func fetchSmall(ctx context.Context, url string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(body)) > max {
-		return nil, fmt.Errorf("%s exceeds the %d-byte bound", url, max)
+		return nil, &tooBigError{max: max}
 	}
 	return body, nil
 }

@@ -215,7 +215,7 @@ func TestOpeningIsALifeNotForensics(t *testing.T) {
 	}
 }
 
-func TestComposeFoldedKeepsIdentityWholeFoldsWorkingTruth(t *testing.T) {
+func TestAChildsComposeKeepsIdentityWholeFoldsWorkingTruth(t *testing.T) {
 	rm := accordionRings(t)
 	rm.SetSection(ring.Ring3, "working_truth", strings.Repeat("long working truth. ", 50))
 	c := newTestComposer(rm, 32000)
@@ -232,14 +232,24 @@ func TestComposeFoldedKeepsIdentityWholeFoldsWorkingTruth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folded, err := c.ComposeFolded("goal state", 0)
+	folded, err := c.ComposeChildWithContext(c.MaxTokens(), 0, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Identity whole: stable prefixes byte-identical.
-	if full.Text[:full.StableLen] != folded.Text[:folded.StableLen] {
-		t.Fatal("the stable prefix (constitutional self + who-they-are + tools) must be IDENTICAL — that is what cache-shares with the parent")
+	// Identity whole: the two texts are byte-identical up to How You Act's
+	// shared head; after it a child reads its own sentences (CHILDPROMPT),
+	// the last of the stable prefix. A common text, not a common cache
+	// entry: the breakpoint and the local key cover the whole prefix.
+	head := strings.Index(folded.Text, toolGuidanceHead)
+	if head < 0 || head+len(toolGuidanceHead) > folded.StableLen {
+		t.Fatal("a child's stable prefix carries no How You Act")
+	}
+	if shared := head + len(toolGuidanceHead); full.Text[:shared] != folded.Text[:shared] {
+		t.Fatal("the stable prefix (constitutional self + who-they-are) must be IDENTICAL to the parent's up to How You Act's head")
+	}
+	if !strings.Contains(folded.Text[head:folded.StableLen], "Nobody is beside you in this work.") {
+		t.Fatal("the rest of a child's stable prefix is not its own How You Act")
 	}
 	// Working truth folded with a route.
 	var r3Folded bool

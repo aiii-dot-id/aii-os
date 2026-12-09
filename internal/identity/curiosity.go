@@ -51,6 +51,6 @@ func (e *Engine) verbCuriosity(_ context.Context, args map[string]any) (string, 
 		}
 		return store.RenderCuriosityCue(*cue), nil
 	default:
-		return "", fmt.Errorf("unknown curiosity action %q — note, show, clear", action)
+		return "", fmt.Errorf("unknown curiosity action — note, show, clear")
 	}
 }

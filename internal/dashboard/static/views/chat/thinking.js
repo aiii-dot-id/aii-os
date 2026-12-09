@@ -1,5 +1,6 @@
 import { signedFetch } from '../../pagekey.js';
 import { h } from '../../util.js';
+import { patchChildren } from '../../dom.js';
 import W from '../../strings/chat.js';
 import { setText } from './dom.js';
 
@@ -16,7 +17,7 @@ function fill(body, turn, first) {
   const summary = body.parentElement.querySelector(':scope > summary');
   setText(summary, first.may_be_summary ? W.thinkingSummary : W.thinking);
   const text = h('pre', { class: 'record-thinking__text' }, first.text);
-  body.replaceChildren(
+  patchChildren(body,
     h('p', { class: 'interaction-meta' }, [first.models, first.created_at].filter(Boolean).join(' · ')),
     first.may_be_summary && h('p', { class: 'thinking-note' }, W.thinkingSummaryHint),
     text);
@@ -45,16 +46,16 @@ export function disclosure(el) {
     const turn = el.dataset.thinkingTurn || '';
     if (!box.open || !turn || box.dataset.thinking === turn) return;
     box.dataset.thinking = turn;
-    body.replaceChildren();
+    patchChildren(body);
     try {
       const first = await readThinking(turn, 1);
       if (box.dataset.thinking !== turn) return;
       if (first.recorded) fill(body, turn, first);
-      else body.replaceChildren(h('p', { class: 'thinking-note' }, W.thinkingNone));
+      else patchChildren(body, h('p', { class: 'thinking-note' }, W.thinkingNone));
     } catch (e) {
       if (box.dataset.thinking !== turn) return;
       delete box.dataset.thinking;
-      body.replaceChildren(h('p', { class: 'thinking-note' }, String(e.message || e)));
+      patchChildren(body, h('p', { class: 'thinking-note' }, String(e.message || e)));
     }
   });
   return box;

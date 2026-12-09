@@ -21,8 +21,6 @@ import (
 
 const pageKeyTestToken = "a-token-of-honest-length-for-the-page-key-0123456789"
 
-// keyServer is a serving dashboard that asks for its token, on plain
-// loopback: what a browser on this machine reaches.
 func keyServer(t *testing.T, h *WSHandler) (*Server, string) {
 	t.Helper()
 	if h == nil {
@@ -38,20 +36,15 @@ func keyServer(t *testing.T, h *WSHandler) (*Server, string) {
 	return s, bound
 }
 
-// cookieName is the sign-in cookie's name for the dashboard at bound.
 func cookieName(bound string) string {
 	_, port, _ := net.SplitHostPort(bound)
 	return "aii_token_" + port
 }
 
-// tlsCookieName is the sign-in cookie's name for a request that arrived over
-// TLS at port: the __Host- cookie (dashboardCookieName).
 func tlsCookieName(port string) string {
 	return hostCookiePrefix + "aii_token_" + port
 }
 
-// signInAt signs in at bound with credential, as the sign-in form does, and
-// answers the two halves its answer gave: the cookie's value and the page key.
 func signInAt(t *testing.T, bound, credential string) (cookie, key string) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, "http://"+bound+"/auth/token", strings.NewReader(credential))
@@ -72,8 +65,6 @@ func signInAt(t *testing.T, bound, credential string) (cookie, key string) {
 	return cookie, res.Header.Get(pageKeyHeader)
 }
 
-// ask sends one request to bound as a page there would: this site's Origin,
-// the cookie when given, and the page key in its header when given.
 func ask(t *testing.T, bound, method, address, cookie, key string) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequest(method, "http://"+bound+address, strings.NewReader("{}"))
@@ -93,8 +84,6 @@ func ask(t *testing.T, bound, method, address, cookie, key string) *http.Respons
 	return res
 }
 
-// dialHello opens bound's socket with the cookie and sends first what a page
-// sends: the hello with key, or first when it is given ("" sends nothing).
 func dialHello(t *testing.T, bound, cookie, key string, first ...string) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -121,7 +110,6 @@ func dialHello(t *testing.T, bound, cookie, key string, first ...string) *websoc
 	return conn
 }
 
-// firstFrame reads the socket's next frame, or how it was closed.
 func firstFrame(conn *websocket.Conn) (frame string, closed websocket.StatusCode, reason string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -136,12 +124,6 @@ func firstFrame(conn *websocket.Conn) (frame string, closed websocket.StatusCode
 	return string(data), 0, ""
 }
 
-// THE COOKIE ALONE OPENS NO PRIVATE ROUTE. For every route of the table that
-// asks for the page key, a request carrying a valid cookie and this site's
-// Origin, and no key, is refused before its handler, and says the page key
-// is what it lacked; the same request with the key passes the wall. The
-// fault this closes: a program on another port of this machine, given the
-// cookie by one link opened in the operator's browser, was the operator.
 func TestTheCookieAloneOpensNoPrivateRoute(t *testing.T) {
 	s, bound := keyServer(t, nil)
 	cookie, key := signInAt(t, bound, pageKeyTestToken)
@@ -169,8 +151,6 @@ func TestTheCookieAloneOpensNoPrivateRoute(t *testing.T) {
 	}
 }
 
-// THE PAGE KEY ALONE OPENS NOTHING EITHER. Without the cookie a key is
-// refused on every route that asks for both, and on the socket's handshake.
 func TestThePageKeyAloneOpensNothing(t *testing.T) {
 	s, bound := keyServer(t, nil)
 	_, key := signInAt(t, bound, pageKeyTestToken)
@@ -192,12 +172,6 @@ func TestThePageKeyAloneOpensNothing(t *testing.T) {
 	}
 }
 
-// THE SOCKET ASKS FOR THE PAGE KEY IN ITS FIRST MESSAGE. With a valid
-// cookie, a first message that is a hello with no key, a wrong key, or a key
-// made under a token rotated since is answered by a close with 4401 before
-// anything else is sent; a wrong key is slowed and written down as a guess, a
-// missing one is not. A page from before the page key, whose first message is
-// a query, is told to reload and closed. With both halves the session begins.
 func TestTheSocketAsksForThePageKeyInItsFirstMessage(t *testing.T) {
 	s, bound := keyServer(t, nil)
 	var slowed int
@@ -224,9 +198,6 @@ func TestTheSocketAsksForThePageKeyInItsFirstMessage(t *testing.T) {
 		}
 	}
 
-	// A page from before the page key sends a query first; one that asked
-	// for a channel says nothing until the identity speaks, and is answered
-	// the same when a stranger's body's time has passed.
 	s.strangerBodyWait = 300 * time.Millisecond
 	for _, first := range []string{`{"type":"query","query":"providers","request_id":"1"}`, ""} {
 		earlier := dialHello(t, bound, cookie, "", first)
@@ -240,7 +211,6 @@ func TestTheSocketAsksForThePageKeyInItsFirstMessage(t *testing.T) {
 		}
 	}
 
-	// Both halves: the session begins, and answers.
 	if got := answered(t, dialHello(t, bound, cookie, key)); got != "probe" {
 		t.Fatalf("both halves were not answered as a session: %q", got)
 	}
@@ -249,12 +219,6 @@ func TestTheSocketAsksForThePageKeyInItsFirstMessage(t *testing.T) {
 	}
 }
 
-// EVERY SIGN-IN GIVES A PAGE KEY: the token at the door, an access code (a
-// launcher's link spends one there too), and Settings' rotation and
-// requirement, each answering a key the socket and a route then take. A
-// browser holding one of the older cookie forms is given no key and is
-// asked to sign in: those forms no longer admit, and the unscoped one is
-// cleared.
 func TestEverySignInGivesAPageKey(t *testing.T) {
 	works := func(t *testing.T, s *Server, bound, cookie, key string) {
 		t.Helper()
@@ -331,7 +295,7 @@ func TestEverySignInGivesAPageKey(t *testing.T) {
 				t.Errorf("%s holding the raw token: %d, key %q, cookies %v; want 401, no key and no cookie", name, res.StatusCode, res.Header.Get(pageKeyHeader), res.Cookies())
 			}
 		}
-		// The sign-in that follows clears the unscoped one.
+
 		req, _ := http.NewRequest(http.MethodPost, "http://"+bound+"/auth/token", strings.NewReader(pageKeyTestToken))
 		req.AddCookie(&http.Cookie{Name: legacyDashboardCookieName, Value: pageKeyTestToken})
 		res, err := http.DefaultClient.Do(req)
@@ -349,9 +313,6 @@ func TestEverySignInGivesAPageKey(t *testing.T) {
 	})
 }
 
-// THE PAGE KEY OUTLIVES A RESTART AND NOT A ROTATION. Nothing is kept per
-// sign-in: a second server built from the same token takes a key the first
-// made, and one built after a rotation takes none.
 func TestThePageKeyOutlivesARestartAndNotARotation(t *testing.T) {
 	first := New("127.0.0.1", 0, nil)
 	first.SetAccessToken(true, pageKeyTestToken)
@@ -371,18 +332,13 @@ func TestThePageKeyOutlivesARestartAndNotARotation(t *testing.T) {
 	}
 }
 
-// THE COOKIE CANNOT STAND IN FOR THE PAGE SECRET. HMAC hashes a key longer
-// than its 64-byte block, and that hash is the cookie's value: had the
-// secret been HMAC(token, label), a token of 100 bytes, or the 4096 the door
-// accepts, would let whoever holds the cookie make keys. With the secret
-// HKDF derives, a key made from the cookie's value is refused.
 func TestTheCookieCannotStandInForThePageSecret(t *testing.T) {
 	for _, n := range []int{100, AccessTokenMaxBytes} {
 		token := strings.Repeat("k", n)
 		s := New("127.0.0.1", 0, nil)
 		s.SetAccessToken(true, token)
 		p := s.auth.Load()
-		cookie := sha256.Sum256([]byte(token)) // what the cookie's hex value names
+		cookie := sha256.Sum256([]byte(token))
 		mac := hmac.New(sha256.New, cookie[:])
 		mac.Write([]byte(pageKeyInfo))
 		forged := &accessPolicy{required: true, hash: p.hash, secret: mac.Sum(nil)}
@@ -395,8 +351,6 @@ func TestTheCookieCannotStandInForThePageSecret(t *testing.T) {
 	}
 }
 
-// ticketServer is a dashboard that serves one picture of the world and one
-// of a project, and a database export, behind the token.
 func ticketServer(t *testing.T) (*Server, string) {
 	t.Helper()
 	world := t.TempDir()
@@ -406,14 +360,15 @@ func ticketServer(t *testing.T) (*Server, string) {
 	if err := os.WriteFile(filepath.Join(world, "other.png"), []byte("\x89PNG\r\n\x1a\nother"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	admit := func(p string) (string, string, bool) { return world, p, p == filepath.Base(p) }
 	h := &WSHandler{
-		AdmitFile:      func(p string) (string, string, bool) { return world, p, p == filepath.Base(p) },
+		AdmitFile:      admit,
+		OpenFile:       openAdmitted(admit),
 		GetProjectRoot: func(id string) (string, bool) { return world, id == "proj" },
 	}
 	return keyServer(t, h)
 }
 
-// ticketFor asks bound for a ticket for one request, with both halves.
 func ticketAt(t *testing.T, bound, cookie, key, method, address string) string {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, "http://"+bound+"/auth/ticket", strings.NewReader(`{"method":"`+method+`","address":"`+address+`"}`))
@@ -432,12 +387,6 @@ func ticketAt(t *testing.T, bound, cookie, key, method, address string) string {
 	return address + map[bool]string{true: "&", false: "?"}[strings.Contains(address, "?")] + "ticket=" + url.QueryEscape(got.Ticket)
 }
 
-// A TICKET OPENS ITS ONE REQUEST, ONCE. For a picture of the world, one of a
-// project and the database export, a ticket admits the request it was minted
-// for with the cookie beside it, and is refused when used again; one for one
-// file opens no other; one past its life, one minted before a rotation and
-// one without the cookie open nothing; and at the bound the oldest is
-// dropped.
 func TestATicketOpensItsRequestOnce(t *testing.T) {
 	s, bound := ticketServer(t)
 	clock := time.Unix(1_800_000_000, 0)
@@ -446,7 +395,7 @@ func TestATicketOpensItsRequestOnce(t *testing.T) {
 	for _, c := range []struct{ method, address string }{
 		{http.MethodGet, "/w?p=proof.png"},
 		{http.MethodGet, "/p/proj/proof.png"},
-		{http.MethodPost, "/database/export"},
+		{http.MethodPost, "/backups/download"},
 	} {
 		ticketed := ticketAt(t, bound, cookie, key, c.method, c.address)
 		if res := ask(t, bound, c.method, ticketed, cookie, ""); res.StatusCode == http.StatusUnauthorized {
@@ -459,25 +408,25 @@ func TestATicketOpensItsRequestOnce(t *testing.T) {
 			t.Errorf("%s: a ticket without the cookie opened it (%d)", c.address, res.StatusCode)
 		}
 	}
-	// One file's ticket opens no other.
+
 	other := strings.Replace(ticketAt(t, bound, cookie, key, http.MethodGet, "/w?p=proof.png"), "proof.png", "other.png", 1)
 	if res := ask(t, bound, http.MethodGet, other, cookie, ""); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a ticket for one file opened another (%d)", res.StatusCode)
 	}
-	// Past its life.
+
 	late := ticketAt(t, bound, cookie, key, http.MethodGet, "/w?p=proof.png")
 	clock = clock.Add(DefaultPageTicketSeconds * time.Second)
 	if res := ask(t, bound, http.MethodGet, late, cookie, ""); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a ticket past its life opened its file (%d)", res.StatusCode)
 	}
-	// Minted before a rotation (the cookie rotated with it).
+
 	before := ticketAt(t, bound, cookie, key, http.MethodGet, "/w?p=proof.png")
 	s.SetAccessToken(true, pageKeyTestToken+"-rotated")
 	fresh, freshKey := signInAt(t, bound, pageKeyTestToken+"-rotated")
 	if res := ask(t, bound, http.MethodGet, before, fresh, ""); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a ticket minted before a rotation opened its file (%d)", res.StatusCode)
 	}
-	// At the bound the oldest is dropped.
+
 	first := ticketAt(t, bound, fresh, freshKey, http.MethodGet, "/w?p=proof.png")
 	for i := 0; i < DefaultPageTickets; i++ {
 		clock = clock.Add(time.Millisecond)
@@ -488,10 +437,6 @@ func TestATicketOpensItsRequestOnce(t *testing.T) {
 	}
 }
 
-// A TICKET IS MINTED ONLY FOR BOTH HALVES, AND ONLY FOR A ROUTE THAT TAKES
-// ONE: the cookie alone gets none, and an address a page reaches with its key
-// (the record, the socket's door, the sign-in) is refused, so a ticket
-// widens nothing.
 func TestATicketIsMintedOnlyForBothHalvesAndOnlyWhereOneIsTaken(t *testing.T) {
 	_, bound := ticketServer(t)
 	cookie, key := signInAt(t, bound, pageKeyTestToken)
@@ -527,10 +472,6 @@ func TestATicketIsMintedOnlyForBothHalvesAndOnlyWhereOneIsTaken(t *testing.T) {
 	}
 }
 
-// EVERY ROUTE DECLARES WHAT IT ASKS. The mux is built from the route table
-// alone, each pattern with its reach, so a route added later says what it
-// asks or the tree is red: no file of the package registers a route
-// anywhere else, and every pattern in the table has a reach this file knows.
 func TestEveryRouteDeclaresItsReach(t *testing.T) {
 	s := New("127.0.0.1", 0, nil)
 	known := map[reach]bool{reachPage: true, reachBrowser: true, reachMinted: true, reachDoor: true, reachOutside: true, reachFrame: true, reachSection: true, reachSocket: true, reachHook: true}

@@ -35,13 +35,14 @@ export function signInProgress(view, target, name) {
   if (view.status !== 'pending') return '<div class="store-hint" data-announce>Sign-in ' + esc(view.status) + '.</div>';
   const url = device ? (device.verification_uri_complete || device.verification_uri) : view.url;
   const link = safeURL(url) ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Continue sign-in</a>' : '';
+  const note = '<div class="store-hint" data-signin-browser-note>If the provider’s page stays signed in to another account, sign out there first or open the link in a private window.</div>';
   if (view.manual && (target === 'provider' || target === 'profile')) {
-    return '<div class="device-code" data-announce>' + link + ' — sign in, then copy the complete code shown by the provider.</div>' +
+    return '<div class="device-code" data-announce>' + link + ' — sign in, then copy the complete code shown by the provider.</div>' + note +
       '<form class="profile-paste" data-signin-complete="' + target + '" data-signin-name="' + esc(name) + '">' +
       '<input class="profile-paste-input" type="password" autocomplete="off" spellcheck="false" aria-label="Authorization code" placeholder="Paste the complete authorization code" required>' +
       '<button class="btn" type="submit">Complete sign-in</button><span class="savenote" role="status"></span></form>';
   }
-  return '<div class="device-code" data-announce>' + (device ? 'Enter <b>' + esc(device.user_code) + '</b> on the provider’s page. ' : '') + link + ' This page updates when sign-in completes.</div>';
+  return '<div class="device-code" data-announce>' + (device ? 'Enter <b>' + esc(device.user_code) + '</b> on the provider’s page. ' : '') + link + ' This page updates when sign-in completes.</div>' + note;
 }
 
 export function credentialExpired(ci) {

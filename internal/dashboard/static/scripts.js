@@ -5,7 +5,7 @@ import { sheet } from './shell/sheet.js';
 import { render as osNote } from './components/os-note/os-note.js';
 import W from './strings/settings-permissions.js';
 
-const nameOf = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+const nameOf = () => (S.stats && S.stats.name) || '';
 const named = (withName, unnamed) => { const n = nameOf(); return n ? fill(withName, { name: n }) : unnamed; };
 
 let loaded = false, loading = false;

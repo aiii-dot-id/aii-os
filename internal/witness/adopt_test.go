@@ -144,7 +144,13 @@ func TestNothingIsAdoptedOnEvidenceThatDoesNotHold(t *testing.T) {
 		{"an id the envelope does not derive", func(ce *ConflictError) { ce.Evidence.RegisteredIdentityID = otherDID }, "derives"},
 		{"no receipt", func(ce *ConflictError) { ce.Evidence.Receipt = nil }, "no receipt"},
 		{"a receipt for another identity", func(ce *ConflictError) { ce.Evidence.Receipt.IdentityID = otherDID }, "receipt names"},
-		{"a receipt in a later version's form", func(ce *ConflictError) { ce.Evidence.Receipt.ContextSHA256 = "sha256:" + strings.Repeat("c", 64) }, "later version's form"},
+		{"a receipt in a later version's form", func(ce *ConflictError) {
+			r := *ce.Evidence.Receipt
+			r.ContextSHA256 = "sha256:" + strings.Repeat("c", 64)
+			r = fw.resigned(t, r)
+			ce.Evidence.Receipt = &r
+		}, "later version's form"},
+		{"a later version's receipt that does not verify", func(ce *ConflictError) { ce.Evidence.Receipt.ContextSHA256 = "sha256:" + strings.Repeat("c", 64) }, "does not verify"},
 		{"a receipt that does not verify", func(ce *ConflictError) { ce.Evidence.Receipt.LedgerOrdinal = 6 }, "does not verify"},
 	} {
 		ce := good()

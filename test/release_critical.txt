@@ -53,3 +53,17 @@ internal/app TestVulkanReasonPreservesCPUFallbackAndLowMemoryRefusal linux darwi
 internal/vulkancap/driver TestProbeFailureStatuses linux darwin windows
 internal/vulkancap/driver TestProbeSuccessAndWriteFailure linux darwin windows
 internal/identity TestAuthoredDoneStateIsNotDelivery linux darwin windows
+
+# The Windows voice qualification: voice's installed journeys, against the
+# signed package in the operator's inputs. It runs on its own
+# after the ordinary suite, where it skips without its inputs; the native
+# run marks that phase and is judged by it, so a Windows native run without
+# the inputs fails here, by name.
+internal/pluginhost TestWindowsVoiceQualification windows
+
+# Released first-party plugin descriptor/schema admission: every released
+# first-party package's declared schemas must pass
+# production descriptor normalization, compilation, and input-size checks, and the
+# pattern-compilation byte/repeat/NFA budgets must enforce their exact boundaries.
+internal/jsonschema TestPatternCompileBudgetsRejectOversizedAndAcceptBoundary linux darwin windows
+internal/pluginhost TestReleasedFirstPartyPluginSchemasAdmittedByHost linux darwin windows

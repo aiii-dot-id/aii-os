@@ -234,7 +234,15 @@ func TestAnEncodedSizeRefusalKeepsTheMethodAndTheEffect(t *testing.T) {
 	h := newHost(t, st, Config{Grants: map[string]Grant{"p": {Hosts: []string{hostPort}}}, Guard: guardFor(ts), Transport: ts.Client().Transport})
 	b := h.Bind("p", packagefmt.TierT1, []string{"net.outbound:" + hostPort})
 
-	rec := wantResult(t, dispatch(t, b, verbParams("http.post", ts.URL+"/charge", `{"body":"x","content_type":"text/plain"}`)), statusFailed, reasonNetResponseTooBig)
+	reply := dispatch(t, b, verbParams("http.post", ts.URL+"/charge", `{"body":"x","content_type":"text/plain"}`))
+	rec := wantResult(t, reply, statusFailed, reasonNetEffectUnknown)
+	var payload struct {
+		HTTPStatus    int    `json:"http_status"`
+		DeliveryError string `json:"delivery_error"`
+	}
+	if err := json.Unmarshal(reply["operation_result"], &payload); err != nil || payload.HTTPStatus != 200 || payload.DeliveryError != reasonNetResponseTooBig {
+		t.Fatalf("the legacy caller lost the remote status or local size refusal: %v %v", payload, err)
+	}
 	if receiptField(t, rec, "method") != "POST" || receiptField(t, rec, "effect") != EffectPerformed {
 		t.Errorf("the returned receipt lost the request's facts: method=%q effect=%q", receiptField(t, rec, "method"), receiptField(t, rec, "effect"))
 	}

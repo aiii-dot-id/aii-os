@@ -17,6 +17,11 @@ type RequestOptions struct {
 
 type requestOptionsKey struct{}
 
+type admittedRequestOptions struct {
+	allowedTools *[]string
+	compiled     *llm.CompiledResponseFormat
+}
+
 type RequestOptionsError struct {
 	Reason string
 	Err    error
@@ -29,7 +34,7 @@ func WithRequestOptions(ctx context.Context, in RequestOptions) (context.Context
 	if in.AllowedTools == nil && in.ResponseFormat == nil {
 		return ctx, &RequestOptionsError{Reason: "names no limit: give allowed_tools, response_format, or neither member and no request_options"}
 	}
-	out := RequestOptions{}
+	admitted := admittedRequestOptions{}
 	if in.AllowedTools != nil {
 		names := append(make([]string, 0, len(*in.AllowedTools)), (*in.AllowedTools)...)
 		seen := make(map[string]struct{}, len(names))
@@ -42,16 +47,16 @@ func WithRequestOptions(ctx context.Context, in RequestOptions) (context.Context
 			}
 			seen[name] = struct{}{}
 		}
-		out.AllowedTools = &names
+		admitted.allowedTools = &names
 	}
 	if in.ResponseFormat != nil {
-		format, err := llm.CloneResponseFormat(in.ResponseFormat)
+		compiled, err := llm.CompileResponseFormat(in.ResponseFormat)
 		if err != nil {
 			return ctx, &RequestOptionsError{Reason: err.Error(), Err: err}
 		}
-		out.ResponseFormat = format
+		admitted.compiled = compiled
 	}
-	ctx = context.WithValue(ctx, requestOptionsKey{}, out)
+	ctx = context.WithValue(ctx, requestOptionsKey{}, admitted)
 
 	told, err := LimitsNote(ctx, nil)
 	if err != nil {
@@ -64,13 +69,32 @@ func WithRequestOptions(ctx context.Context, in RequestOptions) (context.Context
 }
 
 func RequestOptionsFromContext(ctx context.Context) (RequestOptions, bool) {
-	opts, ok := ctx.Value(requestOptionsKey{}).(RequestOptions)
-	return opts, ok
+	admitted, ok := ctx.Value(requestOptionsKey{}).(admittedRequestOptions)
+	if !ok {
+		return RequestOptions{}, false
+	}
+	var out RequestOptions
+	if admitted.allowedTools != nil {
+		names := append(make([]string, 0, len(*admitted.allowedTools)), (*admitted.allowedTools)...)
+		out.AllowedTools = &names
+	}
+	if admitted.compiled != nil {
+		out.ResponseFormat = admitted.compiled.Format()
+	}
+	return out, true
+}
+
+func ValidateStructuredOutput(ctx context.Context, text string) error {
+	admitted, ok := ctx.Value(requestOptionsKey{}).(admittedRequestOptions)
+	if !ok || admitted.compiled == nil {
+		return nil
+	}
+	return admitted.compiled.ValidateOutput(text)
 }
 
 func FilterRequestTools(ctx context.Context, defs []llm.ToolDefinition) ([]llm.ToolDefinition, error) {
-	opts, ok := RequestOptionsFromContext(ctx)
-	if !ok || opts.AllowedTools == nil {
+	admitted, ok := ctx.Value(requestOptionsKey{}).(admittedRequestOptions)
+	if !ok || admitted.allowedTools == nil {
 		return append([]llm.ToolDefinition(nil), defs...), nil
 	}
 	known := make(map[string]struct{}, len(defs))
@@ -80,8 +104,8 @@ func FilterRequestTools(ctx context.Context, defs []llm.ToolDefinition) ([]llm.T
 		}
 		known[d.Function.Name] = struct{}{}
 	}
-	allowed := make(map[string]struct{}, len(*opts.AllowedTools))
-	for _, name := range *opts.AllowedTools {
+	allowed := make(map[string]struct{}, len(*admitted.allowedTools))
+	for _, name := range *admitted.allowedTools {
 		if _, exists := known[name]; !exists {
 			return nil, &RequestOptionsError{Reason: fmt.Sprintf("allowed tool %q is not registered", name)}
 		}
@@ -97,22 +121,27 @@ func FilterRequestTools(ctx context.Context, defs []llm.ToolDefinition) ([]llm.T
 }
 
 func requestScoped(ctx context.Context) bool {
-	opts, ok := RequestOptionsFromContext(ctx)
-	return ok && opts.AllowedTools != nil
+	admitted, ok := ctx.Value(requestOptionsKey{}).(admittedRequestOptions)
+	return ok && admitted.allowedTools != nil
 }
 
-func requestResponseFormat(ctx context.Context) *llm.ResponseFormat {
-	opts, _ := RequestOptionsFromContext(ctx)
-	return opts.ResponseFormat
+func HasRequestOptions(ctx context.Context) bool {
+	_, ok := ctx.Value(requestOptionsKey{}).(admittedRequestOptions)
+	return ok
+}
+
+func HasResponseFormat(ctx context.Context) bool {
+	admitted, ok := ctx.Value(requestOptionsKey{}).(admittedRequestOptions)
+	return ok && admitted.compiled != nil
 }
 
 func LimitsNote(ctx context.Context, offered []llm.ToolDefinition) (string, error) {
-	opts, ok := RequestOptionsFromContext(ctx)
+	admitted, ok := ctx.Value(requestOptionsKey{}).(admittedRequestOptions)
 	if !ok {
 		return "", nil
 	}
 	lines := []string{"### Limits on this request (this turn only)"}
-	if opts.AllowedTools != nil {
+	if admitted.allowedTools != nil {
 		names := make([]string, 0, len(offered))
 		for _, d := range offered {
 			names = append(names, d.Function.Name)
@@ -122,7 +151,7 @@ func LimitsNote(ctx context.Context, offered []llm.ToolDefinition) (string, erro
 		}
 		lines = append(lines, "Tools offered: "+strings.Join(names, ", ")+".")
 	}
-	if f := opts.ResponseFormat; f != nil && f.JSONSchema != nil {
+	if f := admitted.compiled.Format(); f != nil && f.JSONSchema != nil {
 
 		var schema bytes.Buffer
 		enc := json.NewEncoder(&schema)
@@ -137,6 +166,6 @@ func LimitsNote(ctx context.Context, offered []llm.ToolDefinition) (string, erro
 
 const ReasonToolOutsideRequest = "TOOL_OUTSIDE_REQUEST"
 
-func toolOutsideRequest(name string) string {
-	return declare("%s is not offered this turn: this request limits the tools offered", name)
+func toolOutsideRequest() string {
+	return declare("the tool called is not offered this turn: this request limits the tools offered")
 }

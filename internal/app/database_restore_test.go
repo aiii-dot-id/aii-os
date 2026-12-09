@@ -26,8 +26,8 @@ func TestDatabaseCompressionSurvivesRestoreAndPutBack(t *testing.T) {
 	}
 	stopApp(t, a)
 	a = r.boot(t)
-	if got := a.databaseState(); got.Active != "zstd" || got.Notice != "" || a.ledger.LastSeq() != at {
-		t.Fatalf("restored snapshot did not activate its preference: %+v, seq=%d want=%d", got, a.ledger.LastSeq(), at)
+	if got := a.databaseState(); got.Active != "zstd" || got.Notice != "" || a.ledger.LastSeq() != at+saidRestore {
+		t.Fatalf("restored snapshot did not activate its preference: %+v, seq=%d want=%d", got, a.ledger.LastSeq(), at+saidRestore)
 	}
 	sets := continuityDoor(a).View().SetAside
 	if len(sets) != 1 {
@@ -47,14 +47,11 @@ func TestDatabaseCompressionSurvivesRestoreAndPutBack(t *testing.T) {
 	}
 	stopApp(t, a)
 	a = r.boot(t)
-	if got := a.databaseState(); got.Active != "zstd" || got.Notice != "" || a.ledger.LastSeq() != later {
-		t.Fatalf("put-back did not restore current history: %+v, seq=%d want=%d", got, a.ledger.LastSeq(), later)
+	if got := a.databaseState(); got.Active != "zstd" || got.Notice != "" || a.ledger.LastSeq() != later+saidRestore {
+		t.Fatalf("put-back did not restore current history: %+v, seq=%d want=%d", got, a.ledger.LastSeq(), later+saidRestore)
 	}
 }
 
-// Compression is a host storage preference, not identity truth. Both kinds
-// of recovery snapshot from a compressed source must work through firstboot's
-// existing restore door, with or without compression on the receiving host.
 func TestDatabaseCompressionSurvivesNewMachineRestore(t *testing.T) {
 	for _, encrypted := range []bool{false, true} {
 		name := "plaintext"
@@ -84,14 +81,16 @@ func TestDatabaseCompressionSurvivesNewMachineRestore(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if encrypted {
-					if _, err := continuityDoor(a).EscrowCheck(sealed, []byte(newMachinePass)); err != nil {
-						t.Fatal(err)
-					}
+				if _, err := continuityDoor(a).EscrowCheck(sealed, []byte(newMachinePass)); err != nil {
+					t.Fatal(err)
 				}
 				snapshot, err = askedSnapshot(t, a)
-				if err != nil || snapshot.Encrypted != encrypted {
+				if err != nil || !snapshot.Encrypted {
 					t.Fatalf("snapshot: %+v %v", snapshot, err)
+				}
+				if !encrypted {
+					snapshot.Name = fixtureEarlierBackup(t, r, snapshot.Name)
+					snapshot.Encrypted = false
 				}
 				snapshotPath = filepath.Join(a.backupsDir(a.configSnapshot()), snapshot.Name)
 				identity = a.keyPair.Fingerprint()
@@ -121,7 +120,7 @@ func TestDatabaseCompressionSurvivesNewMachineRestore(t *testing.T) {
 					a, dir := blankMachine(t)
 					t.Chdir(dir)
 					defer stopApp(t, a)
-					a.cfg.Identity.DBFormat = preference // startup-only fixture input
+					a.cfg.Identity.DBFormat = preference
 					if _, err := a.continuity.NewMachineKeys(sealed, []byte(newMachinePass)); err != nil {
 						t.Fatal(err)
 					}

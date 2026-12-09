@@ -53,7 +53,7 @@ func Load(ctx context.Context, wasmBytes []byte, cfg Config) (m *Module, err err
 	if pages == 0 {
 		return nil, fmt.Errorf("pluginworker: memory cap %d bytes is below one wasm page (%d)", capBytes, wasmPageBytes)
 	}
-	if pages > 65536 {
+	if pages > wasm32MaxMemoryPages {
 		return nil, fmt.Errorf("pluginworker: memory cap %d bytes exceeds wasm32 addressing (4 GiB)", capBytes)
 	}
 	dispatcher := cfg.Dispatcher
@@ -433,61 +433,76 @@ func firstLine(s string) string {
 	return s
 }
 
+const wasm32MaxMemoryPages = 65536
+
 func declaredMemoryMinPages(wasm []byte) (minPages uint64, declared bool, err error) {
 	if len(wasm) < 8 || string(wasm[:4]) != "\x00asm" {
 		return 0, false, fmt.Errorf("not a wasm binary")
 	}
 	pos := 8
-	readLEB := func() (uint64, error) {
-		var v uint64
-		var shift uint
-		for {
-			if pos >= len(wasm) {
-				return 0, fmt.Errorf("truncated LEB128")
-			}
-			b := wasm[pos]
-			pos++
-			v |= uint64(b&0x7f) << shift
-			if b&0x80 == 0 {
-				return v, nil
-			}
-			shift += 7
-			if shift > 63 {
-				return 0, fmt.Errorf("LEB128 overflow")
-			}
-		}
-	}
 	for pos < len(wasm) {
 		id := wasm[pos]
 		pos++
-		size, err := readLEB()
+		size, n, err := readULEB32(wasm, pos, "section size")
 		if err != nil {
 			return 0, false, err
 		}
-		if uint64(pos)+size > uint64(len(wasm)) {
+		pos += n
+		if uint64(size) > uint64(len(wasm)-pos) {
 			return 0, false, fmt.Errorf("section %d overruns the binary", id)
 		}
+		sec := wasm[pos : pos+int(size)]
+		pos += int(size)
 		if id != 5 {
-			pos += int(size)
 			continue
 		}
-		end := pos + int(size)
-		count, err := readLEB()
+		count, n, err := readULEB32(sec, 0, "memory count")
 		if err != nil {
 			return 0, false, err
 		}
+		secPos := n
 		if count == 0 {
+			if secPos != len(sec) {
+				return 0, false, fmt.Errorf("memory section has trailing bytes")
+			}
 			return 0, false, nil
 		}
-		if pos >= end {
+		if count > 1 {
+			return 0, false, fmt.Errorf("at most one memory allowed, got %d", count)
+		}
+		if secPos >= len(sec) {
 			return 0, false, fmt.Errorf("memory section truncated")
 		}
-		pos++
-		min, err := readLEB()
+		flags := sec[secPos]
+		secPos++
+		if flags != 0 && flags != 1 {
+			return 0, false, fmt.Errorf("unsupported memory limits flags 0x%02x", flags)
+		}
+		min, n, err := readULEB32(sec, secPos, "memory minimum")
 		if err != nil {
 			return 0, false, err
 		}
-		return min, true, nil
+		if min > wasm32MaxMemoryPages {
+			return 0, false, fmt.Errorf("memory minimum %d exceeds wasm32 limit %d", min, wasm32MaxMemoryPages)
+		}
+		secPos += n
+		if flags == 1 {
+			max, n, err := readULEB32(sec, secPos, "memory maximum")
+			if err != nil {
+				return 0, false, err
+			}
+			if max > wasm32MaxMemoryPages {
+				return 0, false, fmt.Errorf("memory maximum %d exceeds wasm32 limit %d", max, wasm32MaxMemoryPages)
+			}
+			secPos += n
+			if max < min {
+				return 0, false, fmt.Errorf("memory maximum %d below minimum %d", max, min)
+			}
+		}
+		if secPos != len(sec) {
+			return 0, false, fmt.Errorf("memory section has trailing bytes")
+		}
+		return uint64(min), true, nil
 	}
 	return 0, false, nil
 }

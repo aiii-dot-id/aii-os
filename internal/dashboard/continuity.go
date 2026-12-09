@@ -12,6 +12,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/llm"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
@@ -44,8 +45,15 @@ type ContinuityView struct {
 	Unencrypted     string               `json:"unencrypted,omitempty"`
 	UnencryptedText string               `json:"unencrypted_text,omitempty"`
 	EscrowCheckedAt string               `json:"escrow_checked_at,omitempty"`
-	EscrowCovers    bool                 `json:"escrow_covers"`
-	Chain           string               `json:"chain,omitempty"`
+	EscrowStatus    string               `json:"escrow_status,omitempty"`
+
+	EscrowCheckSaid string `json:"escrow_check_said,omitempty"`
+
+	NewKeyOpen   bool `json:"new_key_open,omitempty"`
+	EscrowCovers bool `json:"escrow_covers"`
+
+	Successor *ContinuitySuccessor `json:"successor,omitempty"`
+	Chain     string               `json:"chain,omitempty"`
 
 	SetAside []ContinuitySetAside `json:"set_aside,omitempty"`
 
@@ -155,12 +163,16 @@ type ContinuityHooks struct {
 	EscrowCreate func(passphrase []byte) (file []byte, name string, err error)
 	EscrowCheck  func(sealed, passphrase []byte) (ContinuityView, error)
 
+	EscrowPutBack func(sealed, passphrase []byte) (ContinuityView, error)
+
 	RestorePlan func(source, name string) (RestorePlan, error)
 	Restore     func(source, name, confirm string) error
 
 	KeyBack func(sealed, passphrase []byte) error
 
 	SnapshotKeyBack func(sealed, passphrase []byte) (string, error)
+
+	SnapshotKeyNew func() (string, error)
 
 	Download func(name string) (io.ReadCloser, int64, error)
 
@@ -295,7 +307,13 @@ func (s *Server) answerBackups(ctx context.Context, msg ClientMessage, secretsOK
 		if err := h.Restart(); err != nil {
 			reply(ContinuityReply{Error: "The choice is written and the restart did not start: " + err.Error() + " Restart the identity and it will start on the files you chose."})
 		}
-	case "escrow_create", "escrow_check", "key_back", "snapshot_key_back":
+	case "snapshot_key_new":
+		if r, ok := newSnapshotKey(hooks); ok {
+			reply(r)
+		} else {
+			refuse("starting a new snapshot key is not available")
+		}
+	case "escrow_create", "escrow_check", "snapshot_key_put_back", "key_back", "snapshot_key_back":
 		if !secretsOK {
 			v := hooks.View()
 			reply(ContinuityReply{View: &v, Error: "This connection isn't private, so don't type a passphrase here. Use the AII OS computer, or turn on \"Serve over HTTPS\" in Settings → Access."})
@@ -367,11 +385,33 @@ func (s *Server) answerBackups(ctx context.Context, msg ClientMessage, secretsOK
 			}
 			return
 		}
-		withView(hooks.EscrowCheck(sealed, pass))
+
+		check := hooks.EscrowCheck
+		if req.Action == "snapshot_key_put_back" {
+			check = hooks.EscrowPutBack
+		}
+		if check == nil {
+			refuse("that act is not available")
+			return
+		}
+		withView(check(sealed, pass))
 		s.BroadcastStatus()
 	default:
 		refuse("backups: unknown action")
 	}
+}
+
+func newSnapshotKey(hooks *ContinuityHooks) (ContinuityReply, bool) {
+	if hooks.SnapshotKeyNew == nil {
+		return ContinuityReply{}, false
+	}
+	said, err := hooks.SnapshotKeyNew()
+	v := hooks.View()
+	r := ContinuityReply{View: &v, Said: said}
+	if err != nil {
+		r.Error = err.Error()
+	}
+	return r, true
 }
 
 func wipe(b []byte) {
@@ -390,6 +430,31 @@ type RestoreNewDone struct {
 	Identity   string `json:"identity"`
 	RestoredTo uint64 `json:"restored_to"`
 	Witnessed  int64  `json:"witnessed"`
+
+	Portable *PortableRestored `json:"portable,omitempty"`
+}
+
+type PortableRestored struct {
+	SettingsApplied           []string          `json:"settings_applied,omitempty"`
+	SettingsRefused           map[string]string `json:"settings_refused,omitempty"`
+	SettingsDurabilityWarning string            `json:"settings_durability_warning,omitempty"`
+
+	NotCarried []string `json:"not_carried,omitempty"`
+
+	Plugins []PortablePlugin `json:"plugins,omitempty"`
+
+	ReadErrors map[string]string `json:"read_errors,omitempty"`
+}
+
+type PortablePlugin struct {
+	ID              string `json:"id"`
+	Version         string `json:"version"`
+	Outcome         string `json:"outcome"`
+	OfferedVersion  string `json:"offered_version,omitempty"`
+	OfferedSHA256   string `json:"offered_sha256,omitempty"`
+	SameVersionDiff bool   `json:"same_version_diff,omitempty"`
+	WaitsForStart   bool   `json:"waits_for_start,omitempty"`
+	Why             string `json:"why,omitempty"`
 }
 
 type RestoreNewRequest struct {
@@ -407,13 +472,14 @@ type RestoreNewBegun struct {
 }
 
 type RestoreNewReply struct {
-	Action    string           `json:"action"`
-	Begun     *RestoreNewBegun `json:"begun,omitempty"`
-	Keys      *RestoreNewKeys  `json:"keys,omitempty"`
-	Done      *RestoreNewDone  `json:"done,omitempty"`
-	Withdrawn bool             `json:"withdrawn,omitempty"`
-	Snapshots []string         `json:"snapshots,omitempty"`
-	Error     string           `json:"error,omitempty"`
+	Action     string           `json:"action"`
+	Begun      *RestoreNewBegun `json:"begun,omitempty"`
+	Keys       *RestoreNewKeys  `json:"keys,omitempty"`
+	Done       *RestoreNewDone  `json:"done,omitempty"`
+	Withdrawn  bool             `json:"withdrawn,omitempty"`
+	Snapshots  []string         `json:"snapshots,omitempty"`
+	Error      string           `json:"error,omitempty"`
+	KeyRefused bool             `json:"key_refused,omitempty"`
 
 	SecretsOK bool `json:"secrets_ok"`
 }
@@ -518,7 +584,7 @@ func (s *Server) answerRestoreNew(ctx context.Context, msg ClientMessage, secret
 		if !s.background(h, func() {
 			done, err := h.RestoreNew.Restore(ctx, req.Snapshot, req.Provider)
 			if err != nil {
-				reply(RestoreNewReply{Error: err.Error()})
+				reply(RestoreNewReply{Error: err.Error(), KeyRefused: errors.Is(err, llm.ErrInvalidAPIKey)})
 				return
 			}
 			reply(RestoreNewReply{Done: &done})
@@ -613,4 +679,10 @@ func (h *ContinuityHooks) background(work func()) bool {
 		return false
 	}
 	return h.Background(work)
+}
+
+type ContinuitySuccessor struct {
+	Record   string `json:"record"`
+	SetAside string `json:"set_aside"`
+	Checked  string `json:"checked,omitempty"`
 }

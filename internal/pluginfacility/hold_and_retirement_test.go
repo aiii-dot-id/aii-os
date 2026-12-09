@@ -79,7 +79,12 @@ func TestRetirementBeginsAndAuthorizationEnds(t *testing.T) {
 
 // ── the host holding still ───────────────────────────────────────────
 
-func TestAHoldWithdrawsWhatIsOnItsWayAndTouchesNothingThatServes(t *testing.T) {
+// A hold withdraws what is on its way up and touches nothing that serves
+// that it does not name. SAFE names every native activation (D436.3), and
+// held_stop_test.go proves what it does to those; these stand-ins are
+// brokered modules, which SAFE's predicate does not name: they stay
+// serving, held where they are asked to act.
+func TestAHoldWithdrawsWhatIsOnItsWayAndTouchesNothingThatServesUnnamed(t *testing.T) {
 	rt := newPublishingRuntime()
 	f := auditFacility(t, rt)
 	var once sync.Once
@@ -101,14 +106,16 @@ func TestAHoldWithdrawsWhatIsOnItsWayAndTouchesNothingThatServes(t *testing.T) {
 	stopsBefore := strings.Count(rt.seen(), "stop:serving.aiiospkg")
 	verifiesBefore := strings.Count(rt.seen(), "verify:serving.aiiospkg")
 
-	f.Hold("the identity is in SAFE")
+	if work := f.HoldStopping("the identity is in SAFE", func(ev Evidence, _ Running) bool { return ev.Native }); work != nil {
+		t.Fatal("the hold named a module to stop: SAFE stops native processes only")
+	}
 	// Before Hold returned: what was on its way up cannot be published…
 	if leaseOf(rt, "rising.aiiospkg").Authorized() {
 		t.Fatal("Hold returned with an attempt in flight still authorized to publish")
 	}
-	// …and what serves was not touched.
+	// …and what serves, unnamed, was not touched.
 	if !leaseOf(rt, "serving.aiiospkg").Authorized() {
-		t.Fatal("the hold closed a serving activation")
+		t.Fatal("the hold closed a serving activation it does not name")
 	}
 	release()
 	auditWaitFacility(t, "the withdrawn attempt's publication to be refused", func() bool { return rt.refused.Load() == 1 })

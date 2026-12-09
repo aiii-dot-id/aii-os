@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -222,6 +223,27 @@ func finalPathName(path string, volumeFlag uintptr) string {
 // would end this process (kill on close).
 var selfJobHandle windows.Handle
 
+var procSetInformationJobObject = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetInformationJobObject")
+
+func setWallProbeJobInfo(job windows.Handle, class uint32, info unsafe.Pointer, size uint32) error {
+	if err := procSetInformationJobObject.Find(); err != nil {
+		return err
+	}
+	r1, _, lastErr := procSetInformationJobObject.Call(
+		uintptr(job),
+		uintptr(class),
+		uintptr(info),
+		uintptr(size),
+	)
+	if r1 == 0 {
+		if lastErr == nil || lastErr == windows.Errno(0) {
+			return syscall.EINVAL
+		}
+		return lastErr
+	}
+	return nil
+}
+
 func selfJob() string {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -229,7 +251,7 @@ func selfJob() string {
 	}
 	selfJobHandle = job
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}}
-	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+	if err := setWallProbeJobInfo(job, windows.JobObjectExtendedLimitInformation, unsafe.Pointer(&info), uint32(unsafe.Sizeof(info))); err != nil {
 		return "limits-error:" + err.Error()
 	}
 	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {

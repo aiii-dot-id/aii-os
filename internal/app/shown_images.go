@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/aiii-dot-id/aii-os/internal/conversation"
+	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/interaction"
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
@@ -182,7 +183,11 @@ func (a *App) picturesWith(ctx context.Context, t *store.ConversationTurn) ([]ll
 		if decided && !slices.Contains(t.Shown, path) {
 			continue
 		}
-		file, _, why := a.fileAt(ctx, path, policy)
+		file, _, why, end := a.fileAt(ctx, path, policy)
+		if file == nil && why == "" {
+
+			why = end.why()
+		}
 		switch {
 		case file == nil && why == "":
 
@@ -258,7 +263,16 @@ func (a *App) steeredPictures(ctx context.Context, messageID string, paths []str
 	policy := a.imagePolicy(ctx)
 	var notes []string
 	for _, path := range paths {
-		kind, mediaType := a.carriedKind(path)
+		kind, mediaType, end := a.carriedKind(path)
+		if why := end.why(); why != "" {
+
+			note := path + ", " + why
+			if err := a.notePicture(ctx, messageID, store.ReasonNotShown, note); err != nil {
+				logsink.Warn("steering.error", "%v", err)
+			}
+			notes = append(notes, note)
+			continue
+		}
 		if kind == "" {
 			continue
 		}
@@ -275,28 +289,71 @@ func (a *App) steeredPictures(ctx context.Context, messageID string, paths []str
 	return notShownLines(notes)
 }
 
-func (a *App) openShown(path string) (*os.File, string) {
-	root, rel, err := a.toolReg.Admit("show", path)
+func (a *App) openShown(path string) (f *os.File, st os.FileInfo, root, rel string) {
+	f, st, root, rel, _ = a.openShownAs(path)
+	return f, st, root, rel
+}
+
+type shownEnd int
+
+const (
+	shownOpen shownEnd = iota
+	shownGone
+	shownRefused
+	shownUnchecked
+)
+
+const (
+	shownRefusedWhy   = "its name or its place is one the host keeps, so it is not shown"
+	shownUncheckedWhy = "the host could not check whether it may be shown"
+)
+
+func (e shownEnd) why() string {
+	switch e {
+	case shownRefused:
+		return shownRefusedWhy
+	case shownUnchecked:
+		return shownUncheckedWhy
+	}
+	return ""
+}
+
+func shownEndOf(err error) shownEnd {
+	var kept *tools.SubstrateError
+	switch {
+	case err == nil:
+		return shownOpen
+	case errors.As(err, &kept), errors.Is(err, tools.ErrOutsideSandbox):
+		return shownRefused
+	}
+	return shownUnchecked
+}
+
+func notShown(path string, err error) shownEnd {
+	end := shownEndOf(err)
+	if end == shownUnchecked {
+		logsink.Warn("turn.error", "the file %s is not shown: the show door could not check it: %v", path, err)
+	} else {
+		logsink.Info("turn.decision", "the file %s is not shown: the show door refuses it: %v", path, err)
+	}
+	return end
+}
+
+func (a *App) openShownAs(path string) (f *os.File, st os.FileInfo, root, rel string, end shownEnd) {
+	look, root, rel, err := a.admitShown(path)
 	if err != nil {
-		return nil, ""
+		return nil, nil, "", "", notShown(path, err)
 	}
-	rz, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, ""
+	shownStep("admitted")
+	f, st, ok := dashboard.OpenIn(root, rel)
+	if !ok {
+		return nil, nil, "", "", shownGone
 	}
-	defer rz.Close()
-	if st, err := rz.Stat(rel); err != nil || !st.Mode().IsRegular() {
-		return nil, ""
-	}
-	f, err := rz.Open(rel)
-	if err != nil {
-		return nil, ""
-	}
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+	if err := look.Held(st, f); err != nil {
 		f.Close()
-		return nil, ""
+		return nil, nil, "", "", notShown(path, err)
 	}
-	return f, filepath.Base(rel)
+	return f, st, root, rel, shownOpen
 }
 
 func kindOf(f *os.File) (kind, mediaType string, width, height int) {
@@ -319,55 +376,60 @@ func kindOfType(mediaType string) string {
 	return ""
 }
 
-func (a *App) carriedKind(path string) (kind, mediaType string) {
-	f, _ := a.openShown(path)
+func (a *App) carriedKind(path string) (kind, mediaType string, end shownEnd) {
+	f, _, _, _, end := a.openShownAs(path)
 	if f == nil {
-		return "", ""
+		return "", "", end
 	}
 	defer f.Close()
 	kind, mediaType, _, _ = kindOf(f)
-	return kind, mediaType
+	return kind, mediaType, end
 }
 
-func (a *App) fileAt(ctx context.Context, path string, policy imagePolicy) (file *llm.Image, kind, why string) {
-	f, name := a.openShown(path)
+func couldNotRead(path string, err error) string {
+	logsink.Warn("turn.error", "the file %s was read and could not be shown: %v", path, err)
+	return "it could not be read"
+}
+
+func (a *App) fileAt(ctx context.Context, path string, policy imagePolicy) (file *llm.Image, kind, why string, end shownEnd) {
+	f, _, _, rel, end := a.openShownAs(path)
 	if f == nil {
-		return nil, "", ""
+		return nil, "", "", end
 	}
 	defer f.Close()
 	kind, mediaType, width, height := kindOf(f)
 	if kind == "" {
-		return nil, "", ""
+		return nil, "", "", end
 	}
 	if why := policy.withheld(kind, mediaType); why != "" {
-		return nil, kind, why
+		return nil, kind, why, end
 	}
 	st, err := f.Stat()
 	if err != nil {
-		return nil, kind, "it could not be read: " + err.Error()
+		return nil, kind, couldNotRead(path, err), end
 	}
 	limit, tokens := policy.maxTotal, policy.fileTokens
 	switch {
 	case kind == "image" && st.Size() > policy.maxBytes:
-		return nil, kind, fmt.Sprintf("its %d bytes are past this model's bound of %d for one picture", st.Size(), policy.maxBytes)
+		return nil, kind, fmt.Sprintf("its %d bytes are past this model's bound of %d for one picture", st.Size(), policy.maxBytes), end
 	case kind == "image" && max(width, height) > policy.maxSide:
-		return nil, kind, fmt.Sprintf("%d by %d pixels is past this model's bound of %d a side", width, height, policy.maxSide)
+		return nil, kind, fmt.Sprintf("%d by %d pixels is past this model's bound of %d a side", width, height, policy.maxSide), end
 	case kind == "image":
 		limit, tokens = policy.maxBytes, policy.tokens
 	case st.Size() > policy.maxTotal:
-		return nil, kind, fmt.Sprintf("its %d bytes are past the %d one request carries to this model", st.Size(), policy.maxTotal)
+		return nil, kind, fmt.Sprintf("its %d bytes are past the %d one request carries to this model", st.Size(), policy.maxTotal), end
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, kind, "it could not be read: " + err.Error()
+		return nil, kind, couldNotRead(path, err), end
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || int64(len(data)) > limit {
-		return nil, kind, "it changed while it was read"
+		return nil, kind, "it changed while it was read", end
 	}
 	if why := turnImagesOf(ctx).admit(int64(len(data)), policy); why != "" {
-		return nil, kind, why
+		return nil, kind, why, end
 	}
-	return &llm.Image{MediaType: mediaType, Name: name, Data: data, Tokens: tokens}, kind, ""
+	return &llm.Image{MediaType: mediaType, Name: filepath.Base(rel), Data: data, Tokens: tokens}, kind, "", end
 }
 
 func (a *App) imagesRefused(ctx context.Context, refusal error, answered bool) {
@@ -433,8 +495,11 @@ func (a *App) readPicture(ctx context.Context, result tools.Result) (string, *ll
 	if why := policy.withheld(read, result.Image.MediaType); why != "" {
 		return text + "\n[it is not shown to you: " + why + "]", nil
 	}
-	file, kind, why := a.fileAt(ctx, result.Image.Path, policy)
+	file, kind, why, end := a.fileAt(ctx, result.Image.Path, policy)
 	switch {
+	case end.why() != "":
+
+		return text + "\n[it is not shown to you: " + end.why() + "]", nil
 	case kind != read && read == "image":
 		return text + "\n[it is not shown to you: the file is gone or holds no picture now]", nil
 	case kind != read:

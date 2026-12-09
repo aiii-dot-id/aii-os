@@ -32,6 +32,7 @@ func TestAShellRunThatWasEndedFailedAndSaysWhatEndedIt(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
 			st := &ShellTool{timeout: c.ceiling, sandbox: home}
+			t.Cleanup(func() { _, _ = st.left.end(0) })
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
 			if c.turn > 0 {
@@ -61,11 +62,17 @@ func TestAShellRunThatWasEndedFailedAndSaysWhatEndedIt(t *testing.T) {
 			if !res.Interrupted || !res.Failed() {
 				t.Fatalf("a run that was ended is a failed call: %+v", res)
 			}
-			if res.Output != c.want {
-				t.Fatalf("what the identity is told:\n got %q\nwant %q", res.Output, c.want)
+			// On Linux and macOS an ended run's result carries the named
+			// limit's line after its bracket: the test wants the words as built.
+			want := c.want
+			if shellDetachedAsked != "" {
+				want += "\n" + shellDetachedAsked
+			}
+			if res.Output != want {
+				t.Fatalf("what the identity is told:\n got %q\nwant %q", res.Output, want)
 			}
 			// Still the output, never an error in its place.
-			if res.Error != "" || res.Text() != c.want {
+			if res.Error != "" || res.Text() != want {
 				t.Fatalf("what the command wrote must still be shown: error %q, text %q", res.Error, res.Text())
 			}
 			if res.ReasonCode != c.code {
@@ -77,6 +84,7 @@ func TestAShellRunThatWasEndedFailedAndSaysWhatEndedIt(t *testing.T) {
 
 func TestAShellRunThatFinishedIsNotCalledEnded(t *testing.T) {
 	st := &ShellTool{timeout: 20 * time.Second, sandbox: t.TempDir()}
+	t.Cleanup(func() { _, _ = st.left.end(0) })
 	for _, c := range []struct {
 		name, command, want, code string
 		failed                    bool

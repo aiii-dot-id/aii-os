@@ -204,6 +204,33 @@ func TestAPluginWorksInTheIdentitysSandbox(t *testing.T) {
 	}
 }
 
+// IN SAFE THE BROKER REFUSES A GRANTED ROOT ITSELF, IN ITS OWN WORDS (D431,
+// D433.3). Out of SAFE a plugin granted files reads a folder the operator
+// granted. While SAFE holds, its fs.read there is refused by the broker's
+// own SAFE clause, saying SAFE, and not left to the registry's containment:
+// with SAFE's roots first boot's, the registry refuses the folder too, so a
+// refusal alone would survive the broker's check being lost.
+func TestInSAFETheBrokerRefusesAGrantedRootInItsOwnWords(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "r.txt"), []byte("granted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	safe := false
+	world := tools.NewRegistry(home, firewall.DefaultPolicy(), tools.Timeouts{})
+	world.SetExtraRoots([]string{work})
+	world.SetSafeSource(func() (string, bool) { return "the record did not verify", safe })
+	h := newHost(t, newStore(t), Config{Grants: map[string]Grant{"p": {Files: true}}, Sandbox: world, InSAFE: func() bool { return safe }})
+	b := h.Bind("p", packagefmt.TierT1, []string{"fs.sandbox"})
+	params := fsParams("fs.read", "sandbox", filepath.Join(work, "r.txt"), "")
+	wantResult(t, dispatch(t, b, params), statusSucceeded, "")
+
+	safe = true
+	reply, _ := b.Dispatch(context.Background(), "invoke-call", []byte(params))
+	if !strings.Contains(string(reply), "this identity is in SAFE; fs.read on sandbox is refused while it holds") {
+		t.Fatalf("in SAFE the broker refuses a granted root in its own words: %s", reply)
+	}
+}
+
 // Ring 0 and SAFE for files: a read-only operation cannot write; under
 // SAFE the private directory stays readable and everything else waits.
 func TestFilesUnderTheOperationScopeAndSAFE(t *testing.T) {

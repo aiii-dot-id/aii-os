@@ -19,10 +19,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
-// workerResultOf runs one sub-agent on the fixture's model, "fake-child"
-// on the entry "Fixture", whose own bound is model; the engine's is engine.
-// The child makes call (a tool and its JSON arguments), and the result the
-// child's model was then sent is returned.
 func workerResultOf(t *testing.T, engine, model int, prepare func(a *App, st *store.Store, child string), tool, args string) string {
 	t.Helper()
 	var calls atomic.Int32
@@ -48,7 +44,7 @@ func workerResultOf(t *testing.T, engine, model int, prepare func(a *App, st *st
 	}))
 	t.Cleanup(srv.Close)
 	a, st, _ := legFixture(t, srv.URL, AgencyConfig{SubagentMaxToolRounds: limits.Of(3), SubagentMaxToolCalls: limits.Of(8), SubagentMaxLegs: limits.Of(1), SubagentWallSeconds: 10})
-	t.Cleanup(func() { a.bgCancel(); a.bgWG.Wait() })
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	a.engine = identity.NewEngine(st, nil, ring.NewManager(), toolDiscovererAdapter{a.toolReg}, identity.Ports{WorkState: a.readWorkState, ToolResultChars: engine})
 	a.providers.runtime.mu.Lock()
 	a.providers.runtime.activeProvider = providerEntry{Name: "Fixture"}
@@ -92,8 +88,6 @@ func workerResultOf(t *testing.T, engine, model int, prepare func(a *App, st *st
 	return result
 }
 
-// A worker on a model with its own LARGER bound reads a page of that size:
-// a 15,000-character file comes whole, which the engine's 8,000 cut.
 func TestAWorkerOnAModelWithALargerBoundGetsIt(t *testing.T) {
 	var lines []string
 	for i := 0; len(strings.Join(lines, "\n")) < 15000; i++ {

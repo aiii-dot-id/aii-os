@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -154,6 +152,13 @@ function silent(name, sel, why) {
 }
 function check(name, ok, detail) { checks.push({ name, ok, detail }); if (!ok) problems.push(name + ': ' + detail); }
 
+// Where focus is after a rebuild. A keyboard user's control is focused, then
+// the act runs (its click, as Enter makes one, or a frame from the host); the
+// rebuild has replaced every control, so what is compared is the control now
+// in the page by that name. want is a selector, or 'page' for focus on
+// nothing; select is a text selection that must come back with the focus.
+// control, when given, names a control check: its failure is said first as
+// "CONTROL <control>:", so a run's verdict names the control that failed.
 const focusName = () => {
   const el = document.activeElement;
   if (!el || el === document.body) return 'the page';
@@ -173,7 +178,7 @@ async function focusProbe(name, o) {
   const now = document.activeElement, target = o.want === 'page' ? document.body : document.querySelector(o.want);
   const ok = !!target && now === target && (!o.select || (now.selectionStart === o.select[0] && now.selectionEnd === o.select[1])) && (o.want === 'page' || !target.disabled);
   focuses.push({ name, before, after: focusName(), want: o.want === 'page' ? 'the page' : o.want + (o.select ? ' [' + o.select.join('..') + ']' : ''), ok });
-  if (!ok) problems.push(name + ': wanted focus on ' + (o.want === 'page' ? 'the page' : o.want) + ', measured ' + focusName());
+  if (!ok) problems.push((o.control ? 'CONTROL ' + o.control + ': ' : '') + name + ': wanted focus on ' + (o.want === 'page' ? 'the page' : o.want) + ', measured ' + focusName());
 }
 
 const pad = (s, n) => { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n); };
@@ -191,7 +196,7 @@ function table() {
   return out.join('\n');
 }
 
-const stats = over => Object.assign({ name: 'Example', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, voice_state: 'setup' }, over || {});
+const stats = over => Object.assign({ born: true, name: 'Example', version: 'test', build: 'test', ledger_seq: 7, lifetime_ticks: 3, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, voice_state: 'setup' }, over || {});
 const status = over => say({ type: 'status', stats: stats(over) });
 const config = over => Object.assign({ llm: { provider: 'Anthropic', model: 'm1' }, speech: {}, prompt: { max_tokens: 8000, recent_turns: 20 }, witness: {}, logs: {}, agency: {}, plugins: {}, updates: {}, restart_required: [],
   dashboard: { host: '127.0.0.1', port: 8181, tls: false, require_token: false }, secrets_ok: true }, over || {});
@@ -466,15 +471,18 @@ async function run() {
   await probe('the notice route switch is refused', { at: '[data-notice-said]', msg: 'mark a contact line as you first', want: 'polite', voice: 'announce',
     act: () => { click('[data-notice-route-switch]'); say({ type: 'error', request_id: idOf('config_set'), message: 'dashboard.notices_off_dashboard: mark a contact line as you first' }); } });
   status({ notices: { on: false, lines: [] } });
+  // The folders are on Plugins and permissions (A10).
+  location.hash = '#/settings/permissions';
+  await until(() => S.view === 'plugins' && document.querySelector('#plugins-stack [data-tools]'), 5000);
   say({ type: 'sandbox', sandbox: { root: '/home/example', extra_roots: [] } });
-  section('sandbox');
+  await until(() => document.getElementById('sbx-add'), 5000);
   $('sbx-add').value = '/work/project'; click('#sbx-grant');
-  await probe('sandbox roots are saved', { at: '#settings-stack [role="status"], #settings-stack [data-announce]', msg: 'Sandbox roots saved.', want: 'polite', voice: 'announce',
+  await probe('sandbox roots are saved', { at: '#plugins-stack [data-folders] [role="status"], #plugins-stack [data-folders] [data-announce]', msg: 'Sandbox roots saved.', want: 'polite', voice: 'announce',
     act: () => say({ type: 'sandbox', request_id: idOf('sandbox_add'), sandbox: { root: '/home/example', extra_roots: ['/work/project'] } }) });
   location.hash = '#/settings/technical/storage';
   await until(() => document.getElementById('cfg-db-format'), 5000);
   await probe('a database conversion is reported (Storage)', { at: '.technical__pane p[data-announce], .technical__pane p[role="status"]', msg: 'Conversion verified: the running database is unchanged.', want: 'polite', voice: 'announce',
-    act: () => say({ type: 'config', config: config({ database: { active: 'sqlite', preferred: '', can_export: false, notice: 'Conversion verified: the running database is unchanged.' } }) }) });
+    act: () => say({ type: 'config', config: config({ database: { active: 'sqlite', preferred: '', notice: 'Conversion verified: the running database is unchanged.' } }) }) });
   location.hash = '#/settings/updates';
   await until(() => S.view === 'settings' && document.querySelector('#settings-stack [data-section]'), 5000);
   section('updates');
@@ -497,20 +505,35 @@ async function run() {
 
   // ── Settings: focus outlives a rebuild ──
   // A pressed control is disabled until its answer comes, by the rebuild
-  // (Save) or by its own press (Refresh models), and a disabled control cannot
-  // hold focus in either engine: focus is on the page until the answer
-  // enables the control again, and then it is back on it.
+  // (Save, disabled where it stands by the in-place morph) or by its own press
+  // (Refresh models), and a disabled control cannot hold focus in any engine:
+  // focus is on the page until the answer enables the control again, and then
+  // it is back on it.
   // ("A section tab, pressed" went with the tabs in 2b: a page is reached
   // by its address and the Settings list, which the stack's rebuild does
   // not redraw.)
   section('substrate');
   await focusProbe('Save, while a push rebuilds the page', { focus: '[data-save="llm"]', act: () => say({ type: 'config', config: config() }), want: '[data-save="llm"]' });
   await focusProbe('a text field, while a push rebuilds the page', { focus: '#cfg-model', select: [0, 2], act: () => say({ type: 'config', config: config() }), want: '#cfg-model' });
-  await focusProbe('Save, pressed: disabled while it is checked', { focus: '[data-save="llm"]', act: () => click('[data-save="llm"]'), want: 'page' });
-  await focusProbe('Save, when the answer enables it again', { act: () => say({ type: 'config', request_id: idOf('config_set'), config: config() }), want: '[data-save="llm"]' });
+  // DROPPED: focus on the page one task after Save is pressed — Save is now disabled where it stands, and an engine moves focus off it only at its next rendering update; the Save pair below waits for that under a bound, with focusout stopped.
   section('substrate');
   const noFocusout = e => e.stopImmediatePropagation();
   window.addEventListener('focusout', noFocusout, true);
+  // A person focuses Save and presses it (the click Enter makes). The press
+  // redraws Settings, which disables the same Save node where it stands; focus
+  // leaves it at the engine's next rendering update, and the host's answer
+  // must give it back to the enabled Save from the page's own record.
+  await focusProbe('Save, pressed: disabled where it is', { focus: '[data-save="llm"]', want: 'page',
+    act: async () => {
+      const pressed = document.querySelector('[data-save="llm"]');
+      click('[data-save="llm"]');
+      const now = document.querySelector('[data-save="llm"]');
+      if (now !== pressed) problems.push('Save, pressed: the press replaced the Save button instead of disabling it where it stands');
+      else if (!now.disabled) problems.push('Save, pressed: the Save button is not disabled while its answer is awaited');
+      await until(() => document.activeElement === document.body, 30000);
+    } });
+  await focusProbe('Save, when the answer enables it again', { control: 'save-focus-restored', want: '[data-save="llm"]',
+    act: () => say({ type: 'config', request_id: idOf('config_set'), config: config() }) });
   await focusProbe('Refresh models, pressed: disabled where it is', { focus: '[data-refresh-models]', want: 'page',
     act: async () => { click('[data-refresh-models]'); await until(() => document.activeElement === document.body, 30000); } });
   await focusProbe('Refresh models, when the answer enables it again', { want: '[data-refresh-models]',
@@ -591,12 +614,23 @@ async function run() {
 
   await announcerChecks();
 
-  await probe('no identity yet', { at: '#p-state', msg: 'awaiting birth', want: 'polite', act: () => { status({ name: '(not born)' }); say({ type: 'providers', providers }); } });
+  await probe('no identity yet', { at: '#p-state', msg: 'awaiting birth', want: 'polite', act: () => { status({ born: false, name: '' }); say({ type: 'providers', providers }); } });
   // First run is fetched by the status that finds no identity, so Begin
-  // is pressed once its screen is drawn and wired.
-  await until(() => document.getElementById('fb-birth')?.onclick, 6000);
-  // The notes choice as saved: Begin asks for the birth at once (step 7).
-  await probe('Birth begins', { at: '#fb-result', msg: 'Beginning…', want: 'polite', act: () => { S.config = Object.assign({}, S.config, { genesis: { agent_memory_off: false } }); click('#fb-birth'); } });
+  // is pressed once it can be. The screen is drawn and wired as soon as its
+  // module runs, with Begin held for a model. The services the page holds
+  // come after, once the rest of first run (its sheet, the restore door)
+  // is in (views.js), and only then is a model chosen and Begin let go. A
+  // press before that is a press on a held button, and nothing begins
+  // (Firefox, series 64).
+  await until(() => { const b = document.getElementById('fb-birth'); return b && b.onclick && !b.disabled; }, 6000);
+  // The wait ends on its bound too, so Begin is looked at once more as it
+  // is pressed: a Begin not ready is said as that, and not pressed, apart
+  // from what the announcement then shows.
+  await probe('Birth begins', { at: '#fb-result', msg: 'Beginning…', want: 'polite', act: () => {
+    const b = document.getElementById('fb-birth');
+    if (!b || !b.onclick || b.disabled) { problems.push('Birth begins: Begin could not be pressed when the wait ended: ' + (!b ? 'there is no Begin' : !b.onclick ? 'it is not wired' : 'it is held, disabled')); return; }
+    click('#fb-birth');
+  } });
   await probe('Birth is refused', { at: '#fb-result', msg: 'the provider could not be reached: connection refused', want: 'polite',
     act: () => say({ type: 'error', message: 'the provider could not be reached: connection refused' }) });
   await probe('the provider says the key is wrong', { at: '#fb-hint', msg: 'The API key was rejected by the provider.', want: 'polite',
@@ -621,7 +655,10 @@ async function run() {
 
 const finish = () => {
   const text = table();
-  report(problems.length ? 'FAIL: ' + problems.length + ' unmet:\n  - ' + problems.join('\n  - ') + '\n' + text : 'OK\n' + text);
+  // A control check's failure is listed first, so the first unmet line
+  // names it ("CONTROL <name>: ...").
+  const listed = problems.filter(p => p.startsWith('CONTROL ')).concat(problems.filter(p => !p.startsWith('CONTROL ')));
+  report(listed.length ? 'FAIL: ' + listed.length + ' unmet:\n  - ' + listed.join('\n  - ') + '\n' + text : 'OK\n' + text);
 };
 run().then(finish, e => { problems.push('the run stopped: ' + ((e && e.message) || e) + '\n' + ((e && e.stack) || '')); finish(); });
 `

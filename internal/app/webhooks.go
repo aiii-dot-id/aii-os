@@ -9,19 +9,155 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
+	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
 const webhookTimeout = 30 * time.Second
+
+const webhookUnauthenticatedBody = "unauthorized"
+
+const (
+	webhookRefusalWindow  = 60 * time.Second
+	maxWebhookRefusalKeys = 128
+)
+
+type webhookRefusalEntry struct {
+	firstAt     time.Time
+	firstReason string
+	suppressed  int
+}
+
+type webhookRefusalCoalescer struct {
+	mu      sync.Mutex
+	window  time.Duration
+	now     func() time.Time
+	entries map[string]*webhookRefusalEntry
+}
+
+func (c *webhookRefusalCoalescer) currentTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *webhookRefusalCoalescer) coalesceWindow() time.Duration {
+	if c.window > 0 {
+		return c.window
+	}
+	return webhookRefusalWindow
+}
+
+func (c *webhookRefusalCoalescer) record(key, reason string) (emit bool, summary string) {
+	now := c.currentTime()
+	win := c.coalesceWindow()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]*webhookRefusalEntry)
+	}
+	if e, ok := c.entries[key]; ok {
+		if now.Sub(e.firstAt) < win {
+			e.suppressed++
+			return false, ""
+		}
+		if e.suppressed > 0 {
+			summary = fmt.Sprintf("%s: %d repeated refusal(s) suppressed since %s (first reason: %s)",
+				key, e.suppressed, e.firstAt.UTC().Format(time.RFC3339), e.firstReason)
+		}
+		e.firstAt = now
+		e.firstReason = reason
+		e.suppressed = 0
+		return true, summary
+	}
+	if len(c.entries) >= maxWebhookRefusalKeys {
+
+		var (
+			oldestKey         string
+			oldestAt          time.Time
+			expiredKeys       int
+			expiredSuppressed int
+		)
+		for k, e := range c.entries {
+			if now.Sub(e.firstAt) >= win {
+				if e.suppressed > 0 {
+					expiredKeys++
+					expiredSuppressed += e.suppressed
+				}
+				delete(c.entries, k)
+				continue
+			}
+			if oldestKey == "" || e.firstAt.Before(oldestAt) || (e.firstAt.Equal(oldestAt) && k < oldestKey) {
+				oldestKey, oldestAt = k, e.firstAt
+			}
+		}
+		if expiredSuppressed > 0 {
+			summary = fmt.Sprintf("evicted %d expired webhook refusal key(s) with %d suppressed refusal(s)",
+				expiredKeys, expiredSuppressed)
+		}
+		if len(c.entries) >= maxWebhookRefusalKeys && oldestKey != "" {
+			if evicted := c.entries[oldestKey]; evicted != nil && evicted.suppressed > 0 {
+				capSummary := fmt.Sprintf("%s: %d repeated refusal(s) suppressed since %s before capacity eviction (first reason: %s)",
+					oldestKey, evicted.suppressed, evicted.firstAt.UTC().Format(time.RFC3339), evicted.firstReason)
+				if summary != "" {
+					summary += "; " + capSummary
+				} else {
+					summary = capSummary
+				}
+			}
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.entries[key] = &webhookRefusalEntry{
+		firstAt:     now,
+		firstReason: reason,
+	}
+	return true, summary
+}
+
+func (c *webhookRefusalCoalescer) flush(key string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return ""
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		return ""
+	}
+	delete(c.entries, key)
+	if e.suppressed <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: %d repeated refusal(s) suppressed since %s (first reason: %s)",
+		key, e.suppressed, e.firstAt.UTC().Format(time.RFC3339), e.firstReason)
+}
+
+func (a *App) refuseUnauthenticatedWebhook(w http.ResponseWriter, pluginID, hookPath, reason string) {
+	key := pluginID + "/" + hookPath
+	emit, summary := a.webhookRefusals.record(key, reason)
+	if summary != "" {
+		logsink.Warn("webhook.refusal", "%s", summary)
+	}
+	if emit {
+		logsink.Warn("webhook.refusal", "%s: %s — refused, the operation did not run", key, reason)
+	}
+	http.Error(w, webhookUnauthenticatedBody, http.StatusUnauthorized)
+}
 
 const maxWebhookArrivals = 50
 
@@ -72,45 +208,54 @@ func (a *App) handleWebhook(w http.ResponseWriter, r *http.Request, pluginID, ho
 	ctx, cancel := context.WithTimeout(r.Context(), webhookTimeout)
 	defer cancel()
 
-	if decl.Signature.Scheme == pluginhost.SchemeGoogleOIDC {
+	var (
+		needReplayClaim bool
+		replayKey       string
+		tsSec           int64
+		wallNowSec      int64
+	)
+	switch decl.Signature.Scheme {
+	case pluginhost.SchemeGoogleOIDC:
 		if err := a.verifyGoogleOIDC(ctx, pluginID, hookPath, decl.Signature, r); err != nil {
-			logsink.Warn("webhook.refusal", "%s/%s: %v — refused, the operation did not run", pluginID, hookPath, err)
-			http.Error(w, "unverifiable", http.StatusUnauthorized)
+			a.refuseUnauthenticatedWebhook(w, pluginID, hookPath, err.Error())
 			return
 		}
-	} else {
+	case pluginhost.SchemeHMACSHA256Timestamped:
 		secret, why := a.webhookSecret(pluginID, decl.Signature.SecretSetting)
 		if secret == "" {
 			logsink.Warn("webhook.refusal", "%s/%s: no secret to verify with (%s) — refused", pluginID, hookPath, why)
 			http.Error(w, "unverifiable", http.StatusUnauthorized)
 			return
 		}
+		targetURL := a.webhookURL(pluginID, hookPath)
+		if targetURL == "" {
+			logsink.Warn("webhook.refusal", "%s/%s: no advertised origin to verify timestamped webhook against — refused", pluginID, hookPath)
+			http.Error(w, "unverifiable", http.StatusUnauthorized)
+			return
+		}
+		wallNowSec = a.nowForWebhook().Unix()
+		var reason string
+		var ok bool
+		replayKey, tsSec, reason, ok = verifyTimestampedWebhook(decl.Signature, secret, targetURL, r, body, wallNowSec)
+		if !ok {
+			logsink.Warn("webhook.refusal", "%s/%s: %s — refused, the operation did not run", pluginID, hookPath, reason)
+			http.Error(w, reason, http.StatusUnauthorized)
+			return
+		}
+		needReplayClaim = true
+	default:
+		secret, why := a.webhookSecret(pluginID, decl.Signature.SecretSetting)
+		if secret == "" {
+			a.refuseUnauthenticatedWebhook(w, pluginID, hookPath, fmt.Sprintf("no secret to verify with (%s)", why))
+			return
+		}
 		if !verifyWebhook(decl.Signature, secret, r, body) {
-			logsink.Warn("webhook.refusal", "%s/%s: signature FAILED — refused, the operation did not run", pluginID, hookPath)
-			http.Error(w, "signature failed", http.StatusUnauthorized)
+			a.refuseUnauthenticatedWebhook(w, pluginID, hookPath, "signature FAILED")
 			return
 		}
 	}
-
-	authHeader := ""
-	if decl.Signature != nil {
-		authHeader = strings.ToLower(strings.TrimSpace(decl.Signature.Header))
-	}
-	headers := map[string]any{}
-	for _, name := range []string{"Content-Type", "User-Agent", "X-Request-Id"} {
-		if authHeader != "" && strings.ToLower(name) == authHeader {
-			continue
-		}
-		if v := r.Header.Get(name); v != "" {
-			headers[name] = v
-		}
-	}
-	args := map[string]any{
-		"method":  r.Method,
-		"path":    hookPath,
-		"query":   r.URL.RawQuery,
-		"headers": headers,
-		"body":    string(body),
+	if summary := a.webhookRefusals.flush(pluginID + "/" + hookPath); summary != "" {
+		logsink.Warn("webhook.refusal", "%s", summary)
 	}
 
 	route, routed := a.webhookRoute(ctx, pluginID)
@@ -118,6 +263,51 @@ func (a *App) handleWebhook(w http.ResponseWriter, r *http.Request, pluginID, ho
 		logsink.Warn("webhook.refusal", webhookUndescribedLog, pluginID, hookPath)
 		http.Error(w, webhookUndescribedBody, http.StatusServiceUnavailable)
 		return
+	}
+
+	if needReplayClaim {
+		err := a.store.ClaimWebhookDelivery(pluginID, hookPath, replayKey, tsSec, wallNowSec, int64(decl.Signature.EffectiveMaxSkewSeconds()))
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrWebhookTimestampFuture), errors.Is(err, store.ErrWebhookTimestampStale):
+				logsink.Warn("webhook.refusal", "%s/%s: %v — refused, the operation did not run", pluginID, hookPath, err)
+				http.Error(w, "timestamp out of window", http.StatusUnauthorized)
+			case errors.Is(err, store.ErrDuplicateWebhookDelivery):
+				logsink.Warn("webhook.refusal", "%s/%s: duplicate delivery — refused with 409, the operation did not run", pluginID, hookPath)
+				http.Error(w, "duplicate delivery", http.StatusConflict)
+			default:
+
+				logsink.Warn("webhook.refusal", "%s/%s: replay claim unavailable (%v) — answered 503, the operation did not run", pluginID, hookPath, err)
+				http.Error(w, "webhook admission unavailable", http.StatusServiceUnavailable)
+			}
+			return
+		}
+	}
+
+	excluded := map[string]bool{}
+	if decl.Signature != nil {
+		for _, h := range []string{decl.Signature.Header, decl.Signature.TimestampHeader, decl.Signature.DeliveryIDHeader} {
+			if norm := strings.ToLower(strings.TrimSpace(h)); norm != "" {
+				excluded[norm] = true
+			}
+		}
+	}
+	headers := map[string]any{}
+	if !excluded["content-type"] {
+		if v := r.Header.Get("Content-Type"); v != "" {
+			headers["Content-Type"] = v
+		}
+	}
+	query := ""
+	if decl.Signature != nil && decl.Signature.Scheme == pluginhost.SchemeTwilio {
+		query = r.URL.RawQuery
+	}
+	args := map[string]any{
+		"method":  r.Method,
+		"path":    hookPath,
+		"query":   query,
+		"headers": headers,
+		"body":    string(body),
 	}
 	if route.Acknowledges {
 		args["recorded"] = a.heldFor(pluginID)
@@ -210,10 +400,13 @@ func (a *App) webhookSecret(pluginID, setting string) (string, string) {
 	if handle == "" {
 		return "", fmt.Sprintf("setting %s names no credential handle", setting)
 	}
+	g, ok := a.effectiveGrant(c, a.activePlugin(pluginID))
 	admitted := false
-	for _, h := range c.Plugins.Grants[pluginID].CredentialHandles {
-		if h == handle {
-			admitted = true
+	if ok {
+		for _, h := range g.CredentialHandles {
+			if h == handle {
+				admitted = true
+			}
 		}
 	}
 	if !admitted {
@@ -271,6 +464,97 @@ func (a *App) webhookURL(pluginID, hookPath string) string {
 	return origin + "/hooks/" + pluginID + "/" + hookPath
 }
 
+func (a *App) nowForWebhook() time.Time {
+	if a.webhookNow != nil {
+		return a.webhookNow()
+	}
+	return time.Now()
+}
+
+func verifyTimestampedWebhook(sig *pluginhost.WebhookSignature, secret, targetURL string, r *http.Request, body []byte, wallNowSec int64) (replayKey string, tsSec int64, reason string, ok bool) {
+	if sig == nil || targetURL == "" || strings.ContainsAny(targetURL, "\r\n\x00") {
+		return "", 0, "unverifiable", false
+	}
+	sigVals := r.Header.Values(sig.Header)
+	if len(sigVals) != 1 || sigVals[0] == "" {
+		return "", 0, "signature failed", false
+	}
+	got := sigVals[0]
+	if sig.Prefix != "" {
+		if !strings.HasPrefix(got, sig.Prefix) {
+			return "", 0, "signature failed", false
+		}
+		got = strings.TrimPrefix(got, sig.Prefix)
+	}
+	tsVals := r.Header.Values(sig.TimestampHeader)
+	if len(tsVals) != 1 {
+		return "", 0, "invalid timestamp", false
+	}
+	tsStr := strings.TrimSpace(tsVals[0])
+	parsedTS, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil || parsedTS <= 0 || strconv.FormatInt(parsedTS, 10) != tsStr {
+		return "", 0, "invalid timestamp", false
+	}
+	formFlag := "body"
+	deliveryID := ""
+	if sig.DeliveryIDHeader != "" {
+		formFlag = "id"
+		idVals := r.Header.Values(sig.DeliveryIDHeader)
+		if len(idVals) != 1 {
+			return "", 0, "invalid delivery id", false
+		}
+		deliveryID = strings.TrimSpace(idVals[0])
+		if deliveryID == "" || len(deliveryID) > 256 || strings.ContainsAny(deliveryID, "\r\n\x00") {
+			return "", 0, "invalid delivery id", false
+		}
+	}
+	ctVals := r.Header.Values("Content-Type")
+	if len(ctVals) > 1 {
+		return "", 0, "invalid content-type", false
+	}
+	contentType := ""
+	if len(ctVals) == 1 {
+		contentType = ctVals[0]
+		if strings.ContainsAny(contentType, "\r\n\x00") {
+			return "", 0, "invalid content-type", false
+		}
+	}
+
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte("v1\nPOST\n"))
+	m.Write([]byte(targetURL))
+	m.Write([]byte("\n"))
+	m.Write([]byte(formFlag))
+	m.Write([]byte("\n"))
+	m.Write([]byte(deliveryID))
+	m.Write([]byte("\n"))
+	m.Write([]byte(tsStr))
+	m.Write([]byte("\n"))
+	m.Write([]byte(contentType))
+	m.Write([]byte("\n"))
+	m.Write(body)
+	want := hex.EncodeToString(m.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(got)), []byte(want)) != 1 {
+		return "", 0, "signature failed", false
+	}
+
+	maxSkew := int64(sig.EffectiveMaxSkewSeconds())
+	if parsedTS > wallNowSec+maxSkew || parsedTS < wallNowSec-maxSkew {
+		return "", 0, "timestamp out of window", false
+	}
+
+	if formFlag == "id" {
+		replayKey = "id:" + deliveryID
+	} else {
+		h := sha256.New()
+		h.Write([]byte(contentType))
+		h.Write([]byte("\n"))
+		h.Write(body)
+		replayKey = "body:" + tsStr + ":" + hex.EncodeToString(h.Sum(nil))
+	}
+	return replayKey, parsedTS, "", true
+}
+
 func verifyWebhook(sig *pluginhost.WebhookSignature, secret string, r *http.Request, body []byte) bool {
 	got := r.Header.Get(sig.Header)
 	if got == "" {
@@ -302,7 +586,15 @@ func verifyWebhook(sig *pluginhost.WebhookSignature, secret string, r *http.Requ
 			scheme = fp
 		}
 		signed := scheme + "://" + r.Host + r.URL.RequestURI()
-		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		if len(body) > 0 {
+			ctVals := r.Header.Values("Content-Type")
+			if len(ctVals) != 1 {
+				return false
+			}
+			mediaType, _, err := mime.ParseMediaType(ctVals[0])
+			if err != nil || mediaType != "application/x-www-form-urlencoded" {
+				return false
+			}
 			form := parseForm(string(body))
 			keys := make([]string, 0, len(form))
 			for k := range form {

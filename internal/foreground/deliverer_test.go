@@ -13,7 +13,7 @@ func TestTheDelivererEndsWhenNobodyListens(t *testing.T) {
 	before := runtime.NumGoroutine()
 	for i := 0; i < 10; i++ {
 		var h Holds
-		h.Subscribe(func(bool, string) {})
+		h.Subscribe(func(bool, string, uint64) {})
 		h.Subscribe(nil)
 	}
 	for deadline := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > before && time.Now().Before(deadline); {
@@ -28,10 +28,10 @@ func TestTheDelivererEndsWhenNobodyListens(t *testing.T) {
 // time, started again by the next Subscribe.
 func TestEdgesStayInOrderAcrossAResubscribe(t *testing.T) {
 	var h Holds
-	h.Subscribe(func(bool, string) {})
+	h.Subscribe(func(bool, string, uint64) {})
 	h.Subscribe(nil)
 	got := make(chan bool, 16)
-	h.Subscribe(func(needed bool, _ string) { got <- needed })
+	h.Subscribe(func(needed bool, _ string, _ uint64) { got <- needed })
 	h.Acquire("a")()
 	h.Acquire("b")()
 	want := []bool{false, true, false, true, false} // catch-up, then two holds

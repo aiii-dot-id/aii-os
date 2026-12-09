@@ -1,5 +1,3 @@
-//go:build !windows
-
 // Runs only through the unix browser-engine rig (browserengine_test.go,
 // same tag) — this file calls its helpers, so it shares its build row.
 
@@ -33,7 +31,9 @@ func TestEveryButtonMeetsTheTargetSize(t *testing.T) {
 			// conversation's composer (not drawn over first run) and Talk's
 			// voice menu in it, as it does once voice is set up.
 			s := New("127.0.0.1", 0, &WSHandler{
-				GetStats: func() (*StatsResponse, error) { return &StatsResponse{Name: "Mira", ReplyVoice: "Fixture voice"}, nil },
+				GetStats: func() (*StatsResponse, error) {
+					return &StatsResponse{Born: true, Name: "Mira", ReplyVoice: "Fixture voice"}, nil
+				},
 			})
 			s.SetUIOverlay(dir)
 			runDashboardInEngines(t, s, start, strings.ReplaceAll(targetSizeDriver, "__START__", start))

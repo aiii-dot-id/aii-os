@@ -30,7 +30,6 @@ func TestFacilityGateSourcesRenderTheSectionsTheIdentityReads(t *testing.T) {
 	}
 }
 
-// fakePriorities is the store's one read for Ring 4's top.
 type fakePriorities []string
 
-func (f fakePriorities) ActivePriorities() ([]string, error) { return []string(f), nil }
+func (f fakePriorities) PriorityGroups() ([]string, []string, error) { return []string(f), nil, nil }

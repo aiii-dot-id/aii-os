@@ -354,6 +354,7 @@ func TestAPilotPluginCannotWriteAuthorityOrReachTheDashboard(t *testing.T) {
 	if len(a.plugins) != 1 || len(a.plugins[0].ToolNames) != 1 {
 		t.Fatalf("the signed plugin must be active: %+v", a.plugins)
 	}
+	bindTestActiveGrants(t, a)
 	if _, port, _ := net.SplitHostPort(a.dashboard.BoundAddr()); port != dash {
 		t.Fatalf("the dashboard is on %s, the guest names %s", a.dashboard.BoundAddr(), dash)
 	}

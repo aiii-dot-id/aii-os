@@ -43,6 +43,9 @@ type Material struct {
 	damaged []string
 
 	retry bool
+
+	verifyModels     bool
+	onModelsVerified func(map[string]verifiedModel)
 }
 
 func (m Material) key() string {
@@ -484,12 +487,15 @@ func (q *Acquirer) Forget(id string) {
 	}
 }
 
-func (q *Acquirer) materialize(ctx context.Context, job *acquireJob) error {
+func (q *Acquirer) materialize(ctx context.Context, job *acquireJob, extraDamaged []string) error {
 	q.mu.Lock()
 	m := job.m
 	m.retry, job.retry = job.retry, false
 	if job.reported {
 		m.damaged = nil
+	}
+	if len(extraDamaged) > 0 {
+		m.damaged = append(append([]string(nil), m.damaged...), extraDamaged...)
 	}
 	job.reported = true
 	q.mu.Unlock()
@@ -503,6 +509,8 @@ func (q *Acquirer) run(ctx context.Context, job *acquireJob) {
 	m := job.m
 	q.cfg.Logf("plugin %s %s: preparing — %s; activation follows when every declared file is present and verified", m.PluginID, m.Version, q.status(job).Summary())
 	idle := 0
+	damageReported := false
+	var verifyDamaged []string
 	for attempt := 1; ; attempt++ {
 		q.mu.Lock()
 		job.phase, job.attempt, job.retryAt = PhaseFetching, attempt, time.Time{}
@@ -511,9 +519,32 @@ func (q *Acquirer) run(ctx context.Context, job *acquireJob) {
 		}
 		q.mu.Unlock()
 		q.changed()
+		if attempt == 1 && m.verifyModels && m.allModelsPresentOnDisk() {
+			verr := m.VerifyModels(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if verr == nil {
+				q.mu.Lock()
+				job.phase, job.lastErr = PhaseReady, nil
+				q.mu.Unlock()
+				q.cfg.Logf("plugin %s %s: declared material present and verified — activating", m.PluginID, m.Version)
+				q.changed()
+				if q.cfg.Ready != nil {
+					q.cfg.Ready(m.PluginID)
+				}
+				return
+			}
+			var dm *MaterialDamageError
+			if errors.As(verr, &dm) && dm.Entry != "" && !damageReported {
+				damageReported = true
+				verifyDamaged = []string{dm.Entry}
+			}
+		}
 		before := q.status(job).BytesPresent
 		stop := q.progressWhile(ctx)
-		err := q.materialize(ctx, job)
+		err := q.materialize(ctx, job, verifyDamaged)
+		verifyDamaged = nil
 		stop()
 		if ctx.Err() != nil {
 			return
@@ -553,6 +584,19 @@ func (q *Acquirer) run(ctx context.Context, job *acquireJob) {
 				return
 			case <-job.wake:
 				idle = 0
+				damageReported = false
+				continue
+			}
+		}
+		if err == nil && m.verifyModels {
+			err = m.VerifyModels(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			var dm *MaterialDamageError
+			if errors.As(err, &dm) && dm.Entry != "" && !damageReported {
+				damageReported = true
+				verifyDamaged = []string{dm.Entry}
 				continue
 			}
 		}
@@ -580,6 +624,7 @@ func (q *Acquirer) run(ctx context.Context, job *acquireJob) {
 				return
 			case <-job.wake:
 				idle = 0
+				damageReported = false
 				continue
 			}
 		}
@@ -603,6 +648,7 @@ func (q *Acquirer) run(ctx context.Context, job *acquireJob) {
 				return
 			case <-job.wake:
 				idle = 0
+				damageReported = false
 				continue
 			}
 		}

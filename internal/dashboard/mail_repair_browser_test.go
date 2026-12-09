@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -25,13 +23,13 @@ run(async()=>{
  assert(last().type==='inspect_mail','complete text has no operation');
  acceptMailRepair({request_id:last().request_id,mail_repair:{...state,messages:[{...state.messages[0],preview:'full text',truncated:false}]}});
  assert(panel.textContent.includes('full text'),'complete text absent');
- panel.querySelector('select').value='0';panel.querySelector('[data-mail-repair]').click();
+ {const sel=panel.querySelector('select');sel.value=[...sel.options].find(o=>o.textContent.includes('quinn')).value;}panel.querySelector('[data-mail-repair]').click();
  assert(last().mail_repair.sha256==='observed'&&last().mail_repair.recipient==='quinn'&&last().mail_repair.channel==='signal','correction not bound to selected route and observed message');
  assert(panel.querySelector('[data-mail-repair]').disabled&&!panel.textContent.includes('Queued to'),'success before acknowledgment');
  const before=frames.length;mailRepairDisconnected();
  assert(frames.length===before&&panel.textContent.includes('nothing is automatically retried'),'disconnect retried or hid uncertainty');
  requestHeldMail();acceptMailRepair({request_id:last().request_id,mail_repair:state});
- panel.querySelector('select').value='0';panel.querySelector('[data-mail-repair]').click();
+ {const sel=panel.querySelector('select');sel.value=[...sel.options].find(o=>o.textContent.includes('quinn')).value;}panel.querySelector('[data-mail-repair]').click();
  rejectMailRepair(last().request_id,'stale view; refresh');
  assert(panel.textContent.includes('stale view')&&!panel.textContent.includes('Queued to'),'refusal rendered as success');
  requestHeldMail();acceptMailRepair({request_id:last().request_id,mail_repair:{messages:null,routes:null,queued:'held'}});

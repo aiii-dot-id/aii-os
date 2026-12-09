@@ -28,7 +28,11 @@ func NewSnapshotKey() ([]byte, error) {
 		"# recipient: " + id.Recipient().String() + "\n" + id.String() + "\n"), nil
 }
 
-func EncryptSnapshot(dir string, names []string, recipient, dst string) (retErr error) {
+func EncryptSnapshot(dir string, names []string, recipient, dst string) error {
+	return encryptSnapshotWithSync(dir, names, recipient, dst, (*os.File).Sync)
+}
+
+func encryptSnapshotWithSync(dir string, names []string, recipient, dst string, syncFile func(*os.File) error) (retErr error) {
 	r, err := age.ParseHybridRecipient(recipient)
 	if err != nil {
 		return fmt.Errorf("encrypt snapshot: recipient: %w", err)
@@ -65,7 +69,7 @@ func EncryptSnapshot(dir string, names []string, recipient, dst string) (retErr 
 	if err := buffered.Flush(); err != nil {
 		return fmt.Errorf("encrypt snapshot: %w", err)
 	}
-	return out.Sync()
+	return syncFile(out)
 }
 
 func addToTar(tw *tar.Writer, dir, name string) error {
@@ -97,6 +101,71 @@ func addToTar(tw *tar.Writer, dir, name string) error {
 
 var ErrSnapshotMismatch = errors.New("the encrypted snapshot is not the set that was proved")
 
+type LocalWriteError struct {
+	Path string
+	Err  error
+}
+
+func (e *LocalWriteError) Error() string {
+	return fmt.Sprintf("write %s: %v", e.Path, e.Err)
+}
+
+func (e *LocalWriteError) Unwrap() error { return e.Err }
+
+type SnapshotMemberInfo struct {
+	Name string
+	Size int64
+}
+
+type SnapshotSummary struct {
+	Members []SnapshotMemberInfo
+
+	Signed bool
+}
+
+func cleanSnapshotMemberName(name string) (string, error) {
+	clean := path.Clean(name)
+	if clean != name || path.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsRune(clean, '\\') {
+		return "", fmt.Errorf("member %q is not a plain path inside the snapshot", name)
+	}
+	return clean, nil
+}
+
+func InspectSnapshot(src string, snapshotKey []byte) (SnapshotSummary, error) {
+	var out SnapshotSummary
+	seenFiles := map[string]bool{}
+	seenDirs := map[string]bool{}
+	err := walkSnapshot(src, snapshotKey, func(_ int, h *tar.Header, r io.Reader) error {
+		clean, err := cleanSnapshotMemberName(h.Name)
+		if err != nil {
+			return err
+		}
+		if seenFiles[clean] || seenDirs[clean] {
+			return fmt.Errorf("duplicate or colliding member %q in snapshot", clean)
+		}
+		for dir := path.Dir(clean); dir != "."; dir = path.Dir(dir) {
+			if seenFiles[dir] {
+				return fmt.Errorf("member %q collides with file %q in snapshot", clean, dir)
+			}
+			seenDirs[dir] = true
+		}
+		seenFiles[clean] = true
+		out.Members = append(out.Members, SnapshotMemberInfo{Name: clean, Size: h.Size})
+		if clean == SumsName {
+			signed, err := sumsStreamNamesSignature(r)
+			if err != nil {
+				return err
+			}
+			out.Signed = signed
+		}
+		return nil
+	}, func(int) error { return nil })
+	if err != nil {
+		return SnapshotSummary{}, fmt.Errorf("inspect snapshot: %w", err)
+	}
+	return out, nil
+}
+
 func VerifySnapshot(src string, snapshotKey []byte, names []string, want map[string]string) error {
 	return walkSnapshot(src, snapshotKey, func(i int, h *tar.Header, r io.Reader) error {
 		if i >= len(names) || h.Name != names[i] {
@@ -118,41 +187,91 @@ func VerifySnapshot(src string, snapshotKey []byte, names []string, want map[str
 	})
 }
 
+func writeFull(w io.Writer, p []byte) error {
+	for len(p) > 0 {
+		n, err := w.Write(p)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		p = p[n:]
+	}
+	return nil
+}
+
+func copyToLocalFile(dst string, w io.Writer, r io.Reader) error {
+	buf := make([]byte, 32<<10)
+	for {
+		nr, rerr := r.Read(buf)
+		if nr > 0 {
+			if err := writeFull(w, buf[:nr]); err != nil {
+				return &LocalWriteError{Path: dst, Err: err}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
+		}
+	}
+}
+
 func OpenSnapshot(src string, snapshotKey []byte, outDir string) (names []string, retErr error) {
 	if _, err := os.Stat(outDir); err == nil {
-		return nil, fmt.Errorf("open snapshot: %s already exists — a snapshot is never unpacked over anything", outDir)
+		return nil, fmt.Errorf("open snapshot: %w", &LocalWriteError{
+			Path: outDir,
+			Err:  fmt.Errorf("%s already exists — a snapshot is never unpacked over anything", outDir),
+		})
 	}
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
-		return nil, fmt.Errorf("open snapshot: %w", err)
+		return nil, fmt.Errorf("open snapshot: %w", &LocalWriteError{Path: outDir, Err: err})
 	}
 	defer func() {
 		if retErr != nil {
 			os.RemoveAll(outDir)
 		}
 	}()
+	seenFiles := map[string]bool{}
+	seenDirs := map[string]bool{}
 	err := walkSnapshot(src, snapshotKey, func(_ int, h *tar.Header, r io.Reader) error {
-		clean := path.Clean(h.Name)
-		if clean != h.Name || path.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsRune(clean, '\\') {
-			return fmt.Errorf("member %q is not a plain path inside the snapshot", h.Name)
-		}
-		dst := filepath.Join(outDir, filepath.FromSlash(clean))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return err
-		}
-		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		clean, err := cleanSnapshotMemberName(h.Name)
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(f, r); err != nil {
+		if seenFiles[clean] || seenDirs[clean] {
+			return fmt.Errorf("duplicate or colliding member %q in snapshot", clean)
+		}
+		for dir := path.Dir(clean); dir != "."; dir = path.Dir(dir) {
+			if seenFiles[dir] {
+				return fmt.Errorf("member %q collides with file %q in snapshot", clean, dir)
+			}
+			seenDirs[dir] = true
+		}
+		seenFiles[clean] = true
+		dst := filepath.Join(outDir, filepath.FromSlash(clean))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return &LocalWriteError{Path: filepath.Dir(dst), Err: err}
+		}
+		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return &LocalWriteError{Path: dst, Err: err}
+		}
+		if err := copyToLocalFile(dst, f, r); err != nil {
 			f.Close()
 			return err
 		}
 		if err := f.Sync(); err != nil {
 			f.Close()
-			return err
+			return &LocalWriteError{Path: dst, Err: err}
+		}
+		if err := f.Close(); err != nil {
+			return &LocalWriteError{Path: dst, Err: err}
 		}
 		names = append(names, clean)
-		return f.Close()
+		return nil
 	}, func(int) error { return nil })
 	if err != nil {
 		return nil, fmt.Errorf("open snapshot: %w", err)
@@ -174,6 +293,32 @@ func SnapshotKeyOpens(src string, snapshotKey []byte) error {
 		return fmt.Errorf("it does not decrypt under this snapshot key: %w", err)
 	}
 	return nil
+}
+
+func SnapshotMember(src string, snapshotKey []byte, name string) ([]byte, error) {
+	var got []byte
+	found := false
+	err := walkSnapshot(src, snapshotKey, func(_ int, h *tar.Header, r io.Reader) error {
+		if h.Name != name {
+			return nil
+		}
+		b, err := io.ReadAll(io.LimitReader(r, 1<<20+1))
+		if err != nil {
+			return err
+		}
+		if len(b) > 1<<20 {
+			return fmt.Errorf("member %q is larger than 1 MiB", name)
+		}
+		got, found = b, true
+		return nil
+	}, func(int) error { return nil })
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("the snapshot holds no %q", name)
+	}
+	return got, nil
 }
 
 func walkSnapshot(src string, snapshotKey []byte, fn func(i int, h *tar.Header, r io.Reader) error, done func(n int) error) error {

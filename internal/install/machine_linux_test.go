@@ -64,3 +64,70 @@ func TestTheMachineUnitsKeepTheirLink(t *testing.T) {
 		t.Fatalf("the machine registration reads back: %q, %v, %v", p, ok, err)
 	}
 }
+
+func TestMachineRegistrationRefusesBlankExecStartProgram(t *testing.T) {
+	setup := func(t *testing.T) string {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Cleanup(AccountHomeForTest(home))
+		dir := filepath.Join(home, ".config", "systemd", "user")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, MachineUnit)
+	}
+
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{"empty quotes", `ExecStart="" machine`},
+		{"whitespace-only quotes", `ExecStart="   " machine`},
+		{"unclosed quote", `ExecStart="/opt/aii/aii machine`},
+	} {
+		t.Run("malformed/"+tc.name, func(t *testing.T) {
+			unit := setup(t)
+			if err := os.WriteFile(unit, []byte("[Service]\n"+tc.line+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			p, ok, err := MachineRegistration()
+			if err == nil || ok || p != "" {
+				t.Fatalf("%s must fail closed, got program=%q registered=%v err=%v", tc.line, p, ok, err)
+			}
+		})
+	}
+
+	t.Run("quoted path containing machine word round-trips", func(t *testing.T) {
+		unit := setup(t)
+		withWord := "/opt/AII machine tools/aii"
+		if err := os.WriteFile(unit, []byte(machineUnitFile(withWord)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok, err := MachineRegistration(); err != nil || !ok || p != withWord {
+			t.Fatalf("quoted path containing ' machine': got (%q, %v, %v), want (%q, true, nil)", p, ok, err, withWord)
+		}
+	})
+
+	t.Run("quoted path preserves leading and trailing spaces", func(t *testing.T) {
+		unit := setup(t)
+		want := "/opt/aii/ aii "
+		if err := os.WriteFile(unit, []byte(machineUnitFile(want)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok, err := MachineRegistration(); err != nil || !ok || p != want {
+			t.Fatalf("valid quoted program with spaces: got (%q, %v, %v), want (%q, true, nil)", p, ok, err, want)
+		}
+	})
+
+	t.Run("unquoted ExecStart remains accepted", func(t *testing.T) {
+		unit := setup(t)
+		if err := os.WriteFile(unit, []byte("[Service]\nExecStart=/usr/bin/aii machine\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok, err := MachineRegistration(); err != nil || !ok || p != "/usr/bin/aii" {
+			t.Fatalf("unquoted ExecStart: got (%q, %v, %v), want (\"/usr/bin/aii\", true, nil)", p, ok, err)
+		}
+	})
+}

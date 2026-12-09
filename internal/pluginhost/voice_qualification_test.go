@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/helpertest"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/version"
 )
@@ -97,17 +99,11 @@ func TestWindowsVoiceQualification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := map[string]any{"package": filepath.Base(pkg), "package_id": verified.Manifest.ID, "package_version": verified.Manifest.Version,
-		"package_sha256": digest, "host_version": version.Authored(), "system": runtime.GOOS + "/" + runtime.GOARCH,
-		"started_utc": time.Now().UTC().Format(time.RFC3339)}
+	record := qualificationRecord(filepath.Base(pkg), verified.Manifest.ID, verified.Manifest.Version, digest,
+		version.Authored(), runtime.GOOS+"/"+runtime.GOARCH, time.Now())
 	var rows []map[string]any
 	t.Cleanup(func() {
-		record["rows"], record["passed"], record["ended_utc"] = rows, !t.Failed(), time.Now().UTC().Format(time.RFC3339)
-		data, err := json.MarshalIndent(record, "", "  ")
-		if err == nil {
-			err = os.WriteFile(filepath.Join(run, "qualification.json"), append(data, '\n'), 0600)
-		}
-		if err != nil {
+		if err := writeQualification(run, record, rows, !t.Failed(), time.Now()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -116,27 +112,14 @@ func TestWindowsVoiceQualification(t *testing.T) {
 	base := voiceRow{pkg: pkg, sha256: digest, models: filepath.Join(inputs, "models"), assets: filepath.Join(inputs, "assets"),
 		recordings: filepath.Join(inputs, "recordings"), probe: buildCapacityProbe(t)}
 	// The fixtures' own parts first; the rows run whatever it says.
-	rows = append(rows, map[string]any{"row": "selftest", "passed": t.Run("selftest", journeySelfTest)})
-	for _, j := range []struct {
-		name    string
-		journey func(*testing.T, voiceRow)
-		held    bool
-	}{
-		{"standard", journeyStandard, false},
-		{"language", journeyLanguage, false},
-		{"replyvoice", journeyReplyVoice, false},
-		{"latesettings", journeyLateSettings, false},
-		{"storeheld", journeyStandard, true},
-	} {
-		for _, mode := range []string{"natural", "budget"} {
+	rows = append(rows, selftestRow(t.Run("selftest", journeySelfTest)))
+	for _, j := range voiceJourneys {
+		for _, mode := range voiceModes {
 			r := base
-			name := mode + "-" + j.name
+			name := rowName(mode, j.name)
 			r.evidence = filepath.Join(run, name)
 			r.budget = mode == "budget"
-			r.expected = "windows-x86_64-full"
-			if r.budget {
-				r.expected = "windows-x86_64-small"
-			}
+			r.expected = expectedSet(r.budget)
 			if j.held {
 				r.storeHold, r.slowAtLeast = 2500*time.Millisecond, 1500*time.Millisecond
 			}
@@ -146,10 +129,66 @@ func TestWindowsVoiceQualification(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
-			rows = append(rows, map[string]any{"row": name, "expected": r.expected, "passed": passed && err == nil,
-				"receipt": said, "seconds": time.Since(began).Seconds()})
+			rows = append(rows, journeyRow(name, r.expected, passed && err == nil, said, time.Since(began).Seconds()))
 		}
 	}
+}
+
+// THE RECORD'S SHAPE IS WHAT THE CUT READS. aii-release-tools'
+// cut/steps/voice-qualification.py holds qualification.json to the
+// release: its package, system and host version, and the
+// eleven rows once each. These are the record's only writers, and
+// TestTheQualificationRecordKeepsTheShapeTheCutReads pins their bytes.
+
+// voiceJourneys are the journeys, each run once in each of voiceModes.
+var voiceJourneys = []struct {
+	name    string
+	journey func(*testing.T, voiceRow)
+	held    bool
+}{
+	{"standard", journeyStandard, false},
+	{"language", journeyLanguage, false},
+	{"replyvoice", journeyReplyVoice, false},
+	{"latesettings", journeyLateSettings, false},
+	{"replacement", journeyReplacement, false},
+	{"storeheld", journeyStandard, true},
+}
+
+var voiceModes = []string{"natural", "budget"}
+
+// rowName is a journey row's name in its mode: natural-standard, budget-storeheld.
+func rowName(mode, journey string) string { return mode + "-" + journey }
+
+// expectedSet is the set a row expects the host to choose.
+func expectedSet(budget bool) string {
+	if budget {
+		return "windows-x86_64-small"
+	}
+	return "windows-x86_64-full"
+}
+
+func qualificationRecord(pkg, id, ver, digest, hostVersion, system string, started time.Time) map[string]any {
+	return map[string]any{"package": pkg, "package_id": id, "package_version": ver, "package_sha256": digest,
+		"host_version": hostVersion, "system": system, "started_utc": started.UTC().Format(time.RFC3339)}
+}
+
+func selftestRow(passed bool) map[string]any {
+	return map[string]any{"row": "selftest", "passed": passed}
+}
+
+func journeyRow(name, expected string, passed bool, receipt string, seconds float64) map[string]any {
+	return map[string]any{"row": name, "expected": expected, "passed": passed, "receipt": receipt, "seconds": seconds}
+}
+
+// writeQualification writes the run's record into its folder, with its
+// rows and its verdict.
+func writeQualification(run string, record map[string]any, rows []map[string]any, passed bool, ended time.Time) error {
+	record["rows"], record["passed"], record["ended_utc"] = rows, passed, ended.UTC().Format(time.RFC3339)
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(run, "qualification.json"), append(data, '\n'), 0600)
 }
 
 // onlyPackage is the one signed package in the inputs directory.
@@ -171,19 +210,180 @@ func onlyPackage(t *testing.T, inputs string) string {
 	return found[0]
 }
 
-// buildCapacityProbe builds internal/app's test program, whose
+// resolveCapacityProbe resolves internal/app's test program, whose
 // TestVoiceQualificationCapacity is the host's production capacity
-// measurement (this package cannot import internal/app).
-func buildCapacityProbe(t *testing.T) string {
+// measurement (this package cannot import internal/app). When
+// AII_TEST_HELPERS_DIR is set, it verifies the prebuilt app.test
+// executable against the manifest and fails closed without invoking go.
+func resolveCapacityProbe(t *testing.T) (string, error) {
 	t.Helper()
+	if sel, prebuilt, err := helpertest.Resolve("app.test"); err != nil {
+		return "", fmt.Errorf("resolve prebuilt capacity probe (app.test): %w", err)
+	} else if prebuilt {
+		t.Log(helpertest.FormatLog("pluginhost.capacity_probe", sel, "app.test"))
+		return sel.Paths["app.test"], nil
+	}
 	probe := filepath.Join(t.TempDir(), "capacity.test")
 	if runtime.GOOS == "windows" {
 		probe += ".exe"
 	}
-	if out, err := exec.Command("go", "test", "-c", "-o", probe, "../app").CombinedOutput(); err != nil {
-		t.Fatalf("build internal/app's test program for the capacity measurement: %v\n%s", err, out)
+	if out, err := exec.Command("go", "test", "-buildvcs=false", "-c", "-o", probe, "../app").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build internal/app's test program for the capacity measurement: %v\n%s", err, out)
+	}
+	return probe, nil
+}
+
+// buildCapacityProbe returns internal/app's test program or fails the test.
+func buildCapacityProbe(t *testing.T) string {
+	t.Helper()
+	probe, err := resolveCapacityProbe(t)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return probe
+}
+
+func copyStampedDirWithout(t *testing.T, srcDir, omitFile string) string {
+	t.Helper()
+	dst := t.TempDir()
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatalf("read stamped dir %s: %v", srcDir, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == omitFile {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(srcDir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o600)
+		if e.Name() != helpertest.ManifestName {
+			mode = 0o700
+		}
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), raw, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dst
+}
+
+func TestCapacityProbeResolvesPrebuiltWithoutGoAndFailsClosed(t *testing.T) {
+	trip := helpertest.NewGoTripwire(t)
+
+	// Prove the shared bounded exit-99 tripwire intercepts "go" on this OS.
+	t.Run("tripwire_catches_go_attempt", func(t *testing.T) {
+		trip.VerifySelfCheck(t, runSubprocess)
+	})
+
+	appHelper := helpertest.PlatformName("app.test")
+	if helpertest.BuildStamped() {
+		dir := strings.TrimSpace(os.Getenv(helpertest.EnvDir))
+		if dir == "" {
+			t.Fatalf("%s must be set for a build-stamped binary", helpertest.EnvDir)
+		}
+
+		t.Run("stamped_positive_selects_prebuilt_app_test", func(t *testing.T) {
+			trip.Setenv(t)
+			wantPath, err := filepath.Abs(filepath.Join(dir, appHelper))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := resolveCapacityProbe(t)
+			if err != nil {
+				t.Fatalf("resolveCapacityProbe with stamped %s failed: %v", appHelper, err)
+			}
+			if got != wantPath {
+				t.Fatalf("resolveCapacityProbe = %q, want %q", got, wantPath)
+			}
+			trip.AssertUnused(t)
+		})
+
+		t.Run("stamped_missing_app_test_fails_closed", func(t *testing.T) {
+			badDir := copyStampedDirWithout(t, dir, appHelper)
+			t.Setenv(helpertest.EnvDir, badDir)
+			trip.Setenv(t)
+			got, err := resolveCapacityProbe(t)
+			if err == nil {
+				t.Fatalf("expected fail-closed error when stamped %s is missing, got %q", appHelper, got)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprintf("helpertest: stat helper %q:", appHelper)) || !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected prebuilt missing-helper error wrapping ErrNotExist, got: %v", err)
+			}
+			trip.AssertUnused(t)
+		})
+
+		t.Run("stamped_tampered_app_test_fails_closed", func(t *testing.T) {
+			badDir := copyStampedDirWithout(t, dir, "")
+			if err := os.WriteFile(filepath.Join(badDir, appHelper), []byte("tampered"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(helpertest.EnvDir, badDir)
+			trip.Setenv(t)
+			got, err := resolveCapacityProbe(t)
+			if err == nil {
+				t.Fatalf("expected fail-closed error when stamped %s is tampered, got %q", appHelper, got)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprintf("helpertest: helper %q sha256 mismatch:", appHelper)) {
+				t.Fatalf("expected prebuilt sha256 mismatch error, got: %v", err)
+			}
+			trip.AssertUnused(t)
+		})
+		return
+	}
+
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	t.Run("valid_prebuilt_without_go", func(t *testing.T) {
+		st := helpertest.StageDir(t, commitA, "app.test")
+		t.Setenv(helpertest.EnvDir, st.Dir)
+		t.Setenv(helpertest.EnvCommit, st.Commit)
+		t.Setenv(helpertest.EnvManifestSHA256, st.ManifestSHA256)
+		trip.Setenv(t)
+		got, err := resolveCapacityProbe(t)
+		if err != nil {
+			t.Fatalf("resolveCapacityProbe failed with valid prebuilt app.test: %v", err)
+		}
+		if got != st.Files["app.test"] {
+			t.Fatalf("resolveCapacityProbe = %q, want %q", got, st.Files["app.test"])
+		}
+		trip.AssertUnused(t)
+	})
+
+	t.Run("missing_app_test_fails_closed", func(t *testing.T) {
+		st := helpertest.StageDir(t, commitA, "aii")
+		t.Setenv(helpertest.EnvDir, st.Dir)
+		t.Setenv(helpertest.EnvCommit, st.Commit)
+		t.Setenv(helpertest.EnvManifestSHA256, st.ManifestSHA256)
+		trip.Setenv(t)
+		got, err := resolveCapacityProbe(t)
+		if err == nil {
+			t.Fatalf("expected fail-closed error when app.test absent from manifest, got %q", got)
+		}
+		if !strings.Contains(err.Error(), fmt.Sprintf("helpertest: helper %q missing from %s", appHelper, helpertest.ManifestName)) {
+			t.Fatalf("expected prebuilt missing-from-manifest error, got: %v", err)
+		}
+		trip.AssertUnused(t)
+	})
+
+	t.Run("tampered_app_test_fails_closed", func(t *testing.T) {
+		st := helpertest.StageDir(t, commitA, "app.test")
+		if err := os.WriteFile(st.Files["app.test"], []byte("tampered"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(helpertest.EnvDir, st.Dir)
+		t.Setenv(helpertest.EnvCommit, st.Commit)
+		t.Setenv(helpertest.EnvManifestSHA256, st.ManifestSHA256)
+		trip.Setenv(t)
+		got, err := resolveCapacityProbe(t)
+		if err == nil {
+			t.Fatalf("expected fail-closed error on tampered app.test, got %q", got)
+		}
+		if !strings.Contains(err.Error(), fmt.Sprintf("helpertest: helper %q sha256 mismatch:", appHelper)) {
+			t.Fatalf("expected prebuilt sha256 mismatch error, got: %v", err)
+		}
+		trip.AssertUnused(t)
+	})
 }
 
 // voiceReceipt reads a row's activation receipt and holds it to the row:

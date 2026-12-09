@@ -1,12 +1,5 @@
 package dashboard
 
-// The Model page's local-model part (views/settings/local.js), executed in
-// node with the four modules that touch the page or the socket stubbed.
-// a review 2026-11-06 13:31Z findings 1 and 2: a lost connection left Look or
-// Add disabled until a reload, and a second Look could leave the menu
-// showing one model while Add sent another. Each case loads a fresh copy of
-// the part, so no case leans on another's state.
-
 import (
 	"os"
 	"os/exec"
@@ -204,6 +197,70 @@ const SAVED = [{ name: 'Local server, port 11434', endpoint: OLLAMA, local: true
   prov(P, [{ name: 'Local server, port 8080', endpoint: 'http://127.0.0.1:8080/v1', local: true }]);
   answer(P, ['A']);
   check(addButton(P, 11434) && !P.localModelHTML({}).includes('is added.'), 'F1 order other address: a row was marked added for an entry at another address');
+}
+
+// answering local server receives an unchecked reload broadcast. Unchanged
+// settings (status_unchanged: true) preserve the answering status; changed
+// inline api_key or api_key_env (same has_key: true, status_unchanged omitted)
+// drops the stale route to notChecked without claiming outage or hiding the box.
+{
+  const P = await fresh();
+  P.localPart({ type: 'providers', request_id: 'q1', providers: [{ name: 'Local', endpoint: OLLAMA, local: true, has_key: true, default_model: 'qwen', status: 'ok' }], local_models: { marked: 1, provider: 'Local', model: 'qwen' } });
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers: [{ name: 'Local', endpoint: OLLAMA, local: true, has_key: true, default_model: 'qwen', status_unchanged: true }, { name: 'Gamma', endpoint: 'https://g.test/v1' }], local_models: { marked: 1, unchecked: true } });
+  const htmlOn = P.localModelHTML({ agency: { prefer_local_for_roles: true } });
+  check(htmlOn.includes('Sub-agents with a role will use Local') && !htmlOn.includes('main model') && !htmlOn.includes('isn\u2019t answering'), 'unchecked reload (box on) falsely warned: ' + htmlOn);
+  const htmlOff = P.localModelHTML({ agency: { prefer_local_for_roles: false } });
+  check(htmlOff.includes('id="local-roles-box"') && htmlOff.includes('When on, sub-agents with a role use Local'), 'unchecked reload (box off) hid checkbox: ' + htmlOff);
+  // Unreadable providers.json reload frame (providers_unchecked + no local_models) also does not claim outage.
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers_error: 'bad json' });
+  const htmlErr = P.localModelHTML({ agency: { prefer_local_for_roles: true } });
+  check(!htmlErr.includes('main model') && !htmlErr.includes('isn\u2019t answering'), 'unreadable unchecked reload falsely warned: ' + htmlErr);
+  // Changed inline API key or APIKeyEnv with identical public has_key: true:
+  // server omits status_unchanged, so stale answering route drops to notChecked (never outage).
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers: [{ name: 'Local', endpoint: OLLAMA, local: true, has_key: true, default_model: 'qwen' }], local_models: { marked: 1, unchecked: true } });
+  const htmlKeyChanged = P.localModelHTML({ agency: { prefer_local_for_roles: false } });
+  check(htmlKeyChanged.includes('id="local-roles-box"') && htmlKeyChanged.includes('has not been checked yet') && !htmlKeyChanged.includes('use Local') && !htmlKeyChanged.includes('main model'), 'changed key with same has_key kept stale local route: ' + htmlKeyChanged);
+  // Observed failure (unchecked absent) still warns.
+  P.localPart({ type: 'providers', request_id: 'q2', providers: [{ name: 'Local', endpoint: OLLAMA, local: true, has_key: true, default_model: 'qwen', status: 'unreachable' }], local_models: { marked: 1 } });
+  const htmlFail = P.localModelHTML({ agency: { prefer_local_for_roles: true } });
+  check(htmlFail.includes('main model') && htmlFail.includes('isn\u2019t answering'), 'observed failure stopped warning: ' + htmlFail);
+}
+// (a) Fresh page receiving LocalA expired + LocalB fresh ok (server emits unchecked: true) says notChecked, never promises LocalB.
+{
+  const P = await fresh();
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers: [{ name: 'LocalA', endpoint: OLLAMA, local: true, default_model: 'mA', status_unchanged: true }, { name: 'LocalB', endpoint: 'http://127.0.0.1:8080/v1', local: true, default_model: 'mB', status: 'ok' }], local_models: { marked: 2, unchecked: true } });
+  const html = P.localModelHTML({ agency: { prefer_local_for_roles: false } });
+  check(html.includes('id="local-roles-box"') && html.includes('has not been checked yet') && !html.includes('LocalB') && !html.includes('main model'), 'mixed freshness fresh page promised LocalB: ' + html);
+}
+// (b) Prior answering LocalB with earlier LocalA whose settings changed (status_unchanged omitted):
+// drops stale LocalB route to notChecked instead of promising LocalB ahead of changed LocalA.
+{
+  const P = await fresh();
+  P.localPart({ type: 'providers', request_id: 'q1', providers: [{ name: 'LocalA', endpoint: OLLAMA, local: true, has_key: true, default_model: 'mA', status: 'auth_failed' }, { name: 'LocalB', endpoint: 'http://127.0.0.1:8080/v1', local: true, default_model: 'mB', status: 'ok' }], local_models: { marked: 2, provider: 'LocalB', model: 'mB' } });
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers: [{ name: 'LocalA', endpoint: OLLAMA, local: true, has_key: true, default_model: 'mA' }, { name: 'LocalB', endpoint: 'http://127.0.0.1:8080/v1', local: true, default_model: 'mB', status: 'ok' }], local_models: { marked: 2, unchecked: true } });
+  const html = P.localModelHTML({ agency: { prefer_local_for_roles: true } });
+  check(html.includes('has not been checked yet') && !html.includes('will use LocalB') && !html.includes('main model'), 'changed earlier LocalA kept stale LocalB route: ' + html);
+}
+// (c) Prior answering LocalA with LocalA expired (unchanged) + LocalB fresh ok keeps LocalA and does not switch to LocalB.
+{
+  const P = await fresh();
+  P.localPart({ type: 'providers', request_id: 'q1', providers: [{ name: 'LocalA', endpoint: OLLAMA, local: true, chat: true, default_model: 'mA', status: 'ok' }, { name: 'LocalB', endpoint: 'http://127.0.0.1:8080/v1', local: true, chat: true, default_model: 'mB', status: 'ok' }], local_models: { marked: 2, provider: 'LocalA', model: 'mA' } });
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers: [{ name: 'LocalA', endpoint: OLLAMA, local: true, chat: true, default_model: 'mA', status_unchanged: true }, { name: 'LocalB', endpoint: 'http://127.0.0.1:8080/v1', local: true, chat: true, default_model: 'mB', status: 'ok' }], local_models: { marked: 2, unchecked: true } });
+  const html = P.localModelHTML({ agency: { prefer_local_for_roles: true } });
+  check(html.includes('will use LocalA') && !html.includes('LocalB') && !html.includes('main model'), 'expired LocalA + fresh LocalB did not keep LocalA: ' + html);
+}
+// explicit query and fresh reload select LocalChat; expired unchanged LocalChat retains LocalChat
+// even though LocalSpeech carries neither status nor status_unchanged.
+{
+  const P = await fresh();
+  const speech = { name: 'LocalSpeech', endpoint: 'http://127.0.0.1:8880/v1', local: true, chat: false };
+  P.localPart({ type: 'providers', request_id: 'q1', providers: [speech, { name: 'LocalChat', endpoint: OLLAMA, local: true, chat: true, default_model: 'qwen', status: 'ok' }], local_models: { marked: 2, provider: 'LocalChat', model: 'qwen' } });
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers: [speech, { name: 'LocalChat', endpoint: OLLAMA, local: true, chat: true, default_model: 'qwen', status: 'ok' }], local_models: { marked: 2, provider: 'LocalChat', model: 'qwen' } });
+  const htmlFresh = P.localModelHTML({ agency: { prefer_local_for_roles: true } });
+  check(htmlFresh.includes('will use LocalChat') && !htmlFresh.includes('main model'), 'speech-first fresh reload lost LocalChat: ' + htmlFresh);
+  P.localPart({ type: 'providers', request_id: '', providers_unchecked: true, providers: [speech, { name: 'LocalChat', endpoint: OLLAMA, local: true, chat: true, default_model: 'qwen', status_unchanged: true }], local_models: { marked: 2, unchecked: true } });
+  const htmlExpired = P.localModelHTML({ agency: { prefer_local_for_roles: true } });
+  check(htmlExpired.includes('will use LocalChat') && !htmlExpired.includes('has not been checked yet') && !htmlExpired.includes('main model'), 'speech-first expired unchanged reload lost LocalChat: ' + htmlExpired);
 }
 
 if (failures) process.exit(1);

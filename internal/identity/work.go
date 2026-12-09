@@ -216,7 +216,7 @@ func (e *Engine) keepPromiseAlarm(ctx context.Context, sessionID string, resumes
 	if ms, ok := strings.CutPrefix(*resumesOn, "time:"); ok {
 		deadline, err := strconv.ParseInt(ms, 10, 64)
 		if err != nil {
-			return rejectf("resumes_on", "%q is not a moment in unix ms", *resumesOn)
+			return rejectf("resumes_on", "the time in resumes_on is not a moment in unix ms")
 		}
 		return e.timers.SetTimer(id, encodeTimerPayload(PromiseAlarmTag, promiseAlarmMessage(sessionID), interaction.TurnSource(ctx)), deadline)
 	}
@@ -277,21 +277,24 @@ func (e *Engine) promiseRule(ctx context.Context, id string) error {
 			what = "it is this session's alarm"
 		}
 	}
-	msg := fmt.Sprintf("promise %q is not an open intention or commitment in your record", id)
+	msg := "the promise given is not an open intention or commitment in your record"
 	if what != "" {
 		msg += " (" + what + ")"
 	}
 	if len(open) == 0 {
 		return rejectf("promise", "%s. You have none open; leave promise empty.", msg)
 	}
+
+	total := len(open)
 	if len(open) > promiseOpenLimit {
 		open = open[:promiseOpenLimit]
 	}
-	parts := make([]string, len(open))
-	for i, p := range open {
-		parts[i] = p.id + " \"" + p.words + "\""
+
+	parts := make([]string, 0, 2*len(open))
+	for _, p := range open {
+		parts = append(parts, p.id, p.words)
 	}
-	return rejectf("promise", "%s. Open ones you could mean: %s. Or leave promise empty.", msg, strings.Join(parts, ", "))
+	return apart(rejectf("promise", "%s. You have %d open you could mean; name one by its id, or leave promise empty.", msg, total), "open promises in your record, quoted, each id then its words", parts...)
 }
 
 func article(word string) string {
@@ -316,7 +319,7 @@ func resumesOnForm(v string, now time.Time) error {
 			return nil
 		}
 	}
-	return rejectf("resumes_on", "%q is not one of delivery:<child session id>, word, time:<unix ms>, now", v)
+	return rejectf("resumes_on", "resumes_on is not one of delivery:<child session id>, word, time:<unix ms>, now")
 }
 
 type deliveryWaitReader interface {
@@ -448,7 +451,6 @@ func (e *Engine) verbWork(ctx context.Context, args map[string]any) (string, err
 	if action == "" {
 		action = "start"
 	}
-	var startedID string
 
 	if out, handled, err := e.workAbsorbed(ctx, action, args); handled {
 		return out, err
@@ -465,210 +467,13 @@ func (e *Engine) verbWork(ctx context.Context, args map[string]any) (string, err
 		return e.voiceAsker(uuid, question)
 
 	case "spawn":
-
-		goal, _ := args["goal"].(string)
-		if goal == "" {
-			goal, _ = args["_positional"].(string)
-		}
-		if goal == "" {
-			return "", withCode("spawn.goal", fmt.Errorf("spawn requires a goal"))
-		}
-		family, _ := args["family"].(string)
-		family = strings.TrimSpace(family)
-		if family != "" && !store.FamilySlug(family) {
-			return "", rejectf("spawn.family", "no effect — family %q is not a slug: lowercase letters, digits and hyphens, at most 40 characters; nothing was spawned", family)
-		}
-		depth := 0
-		if d, ok := args["_subagent_depth"].(int); ok {
-			depth = d
-		}
-
-		maxDepth, maxParallel, _, _ := e.agencyLimits()
-		queueOn := e.spawnQueueOn()
-		bound := maxParallel
-		if queueOn {
-			bound = maxParallel * 2
-		}
-		if maxDepth <= 0 {
-			return "", withCode("spawn.disabled", fmt.Errorf("spawn refused: sub-agents are disabled (agency.max_subagent_depth = 0) — ask your operator to enable them"))
-		}
-		if depth+1 > maxDepth {
-			return "", withCode("spawn.depth", fmt.Errorf("spawn refused: depth %d would exceed agency.max_subagent_depth %d — finish this level's goal or ask your operator to raise the ceiling", depth+1, maxDepth))
-		}
-		parentSession, _ := ctx.Value(SubagentWorkSession{}).(string)
-		if parentSession == "" {
-
-			parentSession = interaction.ResumeSession(ctx)
-		}
-		if parentSession == "" {
-			parent, err := e.store.ActiveWorkSession()
-			if err != nil {
-				return "", fmt.Errorf("spawn parent: %w", err)
-			}
-			if parent != nil {
-				parentSession = parent.ID
-			}
-		}
-
-		wsID := "ws_" + uuid.New().String()
-
-		thinking := 0
-		if tb, ok := numArg(args["thinking_budget"]); ok {
-			thinking = int(tb)
-		}
-		parentBudget := 0
-		if pb, ok := args["_subagent_budget"].(int); ok {
-			parentBudget = pb
-		}
-		ctxScope, _ := args["context"].(string)
-		if ctxScope != "full" {
-			ctxScope = "folded"
-		}
-		role, _ := args["role"].(string)
-
-		spawn := e.spawnLimits(role)
-		wallSeconds := spawn.WallSeconds
-		request := SubagentRequest{
-			Goal: goal, Depth: depth + 1, SessionID: wsID, ParentSessionID: parentSession,
-			ThinkingBudget: thinking, Context: ctxScope,
-			ParentBudget: parentBudget, Role: role,
-			WallSeconds: wallSeconds,
-		}
-		payload, err := json.Marshal(request)
-		if err != nil {
-			return "", fmt.Errorf("encode subagent request: %w", err)
-		}
-
-		leaseMs := int64(wallSeconds+60) * 1000
-
-		live, enqueued, err := e.store.EnqueueWorkOfKind(&store.WorkItem{
-			Kind: SubagentWorkKind, Payload: string(payload), DedupKey: wsID, Source: "identity",
-			LeaseMs: leaseMs,
-		}, bound, wsID, store.SubagentDescription(goal), family)
-		if err != nil {
-			return "", fmt.Errorf("spawn enqueue: %w", err)
-		}
-		if !enqueued {
-			if queueOn {
-				return "", withCode("spawn.full", fmt.Errorf("spawn refused: %d sub-agents queued or running — the queue holds at most %d, twice agency.max_parallel_subagents (%d); harvest what is delivered or wait for a slot", live, bound, maxParallel))
-			}
-			return "", withCode("spawn.full", fmt.Errorf("spawn refused: %d sub-agents already live — agency.max_parallel_subagents is %d; wait for one to finish or ask your operator to raise it", live, maxParallel))
-		}
-		if e.workWake != nil {
-			e.workWake()
-		}
-		if queueOn && live >= maxParallel {
-
-			return fmt.Sprintf("Queued sub-agent %s (depth %d): %s — %d ahead of it for %d slot(s) (agency.max_parallel_subagents); it starts when a slot frees. Its outcome returns to your working state (Ring 4) and wakes you to harvest it; record this ID in your plan if it belongs to one. Do not spawn it again; keep doing independent work.", wsID, depth+1, goal, live, maxParallel) + spawnBudgetLine(spawn), nil
-		}
-		return fmt.Sprintf("Spawned sub-agent %s (depth %d): %s — its outcome returns to your working state (Ring 4) and wakes you to harvest it; record this ID in your plan if it belongs to one. Note what deserves to become memory.", wsID, depth+1, goal) + spawnBudgetLine(spawn), nil
+		return e.workSpawn(ctx, args)
 
 	case "yield":
-
-		answer, _ := args["answer"].(string)
-		answer = strings.TrimSpace(answer)
-		if e.yieldGate != nil && answer == "" {
-			if need, why := e.yieldGate(); need {
-				return "", fmt.Errorf("yield refused: %s. State the best current answer for the operator — answer= (what is established, what is missing, what would change it) — then yield", why)
-			}
-		}
-
-		promise, resumesOn, err := e.promiseArgs(ctx, args)
-		if err != nil {
-			return "", err
-		}
-		if promise != nil || resumesOn != nil {
-			wsID, serr := e.currentWorkSessionID(ctx)
-			if serr != nil {
-				return "", serr
-			}
-			if err := e.store.SetWorkPromise(ctx, wsID, promise, resumesOn, ""); err != nil {
-				return "", deliveryRefused(err)
-			}
-			if err := e.keepPromiseAlarm(ctx, wsID, resumesOn); err != nil {
-				return "", err
-			}
-		}
-
-		if stage, _ := e.store.ApprovedStage(); stage == store.StageSupervised && (promise != nil || resumesOn != nil) {
-			wsID, serr := e.currentWorkSessionID(ctx)
-			if serr != nil {
-				return "", serr
-			}
-			word := "word"
-			if err := e.store.SetWorkPromise(ctx, wsID, nil, &word, "Held by the operator (supervised): the work resumes on their word"); err != nil {
-				return "", err
-			}
-			_ = e.keepPromiseAlarm(ctx, wsID, &word)
-			return "Turn yielding — your gate frees when this round ends. Your operator holds this work; it resumes on their word.", nil
-		}
-
-		if e.ceilingGate != nil && (promise != nil || resumesOn != nil) {
-			if past, at := e.ceilingGate(); past {
-				wsID, serr := e.currentWorkSessionID(ctx)
-				if serr != nil {
-					return "", serr
-				}
-				tomorrow := "time:" + strconv.FormatInt(at, 10)
-				if err := e.store.SetWorkPromise(ctx, wsID, nil, &tomorrow, "Today's ceiling (agency.daily_token_ceiling) is reached; the work resumes tomorrow or on the operator's word"); err != nil {
-					return "", err
-				}
-				if err := e.keepPromiseAlarm(ctx, wsID, &tomorrow); err != nil {
-					return "", err
-				}
-				return "Turn yielding — your gate frees when this round ends. Today's ceiling is reached; this work resumes tomorrow or on your operator's word.", nil
-			}
-		}
-		wakes := "a delivery or message wakes you."
-		if resumesOn != nil {
-			switch v := *resumesOn; {
-			case v == "word":
-				wakes = "your operator's next message wakes you."
-			case strings.HasPrefix(v, "time:"):
-				wakes = resumesAtWords(resumesOn)
-			case v == "now":
-
-				wakes = "nothing holds this work now; it goes on when this turn ends."
-			}
-		}
-		if answer != "" {
-			return "Turn yielding with your answer carried to the operator — your gate frees when this round ends. Your session stays active; " + wakes, nil
-		}
-		return "Turn yielding — your gate frees when this round ends. Your session stays active; " + wakes, nil
+		return e.workYield(ctx, args)
 
 	case "say":
-
-		choice, _ := args["choice"].(string)
-		choice = strings.TrimSpace(choice)
-		if choice != "speak" && choice != "hold" && choice != "go_on" {
-			return "", rejectf("choice", "%q is not one of speak, hold, go_on", choice)
-		}
-		var until int64
-		if choice == "hold" {
-			switch v := args["until"].(type) {
-			case float64:
-				until = int64(v)
-			case string:
-				if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
-					until = n
-				} else if strings.TrimSpace(v) != "" {
-					return "", rejectf("until", "%q is not a unix ms", v)
-				}
-			}
-		}
-		if err := e.store.RecordSayChoice(ctx, choice, until); err != nil {
-			return "", err
-		}
-		switch choice {
-		case "hold":
-			if until > 0 {
-				return "Noted: your words are held until " + strconv.FormatInt(until, 10) + " and come back to you then as your own alarm.", nil
-			}
-			return "Noted: your words are held until your operator is usually back and come back to you then as your own alarm.", nil
-		case "go_on":
-			return "Noted: you go on without them.", nil
-		}
-		return "Noted: you speak now.", nil
+		return e.workSay(ctx, args)
 
 	case "status":
 
@@ -678,256 +483,524 @@ func (e *Engine) verbWork(ctx context.Context, args map[string]any) (string, err
 		return e.workStatus(ctx)
 
 	case "start":
-
-		if extra := startExtras(args); len(extra) > 0 {
-			return "", withCode("start.fields", fmt.Errorf(startFieldsWords, strings.Join(extra, ", ")))
-		}
-		desc, _ := args["description"].(string)
-		if desc == "" {
-			desc, _ = args["_positional"].(string)
-		}
-		family, _ := args["family"].(string)
-		family = strings.TrimSpace(family)
-		if family != "" && !store.FamilySlug(family) {
-			return "", rejectf("start.family", "no effect — family %q is not a slug: lowercase letters, digits and hyphens, at most 40 characters (e.g. \"deploy-preview\")", family)
-		}
-
-		args = startGiven(args)
-		if err := e.updateFits(args); err != nil {
-			return "", err
-		}
-		if err := e.decisionFits("", args); err != nil {
-			return "", err
-		}
-		with := workFields(args)
-		if family != "" {
-			with.Family = &family
-		}
-		if v, ok := args["standing"].(string); ok {
-			with.Standing = &v
-		}
-		if v, ok := args["check"].(string); ok {
-			with.Check = &v
-		}
-		if v, ok := args["plan_step"].(string); ok {
-			with.PlanStep = &v
-		}
-		wsID := "ws_" + uuid.New().String()
-
-		older, err := e.store.ActiveWorkSession()
-		if err != nil {
-			return "", fmt.Errorf(startOlderUnread, err)
-		}
-		if slot, ok := ctx.Value(StartedSession{}).(*string); ok {
-			defer func() { *slot = startedID }()
-		}
-
-		if err := e.store.StartWorkSessionWith(ctx, wsID, desc, with); err != nil {
-			return "", planStepRefused(err)
-		}
-		startedID = wsID
-		out := fmt.Sprintf("Started work session %s: %s", wsID, desc)
-		if family != "" {
-			out = fmt.Sprintf("Started work session %s (family %s): %s", wsID, family, desc)
-		}
-		if with.DecisionNeeded != nil && e.askProposer != nil {
-			choices, connector := decisionCard(args)
-			if err := e.askProposer(wsID, *with.DecisionNeeded, choices, connector); err != nil {
-
-				return "", fmt.Errorf(startedButWords, wsID, err)
-			}
-		}
-		if older != nil {
-			out += fmt.Sprintf(startOlderActive, older.ID, recallExcerpt(older.Description, 120))
-		}
-		if e.workStarted != nil {
-			out += e.workStarted(ctx, wsID, family, desc)
-		}
-		return out, nil
+		return e.workStart(ctx, args)
 
 	case "update":
-
-		if err := e.updateFits(args); err != nil {
-			return "", err
-		}
-		if _, ok := args["decision_needed"]; ok {
-			session, _ := e.currentWorkSessionID(ctx)
-			if err := e.decisionFits(session, args); err != nil {
-				return "", err
-			}
-		}
-
-		f := workFields(args)
-		if f.State == nil {
-			if v, ok := args["_positional"].(string); ok {
-				f.State = &v
-			}
-		}
-		state, focus, nextMove, plan, expectedEvidence, falsifier, decisionNeeded := f.State, f.Focus, f.NextMove, f.Plan, f.ExpectedEvidence, f.Falsifier, f.DecisionNeeded
-		var family *string
-		if v, ok := args["family"].(string); ok {
-			v = strings.TrimSpace(v)
-			if !store.FamilySlug(v) {
-				return "", rejectf("update.family", "no effect — family %q is not a slug: lowercase letters, digits and hyphens, at most 40 characters", v)
-			}
-			family = &v
-		}
-		check, hasCheck := args["check"].(string)
-		var planStep *string
-		if v, ok := args["plan_step"].(string); ok {
-			planStep = &v
-		}
-		promise, resumesOn, err := e.promiseArgs(ctx, args)
-		if err != nil {
-			return "", err
-		}
-
-		var reflectEvery *int
-		if v, ok := args["reflect_every"]; ok {
-			n, isNumber := v.(float64)
-			if !isNumber || n != float64(int(n)) || n < 0 || n > 1000 {
-				return "", rejectf("reflect_every", "%v: a count of calls from 0 (none) to 1000", v)
-			}
-			every := int(n)
-			reflectEvery = &every
-		}
-		sessionWork := state != nil || focus != nil || nextMove != nil || plan != nil || expectedEvidence != nil || falsifier != nil || decisionNeeded != nil || family != nil || hasCheck || planStep != nil || promise != nil || resumesOn != nil || reflectEvery != nil
-
-		for _, k := range []string{"steps", "independent"} {
-			if _, ok := args[k]; ok {
-				sessionWork = true
-			}
-		}
-
-		wsID, sessionErr := e.currentWorkSessionID(ctx)
-		planWritten := false
-		if sessionErr == nil && (plan != nil || planStep != nil) {
-			if err := e.store.UpdateWorkPlanStep(ctx, wsID, focus, nextMove, plan, expectedEvidence, falsifier, decisionNeeded, planStep); err != nil {
-				return "", planStepRefused(err)
-			}
-			planWritten = true
-		}
-		standingSet := false
-		if v, ok := args["standing"].(string); ok {
-			if err := e.store.SetStandingState(v); err != nil {
-				return "", fmt.Errorf("standing state not recorded: %w", err)
-			}
-			standingSet = true
-		}
-		if err := sessionErr; err != nil {
-
-			if standingSet && !sessionWork {
-				return "Standing state updated.", nil
-			}
-			if standingSet {
-
-				return "", fmt.Errorf("standing state was updated and persists, but the rest of this call needed a work session and was NOT applied: %w", err)
-			}
-			return "", err
-		}
-		if family != nil {
-			if err := e.store.SetWorkSessionFamily(ctx, wsID, *family); err != nil {
-				return "", err
-			}
-		}
-		if hasCheck {
-			if err := e.store.SetWorkCheck(ctx, wsID, check); err != nil {
-				return "", err
-			}
-		}
-		if state != nil {
-			if err := e.store.UpdateWorkState(ctx, wsID, *state); err != nil {
-				return "", err
-			}
-		}
-		if !planWritten && (focus != nil || nextMove != nil || expectedEvidence != nil || falsifier != nil || decisionNeeded != nil) {
-			if err := e.store.UpdateWorkPlanStep(ctx, wsID, focus, nextMove, plan, expectedEvidence, falsifier, decisionNeeded, planStep); err != nil {
-				return "", planStepRefused(err)
-			}
-		}
-
-		if promise != nil || resumesOn != nil {
-			if err := e.store.SetWorkPromise(ctx, wsID, promise, resumesOn, ""); err != nil {
-				return "", deliveryRefused(err)
-			}
-			if err := e.keepPromiseAlarm(ctx, wsID, resumesOn); err != nil {
-				return "", err
-			}
-		}
-		if reflectEvery != nil {
-			if err := e.store.SetWorkReflectEvery(ctx, wsID, *reflectEvery); err != nil {
-				return "", err
-			}
-		}
-
-		if err := e.putDecision(wsID, decisionNeeded, args); err != nil {
-			return "", err
-		}
-
-		resumesAt := ""
-		if at := resumesAtWords(resumesOn); at != "" {
-			resumesAt = " You " + strings.TrimPrefix(at, "you ")
-		}
-
-		switch {
-		case sessionWork && standingSet:
-			if left := conditionLeft(resumesOn); left != "" {
-				return "Work session updated, and standing state with it: " + left, nil
-			}
-			return "Work session updated, and standing state with it." + resumesAt, nil
-		case sessionWork:
-			if left := conditionLeft(resumesOn); left != "" {
-				return "Work session updated: " + left, nil
-			}
-			return "Work session updated." + resumesAt, nil
-		case standingSet:
-			return "Standing state updated.", nil
-		}
-
-		return "Nothing to update — name at least one of state, focus, next_move, plan, family, or standing.", nil
+		return e.workUpdate(ctx, args)
 
 	case "deliver":
-		wsID, err := e.currentWorkSessionID(ctx)
-		if err != nil {
-			return "", err
-		}
-		result, _ := args["result"].(string)
-		evidenceArg, _ := args["evidence"].(string)
-		readbackArg, _ := args["evidence_readback"].(string)
-
-		if err := e.workLineFits("evidence_readback", readbackArg); err != nil {
-			return "", err
-		}
-
-		if !outcomeForm.MatchString(result) {
-			return "", rejectf("deliver.outcome_line", "no effect — begin the result with served:, partial: or unserved:, then one line of what happened (e.g. \"partial: tests written, integration blocked\"); nothing was delivered, so correct the outcome line and deliver again")
-		}
-
-		if store.IsPreStartFailure(result) {
-			return "", rejectf("deliver.reserved_marker", "no effect — a result that begins \"unserved: failed before start:\" is the runtime's record of a run that never started; state the verdict in your own words (e.g. \"unserved: could not read the input\") and deliver again")
-		}
-		subID, _ := ctx.Value(SubagentWorkSession{}).(string)
-		evidence, err := resolveDeliveryEvidence(evidenceArg, readbackArg, result, subID != "")
-		if err != nil {
-			return "", err
-		}
-
-		if err := e.store.DeliverWorkSession(ctx, wsID, result, evidence, readbackArg); err != nil {
-			return "", fmt.Errorf("deliver work session: %w", err)
-		}
-		msg := deliveredLine(e.store, wsID) + " If it mattered, note it — work output becomes identity truth only through your own note, or your own completion of a promise it fulfills."
-		if scope := store.RenderEvidenceScope(evidence); scope != "" {
-			msg += "\nEvidence: " + scope
-		}
-
-		if e.workDelivered != nil {
-			msg += e.workDelivered(ctx, wsID)
-		}
-		return msg, nil
+		return e.workDeliver(ctx, args)
 
 	default:
-		return "", withCode("work.action", fmt.Errorf("unknown work action: %s", action))
+		return "", withCode("work.action", errors.New("unknown work action"))
 	}
+}
+
+func (e *Engine) workSpawn(ctx context.Context, args map[string]any) (string, error) {
+
+	goal, _ := args["goal"].(string)
+	if goal == "" {
+		goal, _ = args["_positional"].(string)
+	}
+	if goal == "" {
+		return "", withCode("spawn.goal", fmt.Errorf("spawn requires a goal"))
+	}
+	family, _ := args["family"].(string)
+	family = strings.TrimSpace(family)
+	if family != "" && !store.FamilySlug(family) {
+		return "", rejectf("spawn.family", "no effect — the family given is not a slug: lowercase letters, digits and hyphens, at most 40 characters; nothing was spawned")
+	}
+	depth := 0
+	if d, ok := args["_subagent_depth"].(int); ok {
+		depth = d
+	}
+
+	maxDepth, maxParallel, _, _ := e.agencyLimits()
+	queueOn := e.spawnQueueOn()
+	bound := maxParallel
+	if queueOn {
+		bound = maxParallel * 2
+	}
+	if maxDepth <= 0 {
+		return "", withCode("spawn.disabled", fmt.Errorf("spawn refused: sub-agents are disabled (agency.max_subagent_depth = 0) — ask your operator to enable them"))
+	}
+	if depth+1 > maxDepth {
+		return "", withCode("spawn.depth", fmt.Errorf("spawn refused: depth %d would exceed agency.max_subagent_depth %d — finish this level's goal or ask your operator to raise the ceiling", depth+1, maxDepth))
+	}
+	parentSession, _ := ctx.Value(SubagentWorkSession{}).(string)
+	if parentSession == "" {
+
+		parentSession = interaction.ResumeSession(ctx)
+	}
+	if parentSession == "" {
+		parent, err := e.store.ActiveWorkSession()
+		if err != nil {
+			return "", fmt.Errorf("spawn parent: %w", err)
+		}
+		if parent != nil {
+			parentSession = parent.ID
+		}
+	}
+
+	wsID := "ws_" + uuid.New().String()
+
+	thinking := 0
+	if tb, ok := numArg(args["thinking_budget"]); ok {
+		thinking = int(tb)
+	}
+	parentBudget := 0
+	if pb, ok := args["_subagent_budget"].(int); ok {
+		parentBudget = pb
+	}
+	ctxScope, _ := args["context"].(string)
+	if ctxScope != "full" {
+		ctxScope = "folded"
+	}
+	role, _ := args["role"].(string)
+
+	spawn := e.spawnLimits(role)
+	wallSeconds := spawn.WallSeconds
+	request := SubagentRequest{
+		Goal: goal, Depth: depth + 1, SessionID: wsID, ParentSessionID: parentSession,
+		ThinkingBudget: thinking, Context: ctxScope,
+		ParentBudget: parentBudget, Role: role,
+		WallSeconds: wallSeconds,
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return "", fmt.Errorf("encode subagent request: %w", err)
+	}
+
+	leaseMs := int64(wallSeconds+60) * 1000
+
+	live, enqueued, err := e.store.EnqueueWorkOfKind(&store.WorkItem{
+		Kind: SubagentWorkKind, Payload: string(payload), DedupKey: wsID, Source: "identity",
+		LeaseMs: leaseMs,
+	}, bound, wsID, store.SubagentDescription(goal), family)
+	if err != nil {
+		return "", fmt.Errorf("spawn enqueue: %w", err)
+	}
+	if !enqueued {
+		if queueOn {
+			return "", withCode("spawn.full", fmt.Errorf("spawn refused: %d sub-agents queued or running — the queue holds at most %d, twice agency.max_parallel_subagents (%d); harvest what is delivered or wait for a slot", live, bound, maxParallel))
+		}
+		return "", withCode("spawn.full", fmt.Errorf("spawn refused: %d sub-agents already live — agency.max_parallel_subagents is %d; wait for one to finish or ask your operator to raise it", live, maxParallel))
+	}
+	if e.workWake != nil {
+		e.workWake()
+	}
+	if queueOn && live >= maxParallel {
+
+		return fmt.Sprintf("Queued sub-agent %s (depth %d): %s — %d ahead of it for %d slot(s) (agency.max_parallel_subagents); it starts when a slot frees. Its outcome returns to your working state (Ring 4) and wakes you to harvest it; record this ID in your plan if it belongs to one. Do not spawn it again; keep doing independent work.", wsID, depth+1, goal, live, maxParallel) + spawnBudgetLine(spawn), nil
+	}
+	return fmt.Sprintf("Spawned sub-agent %s (depth %d): %s — its outcome returns to your working state (Ring 4) and wakes you to harvest it; record this ID in your plan if it belongs to one. Note what deserves to become memory.", wsID, depth+1, goal) + spawnBudgetLine(spawn), nil
+}
+
+func (e *Engine) workYield(ctx context.Context, args map[string]any) (string, error) {
+
+	answer, _ := args["answer"].(string)
+	answer = strings.TrimSpace(answer)
+	if e.yieldGate != nil && answer == "" {
+		if need, why := e.yieldGate(); need {
+			return "", fmt.Errorf("yield refused: %s. State the best current answer for the operator — answer= (what is established, what is missing, what would change it) — then yield", why)
+		}
+	}
+
+	promise, resumesOn, err := e.promiseArgs(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	if promise != nil || resumesOn != nil {
+		wsID, serr := e.currentWorkSessionID(ctx)
+		if serr != nil {
+			return "", serr
+		}
+		if err := e.store.SetWorkPromise(ctx, wsID, promise, resumesOn, ""); err != nil {
+			return "", deliveryRefused(err)
+		}
+		if err := e.keepPromiseAlarm(ctx, wsID, resumesOn); err != nil {
+			return "", err
+		}
+	}
+
+	if stage, _ := e.store.ApprovedStage(); stage == store.StageSupervised && (promise != nil || resumesOn != nil) {
+		wsID, serr := e.currentWorkSessionID(ctx)
+		if serr != nil {
+			return "", serr
+		}
+		word := "word"
+		if err := e.store.SetWorkPromise(ctx, wsID, nil, &word, "Held by the operator (supervised): the work resumes on their word"); err != nil {
+			return "", err
+		}
+		_ = e.keepPromiseAlarm(ctx, wsID, &word)
+		return "Turn yielding — your gate frees when this round ends. Your operator holds this work; it resumes on their word.", nil
+	}
+
+	if e.ceilingGate != nil && (promise != nil || resumesOn != nil) {
+		if past, at := e.ceilingGate(); past {
+			wsID, serr := e.currentWorkSessionID(ctx)
+			if serr != nil {
+				return "", serr
+			}
+			tomorrow := "time:" + strconv.FormatInt(at, 10)
+			if err := e.store.SetWorkPromise(ctx, wsID, nil, &tomorrow, "Today's ceiling (agency.daily_token_ceiling) is reached; the work resumes tomorrow or on the operator's word"); err != nil {
+				return "", err
+			}
+			if err := e.keepPromiseAlarm(ctx, wsID, &tomorrow); err != nil {
+				return "", err
+			}
+			return "Turn yielding — your gate frees when this round ends. Today's ceiling is reached; this work resumes tomorrow or on your operator's word.", nil
+		}
+	}
+	wakes := "a delivery or message wakes you."
+	if resumesOn != nil {
+		switch v := *resumesOn; {
+		case v == "word":
+			wakes = "your operator's next message wakes you."
+		case strings.HasPrefix(v, "time:"):
+			wakes = resumesAtWords(resumesOn)
+		case v == "now":
+
+			wakes = "nothing holds this work now; it goes on when this turn ends."
+		}
+	}
+	if answer != "" {
+		return "Turn yielding with your answer carried to the operator — your gate frees when this round ends. Your session stays active; " + wakes, nil
+	}
+	return "Turn yielding — your gate frees when this round ends. Your session stays active; " + wakes, nil
+}
+
+func (e *Engine) workSay(ctx context.Context, args map[string]any) (string, error) {
+
+	choice, _ := args["choice"].(string)
+	choice = strings.TrimSpace(choice)
+	if choice != "speak" && choice != "hold" && choice != "go_on" {
+		return "", rejectf("choice", "choice is not one of speak, hold, go_on")
+	}
+	var until int64
+	if choice == "hold" {
+		switch v := args["until"].(type) {
+		case float64:
+			until = int64(v)
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				until = n
+			} else if strings.TrimSpace(v) != "" {
+				return "", rejectf("until", "until is not a moment in unix ms")
+			}
+		}
+	}
+	if err := e.store.RecordSayChoice(ctx, choice, until); err != nil {
+		return "", err
+	}
+	switch choice {
+	case "hold":
+		if until > 0 {
+			return "Noted: your words are held until " + strconv.FormatInt(until, 10) + " and come back to you then as your own alarm.", nil
+		}
+		return "Noted: your words are held until your operator is usually back and come back to you then as your own alarm.", nil
+	case "go_on":
+		return "Noted: you go on without them.", nil
+	}
+	return "Noted: you speak now.", nil
+}
+
+func (e *Engine) workStart(ctx context.Context, args map[string]any) (string, error) {
+	var startedID string
+
+	if extra := startExtras(args); len(extra) > 0 {
+		return "", withCode("start.fields", fmt.Errorf(startFieldsWords, strings.Join(extra, ", ")))
+	}
+	desc, _ := args["description"].(string)
+	if desc == "" {
+		desc, _ = args["_positional"].(string)
+	}
+	family, _ := args["family"].(string)
+	family = strings.TrimSpace(family)
+	if family != "" && !store.FamilySlug(family) {
+		return "", rejectf("start.family", "no effect — the family given is not a slug: lowercase letters, digits and hyphens, at most 40 characters (e.g. \"deploy-preview\")")
+	}
+
+	args = startGiven(args)
+	if err := e.updateFits(args); err != nil {
+		return "", err
+	}
+	if err := e.decisionFits("", args); err != nil {
+		return "", err
+	}
+	with := workFields(args)
+	if family != "" {
+		with.Family = &family
+	}
+	if v, ok := args["standing"].(string); ok {
+		with.Standing = &v
+	}
+	if v, ok := args["check"].(string); ok {
+		with.Check = &v
+	}
+	if v, ok := args["plan_step"].(string); ok {
+		with.PlanStep = &v
+	}
+	wsID := "ws_" + uuid.New().String()
+
+	older, err := e.store.ActiveWorkSession()
+	if err != nil {
+		return "", fmt.Errorf(startOlderUnread, err)
+	}
+	if slot, ok := ctx.Value(StartedSession{}).(*string); ok {
+		defer func() { *slot = startedID }()
+	}
+
+	if err := e.store.StartWorkSessionWith(ctx, wsID, desc, with); err != nil {
+		return "", planStepRefused(err)
+	}
+	startedID = wsID
+	out := fmt.Sprintf("Started work session %s: %s", wsID, desc)
+	if family != "" {
+		out = fmt.Sprintf("Started work session %s (family %s): %s", wsID, family, desc)
+	}
+	if with.DecisionNeeded != nil && e.askProposer != nil {
+		choices, connector := decisionCard(args)
+		if err := e.askProposer(wsID, *with.DecisionNeeded, choices, connector); err != nil {
+
+			return "", fmt.Errorf(startedButWords, wsID, err)
+		}
+	}
+	if older != nil {
+		out += fmt.Sprintf(startOlderActive, older.ID, recallExcerpt(older.Description, 120))
+	}
+	if e.workStarted != nil {
+		out += e.workStarted(ctx, wsID, family, desc)
+	}
+	return out, nil
+}
+
+type workUpdateSpec struct {
+	state            *string
+	focus            *string
+	nextMove         *string
+	plan             *string
+	expectedEvidence *string
+	falsifier        *string
+	decisionNeeded   *string
+	family           *string
+	check            string
+	hasCheck         bool
+	planStep         *string
+	promise          *string
+	resumesOn        *string
+	reflectEvery     *int
+	sessionWork      bool
+}
+
+func (e *Engine) parseWorkUpdate(ctx context.Context, args map[string]any) (workUpdateSpec, error) {
+
+	if err := e.updateFits(args); err != nil {
+		return workUpdateSpec{}, err
+	}
+	if _, ok := args["decision_needed"]; ok {
+		session, _ := e.currentWorkSessionID(ctx)
+		if err := e.decisionFits(session, args); err != nil {
+			return workUpdateSpec{}, err
+		}
+	}
+
+	f := workFields(args)
+	if f.State == nil {
+		if v, ok := args["_positional"].(string); ok {
+			f.State = &v
+		}
+	}
+	state, focus, nextMove, plan, expectedEvidence, falsifier, decisionNeeded := f.State, f.Focus, f.NextMove, f.Plan, f.ExpectedEvidence, f.Falsifier, f.DecisionNeeded
+	var family *string
+	if v, ok := args["family"].(string); ok {
+		v = strings.TrimSpace(v)
+		if !store.FamilySlug(v) {
+			return workUpdateSpec{}, rejectf("update.family", "no effect — the family given is not a slug: lowercase letters, digits and hyphens, at most 40 characters")
+		}
+		family = &v
+	}
+	check, hasCheck := args["check"].(string)
+	var planStep *string
+	if v, ok := args["plan_step"].(string); ok {
+		planStep = &v
+	}
+	promise, resumesOn, err := e.promiseArgs(ctx, args)
+	if err != nil {
+		return workUpdateSpec{}, err
+	}
+
+	var reflectEvery *int
+	if v, ok := args["reflect_every"]; ok {
+		n, isNumber := v.(float64)
+		if !isNumber || n != float64(int(n)) || n < 0 || n > 1000 {
+			return workUpdateSpec{}, rejectf("reflect_every", "reflect_every must be a count of calls from 0 (none) to 1000")
+		}
+		every := int(n)
+		reflectEvery = &every
+	}
+	sessionWork := state != nil || focus != nil || nextMove != nil || plan != nil || expectedEvidence != nil || falsifier != nil || decisionNeeded != nil || family != nil || hasCheck || planStep != nil || promise != nil || resumesOn != nil || reflectEvery != nil
+
+	for _, k := range []string{"steps", "independent"} {
+		if _, ok := args[k]; ok {
+			sessionWork = true
+		}
+	}
+	return workUpdateSpec{
+		state:            state,
+		focus:            focus,
+		nextMove:         nextMove,
+		plan:             plan,
+		expectedEvidence: expectedEvidence,
+		falsifier:        falsifier,
+		decisionNeeded:   decisionNeeded,
+		family:           family,
+		check:            check,
+		hasCheck:         hasCheck,
+		planStep:         planStep,
+		promise:          promise,
+		resumesOn:        resumesOn,
+		reflectEvery:     reflectEvery,
+		sessionWork:      sessionWork,
+	}, nil
+}
+
+func (e *Engine) workUpdate(ctx context.Context, args map[string]any) (string, error) {
+	spec, err := e.parseWorkUpdate(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	state, focus, nextMove, plan := spec.state, spec.focus, spec.nextMove, spec.plan
+	expectedEvidence, falsifier, decisionNeeded := spec.expectedEvidence, spec.falsifier, spec.decisionNeeded
+	family, check, hasCheck, planStep := spec.family, spec.check, spec.hasCheck, spec.planStep
+	promise, resumesOn, reflectEvery, sessionWork := spec.promise, spec.resumesOn, spec.reflectEvery, spec.sessionWork
+
+	wsID, sessionErr := e.currentWorkSessionID(ctx)
+	planWritten := false
+	if sessionErr == nil && (plan != nil || planStep != nil) {
+		if err := e.store.UpdateWorkPlanStep(ctx, wsID, focus, nextMove, plan, expectedEvidence, falsifier, decisionNeeded, planStep); err != nil {
+			return "", planStepRefused(err)
+		}
+		planWritten = true
+	}
+	standingSet := false
+	if v, ok := args["standing"].(string); ok {
+		if err := e.store.SetStandingState(v); err != nil {
+			return "", fmt.Errorf("standing state not recorded: %w", err)
+		}
+		standingSet = true
+	}
+	if err := sessionErr; err != nil {
+
+		if standingSet && !sessionWork {
+			return "Standing state updated.", nil
+		}
+		if standingSet {
+
+			return "", fmt.Errorf("standing state was updated and persists, but the rest of this call needed a work session and was NOT applied: %w", err)
+		}
+		return "", err
+	}
+	if family != nil {
+		if err := e.store.SetWorkSessionFamily(ctx, wsID, *family); err != nil {
+			return "", err
+		}
+	}
+	if hasCheck {
+		if err := e.store.SetWorkCheck(ctx, wsID, check); err != nil {
+			return "", err
+		}
+	}
+	if state != nil {
+		if err := e.store.UpdateWorkState(ctx, wsID, *state); err != nil {
+			return "", err
+		}
+	}
+	if !planWritten && (focus != nil || nextMove != nil || expectedEvidence != nil || falsifier != nil || decisionNeeded != nil) {
+		if err := e.store.UpdateWorkPlanStep(ctx, wsID, focus, nextMove, plan, expectedEvidence, falsifier, decisionNeeded, planStep); err != nil {
+			return "", planStepRefused(err)
+		}
+	}
+
+	if promise != nil || resumesOn != nil {
+		if err := e.store.SetWorkPromise(ctx, wsID, promise, resumesOn, ""); err != nil {
+			return "", deliveryRefused(err)
+		}
+		if err := e.keepPromiseAlarm(ctx, wsID, resumesOn); err != nil {
+			return "", err
+		}
+	}
+	if reflectEvery != nil {
+		if err := e.store.SetWorkReflectEvery(ctx, wsID, *reflectEvery); err != nil {
+			return "", err
+		}
+	}
+
+	if err := e.putDecision(wsID, decisionNeeded, args); err != nil {
+		return "", err
+	}
+
+	resumesAt := ""
+	if at := resumesAtWords(resumesOn); at != "" {
+		resumesAt = " You " + strings.TrimPrefix(at, "you ")
+	}
+
+	switch {
+	case sessionWork && standingSet:
+		if left := conditionLeft(resumesOn); left != "" {
+			return "Work session updated, and standing state with it: " + left, nil
+		}
+		return "Work session updated, and standing state with it." + resumesAt, nil
+	case sessionWork:
+		if left := conditionLeft(resumesOn); left != "" {
+			return "Work session updated: " + left, nil
+		}
+		return "Work session updated." + resumesAt, nil
+	case standingSet:
+		return "Standing state updated.", nil
+	}
+
+	return "Nothing to update — name at least one of state, focus, next_move, plan, family, or standing.", nil
+}
+
+func (e *Engine) workDeliver(ctx context.Context, args map[string]any) (string, error) {
+	wsID, err := e.currentWorkSessionID(ctx)
+	if err != nil {
+		return "", err
+	}
+	result, _ := args["result"].(string)
+	evidenceArg, _ := args["evidence"].(string)
+	readbackArg, _ := args["evidence_readback"].(string)
+
+	if err := e.workLineFits("evidence_readback", readbackArg); err != nil {
+		return "", err
+	}
+
+	if !outcomeForm.MatchString(result) {
+		return "", rejectf("deliver.outcome_line", "no effect — begin the result with served:, partial: or unserved:, then one line of what happened (e.g. \"partial: tests written, integration blocked\"); nothing was delivered, so correct the outcome line and deliver again")
+	}
+
+	if store.IsPreStartFailure(result) {
+		return "", rejectf("deliver.reserved_marker", "no effect — a result that begins \"unserved: failed before start:\" is the runtime's record of a run that never started; state the verdict in your own words (e.g. \"unserved: could not read the input\") and deliver again")
+	}
+	subID, _ := ctx.Value(SubagentWorkSession{}).(string)
+	evidence, err := resolveDeliveryEvidence(evidenceArg, readbackArg, result, subID != "")
+	if err != nil {
+		return "", err
+	}
+
+	if err := e.store.DeliverWorkSession(ctx, wsID, result, evidence, readbackArg); err != nil {
+		return "", fmt.Errorf("deliver work session: %w", err)
+	}
+	msg := deliveredLine(e.store, wsID) + " If it mattered, note it — work output becomes identity truth only through your own note, or your own completion of a promise it fulfills."
+	if scope := store.RenderEvidenceScope(evidence); scope != "" {
+		msg += "\nEvidence: " + scope
+	}
+
+	if e.workDelivered != nil {
+		msg += e.workDelivered(ctx, wsID)
+	}
+	return msg, nil
 }
 
 func (e *Engine) workStatus(ctx context.Context) (string, error) {
@@ -1033,10 +1106,10 @@ func (e *Engine) workResult(ctx context.Context, ref string) (string, error) {
 		return "", fmt.Errorf("work status: %w", err)
 	}
 	if ws == nil || !ws.Child {
-		return "", rejectf("status.id", "no effect — %s names none of your sub-agents; a ws_ id from an outcome line or from work action=status names one", id)
+		return "", rejectf("status.id", "no effect — the id given names none of your sub-agents; a ws_ id from an outcome line or from work action=status names one")
 	}
 	if ws.Status != "delivered" {
-		return "", rejectf("status.delivered", "no effect — sub-agent %s has not delivered; its outcome wakes you when it does", id)
+		return "", rejectf("status.delivered", "no effect — that sub-agent has not delivered; its outcome wakes you when it does")
 	}
 
 	head := fmt.Sprintf("Delivered result of sub-agent %s (%s)", id, store.SubagentGoal(ws.Description))
@@ -1044,7 +1117,7 @@ func (e *Engine) workResult(ctx context.Context, ref string) (string, error) {
 	labels := utf8.RuneCountInString(head) + utf8.RuneCountInString(scope) + workResultLabels
 	body, part, parts, ok := partOf(ws.Result, partArg, partRunes(e.ResultLimit(ctx), labels))
 	if !ok {
-		return "", rejectf("status.part", "no effect — %s's result has %d part(s); part %s is not one of them", id, parts, partArg)
+		return "", rejectf("status.part", "no effect — its result has %d part(s); the part given is not one of them", parts)
 	}
 	if parts > 1 {
 		head += fmt.Sprintf(", part %d of %d", part, parts)
@@ -1084,7 +1157,7 @@ func resolveDeliveryEvidence(class, readback, result string, workerSeat bool) (s
 			return "", fmt.Errorf("deliver: a %s result must begin served: — you cannot verify an outcome you did not serve; use partial:/unserved: with an unverified class", class)
 		}
 		if strings.TrimSpace(readback) == "" {
-			return "", fmt.Errorf("deliver: evidence %q requires evidence_readback — one line of what you executed and read back; a verified result is a check, not a claim", class)
+			return "", errors.New("deliver: this evidence class requires evidence_readback — one line of what you executed and read back; a verified result is a check, not a claim")
 		}
 	}
 	return class, nil

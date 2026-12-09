@@ -7,6 +7,7 @@ export default Object.freeze({
   ownRouteOne: 'The {roles} role keeps its own model.',
   ownRouteMany: 'Roles with their own model keep it: {roles}.',
   checking: 'Checking your local model\u2026',
+  notChecked: 'Your local model has not been checked yet.',
   notAnswering: 'Your local model isn\u2019t answering, so sub-agents are using the main model.',
   cannotUse: '{provider} answers, but sub-agents can\u2019t use it ({problem}), so they are using the main model.',
   saving: 'Saving\u2026',

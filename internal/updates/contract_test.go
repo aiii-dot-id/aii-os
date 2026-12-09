@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
@@ -37,7 +38,8 @@ func TestAProducedReleaseIsAdmittedByTheVerifier(t *testing.T) {
 	}
 	sig := signer.signPayloadAs(t, ArtifactKindRelease, obj)
 
-	if err := VerifyRelease(sig, archive, signer.root(), dir+"/trust", want); err != nil {
+	now := time.Now().UTC()
+	if _, err := VerifyRelease(sig, archive, nil, signer.root(), dir+"/trust", want, now, now); err != nil {
 		t.Fatalf("a release produced by the producer was refused by the verifier: %v", err)
 	}
 }
@@ -81,6 +83,7 @@ func TestTheVerifierRefusesEveryWayTheShellPayloadWasWrong(t *testing.T) {
 		Platform: "linux", Arch: "amd64", SourceRev: "cafebabe1234",
 	}
 
+	now := time.Now().UTC()
 	for _, c := range []struct {
 		name    string
 		vector  string
@@ -153,7 +156,7 @@ func TestTheVerifierRefusesEveryWayTheShellPayloadWasWrong(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			sig := vector(c.vector, c.kind, c.payload)
-			err := VerifyRelease(sig, archive, root, trust, good)
+			_, err := VerifyRelease(sig, archive, nil, root, trust, good, now, now)
 			if err == nil {
 				t.Fatal("the verifier ACCEPTED a payload the producer must never emit")
 			}
@@ -164,7 +167,7 @@ func TestTheVerifierRefusesEveryWayTheShellPayloadWasWrong(t *testing.T) {
 	}
 
 	// An EMPTY signature file satisfied the old release script's check.
-	if err := VerifyRelease(nil, archive, root, trust, good); err == nil {
+	if _, err := VerifyRelease(nil, archive, nil, root, trust, good, now, now); err == nil {
 		t.Fatal("an empty signature verified — this is exactly what release.sh's presence check accepted")
 	}
 
@@ -175,19 +178,19 @@ func TestTheVerifierRefusesEveryWayTheShellPayloadWasWrong(t *testing.T) {
 	})
 	// A valid control prevents a broken trust fixture from making the
 	// stale-archive and wrong-source cases pass for an unrelated reason.
-	if err := VerifyRelease(sig, archive, root, trust, good); err != nil {
+	if _, err := VerifyRelease(sig, archive, nil, root, trust, good, now, now); err != nil {
 		t.Fatalf("valid fixture was refused: %v", err)
 	}
-	if err := VerifyRelease(sig, []byte("a different archive"), root, trust, ReleasePayload{
+	if _, err := VerifyRelease(sig, []byte("a different archive"), nil, root, trust, ReleasePayload{
 		Version: good.Version, Platform: good.Platform, Arch: good.Arch,
-	}); err == nil {
+	}, now, now); err == nil {
 		t.Fatal("a signature verified against an archive it does not bind")
 	}
 
 	// A source revision the candidate did not build.
-	if err := VerifyRelease(sig, archive, root, trust, ReleasePayload{
+	if _, err := VerifyRelease(sig, archive, nil, root, trust, ReleasePayload{
 		Version: good.Version, Platform: good.Platform, Arch: good.Arch, SourceRev: "0000000000",
-	}); err == nil {
+	}, now, now); err == nil {
 		t.Fatal("a signature binding another commit verified — the candidate is not source-bound")
 	}
 }

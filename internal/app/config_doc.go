@@ -262,8 +262,32 @@ func keyedElements(d *jsonDoc, field string) (keyedList, bool) {
 }
 
 func fileWithChanges(path string, base, next []byte, statedBy func([]byte) ([]byte, error), tidy ...func(file, next *jsonDoc)) ([]byte, error) {
+	return fileWithChangesExpect(path, base, next, nil, statedBy, tidy...)
+}
+
+func fileWithChangesExpect(path string, base, next []byte, expect *expectedConfigFile, statedBy func([]byte) ([]byte, error), tidy ...func(file, next *jsonDoc)) ([]byte, error) {
 	file := newObjectDoc()
 	current, err := atomicfile.ReadFile(path)
+	if expect != nil {
+		if expect.existed {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("destination configuration %s is no longer available: %w", path, err)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read %s before writing it: %w", path, err)
+			}
+			if !bytes.Equal(current, expect.raw) {
+				return nil, errConfigMoved
+			}
+		} else {
+			if err == nil {
+				return nil, errConfigMoved
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("read %s before writing it: %w", path, err)
+			}
+		}
+	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		current = nil
@@ -289,6 +313,15 @@ func fileWithChanges(path string, base, next []byte, statedBy func([]byte) ([]by
 		return nil, err
 	}
 	writeChanges(file, b, n)
+	if expect != nil && len(expect.forceKeys) > 0 {
+		for _, k := range expect.forceKeys {
+			if v := dottedMember(n, k); v != nil {
+				setDottedDoc(file, k, cloneJSONDoc(v))
+			} else {
+				removeDottedDocPruneEmpty(file, k)
+			}
+		}
+	}
 	for _, t := range tidy {
 		t(file, n)
 	}

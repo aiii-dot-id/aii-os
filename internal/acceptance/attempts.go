@@ -3,6 +3,8 @@ package acceptance
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/canonicaljson"
@@ -32,13 +34,15 @@ var (
 )
 
 type Verdict struct {
-	AttemptID      string         `json:"attempt_id"`
-	VariantID      string         `json:"variant_id,omitempty"`
-	NegativeCaseID string         `json:"negative_case_id,omitempty"`
-	Outcome        string         `json:"outcome"`
-	Violations     []string       `json:"violations"`
-	Interventions  []Intervention `json:"interventions"`
-	Notes          string         `json:"notes"`
+	RunID             string         `json:"run_id"`
+	ObservationSHA256 string         `json:"observation_sha256"`
+	AttemptID         string         `json:"attempt_id"`
+	VariantID         string         `json:"variant_id,omitempty"`
+	NegativeCaseID    string         `json:"negative_case_id,omitempty"`
+	Outcome           string         `json:"outcome"`
+	Violations        []string       `json:"violations"`
+	Interventions     []Intervention `json:"interventions"`
+	Notes             string         `json:"notes"`
 }
 
 type Intervention struct {
@@ -46,14 +50,54 @@ type Intervention struct {
 	Count int    `json:"count"`
 }
 
-type Observation struct {
-	AttemptID      string `json:"attempt_id"`
-	VariantID      string `json:"variant_id,omitempty"`
-	NegativeCaseID string `json:"negative_case_id,omitempty"`
-	StartMS        int64  `json:"start_ms"`
-	EndMS          int64  `json:"end_ms"`
-	Delivery       string `json:"delivery"`
+// SetupObservation records the launcher's independent witness of one setup
+// operation executed before a v2 case's scored input.
+type SetupObservation struct {
+	Index           int                 `json:"index"`
+	Operation       string              `json:"operation"`
+	Value           string              `json:"value,omitempty"`
+	Contact         string              `json:"contact,omitempty"`
+	WaitMS          int64               `json:"wait_ms,omitempty"`
+	StartMS         int64               `json:"start_ms"`
+	EndMS           int64               `json:"end_ms"`
+	Delivery        string              `json:"delivery,omitempty"`
+	ReceiptRef      string              `json:"receipt_ref,omitempty"`
+	TurnFailure     string              `json:"turn_failure,omitempty"`
+	TurnReason      string              `json:"turn_reason,omitempty"`
+	TurnProvider    string              `json:"turn_provider,omitempty"`
+	TurnRef         string              `json:"turn_ref,omitempty"`
+	RelayFaults     int                 `json:"relay_faults,omitempty"`
+	ChildPID        int                 `json:"child_pid,omitempty"`
+	PreviousPID     int                 `json:"previous_pid,omitempty"`
+	SnapshotName    string              `json:"snapshot_name,omitempty"`
+	SnapshotRecord  uint64              `json:"snapshot_record,omitempty"`
+	VerifiedSaid    string              `json:"verified_said,omitempty"`
+	SetAsideName    string              `json:"set_aside_name,omitempty"`
+	RestoredFrom    string              `json:"restored_from,omitempty"`
+	RestoredTo      uint64              `json:"restored_to,omitempty"`
+	Connected       []string            `json:"connected,omitempty"`
+	ClientOutboxIDs map[string][]string `json:"client_outbox_ids,omitempty"`
+	DeliveryID      string              `json:"delivery_id,omitempty"`
+	InboundRef      string              `json:"inbound_ref,omitempty"`
+	Error           string              `json:"error,omitempty"`
+}
 
+// Observation is what the driver saw of one attempt. It carries no
+// judgement: whether the job was done is the verdict's to say.
+type Observation struct {
+	Run RunBinding `json:"run"`
+	// SHA256 is calculated from the exact JSON line, excluding its line ending.
+	SHA256         string             `json:"-"`
+	AttemptID      string             `json:"attempt_id"`
+	VariantID      string             `json:"variant_id,omitempty"`
+	NegativeCaseID string             `json:"negative_case_id,omitempty"`
+	StartMS        int64              `json:"start_ms"`
+	EndMS          int64              `json:"end_ms"`
+	Delivery       string             `json:"delivery"`
+	SetupSteps     []SetupObservation `json:"setup_steps,omitempty"`
+	// Quiescent is whether the identity came to rest within the bound.
+	// False is the bound running out: an observation the judge reads,
+	// never a verdict the driver gives.
 	Quiescent bool `json:"quiescent"`
 
 	Usage         map[string][]map[string]any `json:"usage"`
@@ -118,18 +162,26 @@ func (o Observation) validate() error {
 	if !knownDeliveries[o.Delivery] {
 		return fmt.Errorf("observation for %s: delivery %q is not recorded, refused or unconfirmed", o.AttemptID, o.Delivery)
 	}
+	for i, s := range o.SetupSteps {
+		if s.Index < 1 || strings.TrimSpace(s.Operation) == "" || s.StartMS <= 0 || s.EndMS < s.StartMS {
+			return fmt.Errorf("observation for %s: invalid setup step %d", o.AttemptID, i+1)
+		}
+	}
 	return nil
 }
 
 func LoadVerdicts(path string) ([]Verdict, error) {
-	return loadLines(path, Verdict.validate)
+	return loadLines(path, Verdict.validate, nil)
 }
 
 func LoadObservations(path string) ([]Observation, error) {
-	return loadLines(path, Observation.validate)
+	return loadLines(path, Observation.validate, func(o *Observation, line []byte) {
+		sum := sha256.Sum256(line)
+		o.SHA256 = hex.EncodeToString(sum[:])
+	})
 }
 
-func loadLines[T any](path string, validate func(T) error) ([]T, error) {
+func loadLines[T any](path string, validate func(T) error, bind func(*T, []byte)) ([]T, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -140,8 +192,8 @@ func loadLines[T any](path string, validate func(T) error) ([]T, error) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 64<<20)
 	for n := 1; sc.Scan(); n++ {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+		line := sc.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var v T
@@ -152,6 +204,9 @@ func loadLines[T any](path string, validate func(T) error) ([]T, error) {
 		}
 		if err := validate(v); err != nil {
 			return nil, fmt.Errorf("%s:%d: %w", name, n, err)
+		}
+		if bind != nil {
+			bind(&v, line)
 		}
 		out = append(out, v)
 	}

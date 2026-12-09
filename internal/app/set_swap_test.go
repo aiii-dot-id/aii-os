@@ -213,7 +213,7 @@ func bootSwap(t *testing.T, roots packagefmt.TrustRoots, pkg string, models *tes
 	acq.Attach(lifetime)
 	a := selectionApp(t, roots, room, acq)
 	a.pluginOpts.StoreDir = models.w.Dir
-	a.pluginOpts.FreeDisk = func(string) (int64, error) { return 100 << 30, nil }
+	a.pluginOpts.FreeDisk = func(string) (int64, int64, error) { return 100 << 30, 0, nil }
 	eng := newSwapEngines(a)
 	for _, fn := range shape {
 		fn(eng)

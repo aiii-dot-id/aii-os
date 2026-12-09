@@ -101,6 +101,13 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	stop, err := openStop(s.opts.Dir)
+	if err != nil {
+		h.Close()
+		return err
+	}
+	defer stop.release()
 	st, err := loadState(s.statePath)
 	if err != nil {
 		h.Close()
@@ -132,7 +139,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			s.watchProgram(ctx)
 		}()
 	}
-	stopRequested := watchStop(ctx, s.opts.Dir, &wg)
+	stopRequested := stop.watch(ctx, &wg)
 
 	handover := false
 	select {
@@ -160,8 +167,10 @@ func (s *Server) Serve(ctx context.Context) error {
 	if s.opts.Successor != nil {
 		if err := s.opts.Successor(); err != nil {
 			logsink.Error("machine.error", "the newer program could not be started: %v — an identity host starts it again once the link has been gone a few seconds", err)
-		} else if !awaitLink(s.opts.Dir, successorWait) {
+		} else if err := awaitLink(s.opts.Dir, successorWait); errors.Is(err, errLinkNotTaken) {
 			logsink.Warn("machine.end", "the newer program did not take the link within %s; this one exits regardless", successorWait)
+		} else if err != nil {
+			logsink.Warn("machine.end", "whether the newer program took the link could not be checked: %v This one exits regardless.", err)
 		}
 	}
 	logsink.Info("machine.end", "machine service %s handed over to its newer program", s.instance)
@@ -175,20 +184,22 @@ func ignoreClosed(err error) error {
 	return err
 }
 
-func awaitLink(dir string, within time.Duration) bool {
+var errLinkNotTaken = errors.New("no link accepted in time")
+
+func awaitLink(dir string, within time.Duration) error {
 	path, err := LinkPath(dir)
 	if err != nil {
-		return false
+		return err
 	}
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
 		if c, err := dialLink(context.Background(), path, ""); err == nil {
 			c.Close()
-			return true
+			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return false
+	return errLinkNotTaken
 }
 
 func (s *Server) accept(ctx context.Context, ln net.Listener, wg *sync.WaitGroup) {

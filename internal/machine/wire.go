@@ -27,6 +27,8 @@ const (
 	MsgStorePlace = "store.place"
 
 	MsgForget = "forget"
+
+	MsgNeedDiskFloor = "need.disk_floor"
 )
 
 const FrameJSON = "json"
@@ -37,7 +39,7 @@ type Speaks struct {
 }
 
 func speaks() Speaks {
-	return Speaks{Messages: []string{MsgHello, MsgHandshake, MsgStatus, MsgUpdateForce, MsgNeed, MsgRelease, MsgStorePlace, MsgForget}, Frames: []string{FrameJSON}}
+	return Speaks{Messages: []string{MsgHello, MsgHandshake, MsgStatus, MsgUpdateForce, MsgNeed, MsgRelease, MsgStorePlace, MsgForget, MsgNeedDiskFloor}, Frames: []string{FrameJSON}}
 }
 
 func (s Speaks) has(message string) bool {
@@ -152,6 +154,8 @@ type NeedParams struct {
 	Adopt   pluginhost.Adoption    `json:"adopt"`
 	Damaged []string               `json:"damaged,omitempty"`
 	Retry   bool                   `json:"retry,omitempty"`
+
+	DiskFloor *pluginhost.DiskFloor `json:"disk_floor,omitempty"`
 }
 
 const (

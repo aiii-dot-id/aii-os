@@ -9,23 +9,18 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
-// WITH THE SANDBOX OFF, A SECOND NAME IS KNOWN IN EVERY PLACE KEPT ONLY
-// THEN. A hard link is another name for one file, and the wall knows a
-// file with more than one name by what it is: the kept directories are
-// walked once a call and each file in them is known by its identity
-// (firewall.Policy.Look). The places the sandbox keeps only while it is
-// off are among them, in each of the three ways the switch says a place:
-// another identity's slot, whole (Outer); a file or directory whose name
-// the host begins and the system finishes, a staged update or a temporary
-// extraction (Stem: its entries are walked, and a file among them is known
-// by its identity); and the logs, which the reading tools may open and no
-// other door may (ReadOpen: a read through a second name opens, a write is
-// refused). So a link made outside every root to a credential in another
-// identity's slot, to a file in an extraction, to a staged update or to a
-// log is refused, or opened to reading only, as the file itself is. The
-// control half: a file whose two names both lie outside every place is
-// read and written.
-func TestWithTheSandboxOffASecondNameIsKnownInEveryPlaceKeptOnlyThen(t *testing.T) {
+// A SECOND NAME FOR A FILE IN A PLACE LISTED ONLY WITH THE SANDBOX OFF IS
+// REACHED WITH IT OFF, AND REFUSED WITH IT ON (A11P2; J91 (a); D399). A
+// hard link is another name for one file. The places the floor lists only
+// while the sandbox is off come in the three ways the switch says a place:
+// another identity's slot, whole (Outer); a file whose name the host
+// begins and the system finishes, a staged update or a temporary
+// extraction (Stem); and the logs (ReadOpen). With the sandbox on a
+// second name made outside every root for a file in each is refused as
+// outside, and nothing is written through it. With it off the identity's
+// own tools ask no place: each second name is read and written as any
+// file is, and the write lands in the file itself.
+func TestASecondNameIsReachedWithTheSandboxOffAndRefusedWithItOn(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -56,16 +51,9 @@ func TestWithTheSandboxOffASecondNameIsKnownInEveryPlaceKeptOnlyThen(t *testing.
 	home := filepath.Join(base, "home")
 	put("home MARK\n", home, "notes.txt")
 	slot := filepath.Join(base, "slots", "identity-2")
-	token := put("KEPT slot token\n", slot, "data", "credentials", "token.json")
 	temp := filepath.Join(base, "tmp")
-	artifact := put("KEPT artifact\n", temp, "aii-plugin-x-123", "plugin.bin")
 	bin := filepath.Join(base, "bin")
-	staged := put("KEPT staged\n", bin, ".aii.stage-123")
 	logs := filepath.Join(base, "logs")
-	logFile := put("log line MARK\n", logs, "host.log")
-	twin := put("twin MARK\n", elsewhere, "twin-a.txt")
-	link(twin, "twin-b.txt")
-
 	outer := func(id, path string) *firewall.Rule {
 		return &firewall.Rule{ID: id, Kind: firewall.KindSubstrate, Path: path, Reason: "kept", Enforced: true, Outer: true}
 	}
@@ -81,82 +69,63 @@ func TestWithTheSandboxOffASecondNameIsKnownInEveryPlaceKeptOnlyThen(t *testing.
 		outer("sub.identity", slot), extraction, stage, logPlace,
 	})
 	r := NewRegistry(home, policy, Timeouts{})
-	r.SetSandboxOff(true)
 
-	kept := map[string]string{
-		link(token, "token.json"):    "sub.identity",
-		link(artifact, "plugin.bin"): "sub.temp",
-		link(staged, "staged.bin"):   "sub.update",
-	}
-	for path, id := range kept {
+	for _, c := range []struct{ file, name, body string }{
+		{put("KEPT slot token\n", slot, "data", "credentials", "token.json"), "token.json", "KEPT slot token\n"},
+		{put("KEPT artifact\n", temp, "aii-plugin-x-123", "plugin.bin"), "plugin.bin", "KEPT artifact\n"},
+		{put("KEPT staged\n", bin, ".aii.stage-123"), "staged.bin", "KEPT staged\n"},
+		{put("KEPT log line\n", logs, "host.log"), "host.log", "KEPT log line\n"},
+	} {
+		second := link(c.file, c.name)
+		r.SetSandboxOff(false)
 		for tool, args := range map[string]map[string]any{
-			"read":  {"file_path": path},
-			"write": {"file_path": path, "content": "forged"},
-			"edit":  {"file_path": path, "old_string": "KEPT", "new_string": "OPEN"},
+			"read":  {"file_path": second},
+			"grep":  {"pattern": "KEPT", "path": second},
+			"write": {"file_path": second, "content": "forged"},
+			"edit":  {"file_path": second, "old_string": "KEPT", "new_string": "OPEN"},
 		} {
-			res := modelCall(t, r, tool, args)
-			if !res.Refused || res.ReasonCode != ReasonPathRefused || !strings.Contains(res.Error, id) || strings.Contains(res.Output, "KEPT") {
-				t.Fatalf("%s of %s, a second name for a file %s keeps: %+v", tool, path, id, res)
+			if res := modelCall(t, r, tool, args); !res.Refused || !strings.Contains(res.Error, "outside sandbox") || strings.Contains(res.Output, "KEPT") {
+				t.Errorf("with the sandbox on, %s of %s is refused as outside: %+v", tool, second, res)
 			}
 		}
-		if got := body(t, path); !strings.HasPrefix(got, "KEPT") {
-			t.Fatalf("%s was changed through its second name: %q", path, got)
+		if got := body(t, c.file); got != c.body {
+			t.Fatalf("with the sandbox on %s was changed through its second name: %q", c.file, got)
 		}
-	}
-	res := modelCall(t, r, "grep", map[string]any{"pattern": "KEPT", "path": elsewhere})
-	for _, line := range []string{"KEPT slot token", "KEPT artifact", "KEPT staged"} {
-		if strings.Contains(res.Output, line) {
-			t.Fatalf("grep printed a kept file through its second name: %+v", res)
-		}
-	}
-	if !strings.Contains(res.Output, "3 path(s) protected") {
-		t.Fatalf("grep did not count the three second names as kept: %+v", res)
-	}
 
-	// The logs: a second name reads as the log does, and is no door to write.
-	logLink := link(logFile, "host.log")
-	if res := modelCall(t, r, "read", map[string]any{"file_path": logLink}); res.Error != "" || !strings.Contains(res.Output, "log line MARK") {
-		t.Fatalf("a second name for a log is read as the log is: %+v", res)
-	}
-	if res := modelCall(t, r, "grep", map[string]any{"pattern": "log line", "path": logLink}); !strings.Contains(res.Output, "log line MARK") {
-		t.Fatalf("grep of a second name for a log: %+v", res)
-	}
-	for tool, args := range map[string]map[string]any{
-		"write": {"file_path": logLink, "content": "forged"},
-		"edit":  {"file_path": logLink, "old_string": "log line", "new_string": "forged"},
-	} {
-		if res := modelCall(t, r, tool, args); !res.Refused || !strings.Contains(res.Error, "sub.logs") {
-			t.Fatalf("%s of a second name for a log is refused: %+v", tool, res)
+		r.SetSandboxOff(true)
+		if res := modelCall(t, r, "read", map[string]any{"file_path": second}); res.Refused || res.Error != "" || !strings.Contains(res.Output, strings.TrimSpace(c.body)) {
+			t.Errorf("with the sandbox off a second name for %s is read: %+v", c.file, res)
 		}
-	}
-	if got := body(t, logFile); got != "log line MARK\n" {
-		t.Fatalf("the log was changed through its second name: %q", got)
-	}
-
-	// The control: two names, both outside every place.
-	if res := modelCall(t, r, "read", map[string]any{"file_path": twin}); res.Error != "" || !strings.Contains(res.Output, "twin MARK") {
-		t.Fatalf("a file with two names outside every place is read: %+v", res)
-	}
-	if res := write(t, r, map[string]any{"file_path": twin, "content": "rewritten"}); res.Error != "" || body(t, twin) != "rewritten" {
-		t.Fatalf("a file with two names outside every place is written: %+v", res)
+		if res := modelCall(t, r, "grep", map[string]any{"pattern": "KEPT", "path": second}); res.Refused || !strings.Contains(res.Output, "KEPT") {
+			t.Errorf("with the sandbox off grep reads a second name for %s: %+v", c.file, res)
+		}
+		if res := modelCall(t, r, "edit", map[string]any{"file_path": second, "old_string": "KEPT", "new_string": "OPEN"}); res.Refused || res.Error != "" {
+			t.Errorf("with the sandbox off a second name for %s is edited: %+v", c.file, res)
+		}
+		if got := body(t, c.file); got != "OPEN"+strings.TrimPrefix(c.body, "KEPT") {
+			t.Errorf("the edit through the second name did not land in %s: %q", c.file, got)
+		}
 	}
 }
 
-// A STEM'S ENTRY IS KNOWN BY WHAT IT IS AT THE HANDLE. A stem is kept by
-// how its entries' names begin, and the letters are compared under simple
-// case folding; APFS folds more (".aii.ﬆage-" opens ".aii.stage-"), so a
-// staged update was opened to write under a spelling the gate's letters
-// do not meet. The handle the write opened is asked what file it is
-// (firewall.Policy.KeptAs), and a stem's entries are asked by a look at
-// their directory: the write is refused and the staged file is unchanged.
-// Where the volume does not fold the ligature (most Linux volumes) the
-// spelling names another file, and the test says so and stops.
+// A STEM'S ENTRY IS KNOWN BY WHAT IT IS AT THE HANDLE, WITH THE SANDBOX
+// ON. A stem is kept by how its entries' names begin, and the letters are
+// compared under simple case folding; APFS folds more (".aii.ﬆage-" opens
+// ".aii.stage-"), so a staged update was opened to write under a spelling
+// the gate's letters do not meet. The handle the write opened is asked
+// what file it is (firewall.Policy.KeptAs), and a stem's entries are asked
+// by a look at their directory: the write is refused and the staged file
+// is unchanged. With the sandbox off the identity's own tools ask no place
+// (A11P2), and the same write lands. Where the volume does not fold the
+// ligature (most Linux volumes) the spelling names another file, and the
+// test says so and stops.
 func TestAStemsEntryIsKnownByWhatItIsWhereTheVolumeFoldsItsName(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	home, bin := filepath.Join(base, "home"), filepath.Join(base, "bin")
+	home := filepath.Join(base, "home")
+	bin := filepath.Join(home, "bin")
 	for _, dir := range []string{home, bin} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -172,11 +141,10 @@ func TestAStemsEntryIsKnownByWhatItIsWhereTheVolumeFoldsItsName(t *testing.T) {
 	if errA != nil || errB != nil || !os.SameFile(a, b) {
 		t.Skipf("this volume does not open %s as %s", filepath.Base(folded), filepath.Base(staged))
 	}
-	stem := &firewall.Rule{ID: "sub.update", Kind: firewall.KindSubstrate, Path: filepath.Join(bin, ".aii.stage-"), Reason: "kept", Enforced: true, Outer: true, Stem: true}
+	stem := &firewall.Rule{ID: "sub.update", Kind: firewall.KindSubstrate, Path: filepath.Join(bin, ".aii.stage-"), Reason: "kept", Enforced: true, Stem: true}
 	policy := firewall.DefaultPolicy()
 	policy.SetPlaces([]*firewall.Rule{stem})
 	r := NewRegistry(home, policy, Timeouts{})
-	r.SetSandboxOff(true)
 
 	for tool, args := range map[string]map[string]any{
 		"write": {"file_path": folded, "content": "forged"},
@@ -199,5 +167,10 @@ func TestAStemsEntryIsKnownByWhatItIsWhereTheVolumeFoldsItsName(t *testing.T) {
 	other := filepath.Join(bin, "other-program")
 	if res := write(t, r, map[string]any{"file_path": other, "content": "mine"}); res.Error != "" || body(t, other) != "mine" {
 		t.Fatalf("a file beside the stem that is none of its entries is written: %+v", res)
+	}
+
+	r.SetSandboxOff(true)
+	if res := write(t, r, map[string]any{"file_path": folded, "content": "written"}); res.Refused || res.Error != "" || body(t, staged) != "written" {
+		t.Fatalf("with the sandbox off the staged update is written under a folded spelling: %+v %q", res, body(t, staged))
 	}
 }

@@ -23,6 +23,11 @@ func tell(title, msg string) {
 	_ = exec.Command("notify-send", "--app-name=AII OS", title, msg).Run()
 }
 
+func tellStarted(title, msg string) {
+	fmt.Fprintln(os.Stderr, title+": "+msg)
+	_ = exec.Command("notify-send", "--app-name=AII OS", title, msg).Start()
+}
+
 func ask(question, yes, no string) (answer, asked bool) {
 	var cmd *exec.Cmd
 	if zenity, err := exec.LookPath("zenity"); err == nil {

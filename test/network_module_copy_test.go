@@ -11,7 +11,7 @@ import (
 
 func TestTheNetworkModuleIsTheTreesOwnCopy(t *testing.T) {
 	root, run := builtFromTheTreesCopy(t, "github.com/wlynxg/anet", "anet", "the Android program does not link with the published module")
-	if out := run(filepath.Join(root, "third_party", "anet"), "test", "-count=1", "./..."); !strings.Contains(out, "ok") && !strings.Contains(out, "no test files") {
+	if out := run(filepath.Join(root, "third_party", "anet"), "test", "-buildvcs=false", "-count=1", "./..."); !strings.Contains(out, "ok") && !strings.Contains(out, "no test files") {
 		t.Fatalf("the copy's own tests said neither ok nor that this platform has none:\n%s", out)
 	}
 }
@@ -22,7 +22,7 @@ func TestTheICEModuleIsTheTreesOwnCopy(t *testing.T) {
 	if required := strings.TrimSpace(run(root, "list", "-m", "-f", "{{.Version}}", module)); required != copied {
 		t.Fatalf("go.mod requires %s %s and third_party/pion-ice is a copy of %s: carry its change onto the new version, or drop the copy if that release has it", module, required, copied)
 	}
-	if out := run(root, "test", "-count=1", "-v", "-run", "^"+added+"$", module); !strings.Contains(out, "--- PASS: "+added+" ") {
+	if out := run(root, "test", "-buildvcs=false", "-count=1", "-v", "-run", "^"+added+"$", module); !strings.Contains(out, "--- PASS: "+added+" ") {
 		t.Fatalf("the copy's own test did not pass:\n%s", out)
 	}
 }

@@ -84,15 +84,15 @@ func (e *Engine) verbVoiceMode(_ context.Context, args map[string]any) (string, 
 	case hasName:
 		l, s, ok := voiceModePair(name)
 		if !ok {
-			return "", fmt.Errorf("mode %q is not one of %s", name, strings.Join(voiceModeNameValues(), ", "))
+			return "", fmt.Errorf("the mode given is not one of %s", strings.Join(voiceModeNameValues(), ", "))
 		}
 		listen, speak = l, s
 	default:
 		if hasListen && !slices.Contains(voiceListenValues, listen) {
-			return "", fmt.Errorf("listen %q is not one of %s", listen, strings.Join(voiceListenValues, ", "))
+			return "", fmt.Errorf("the listen given is not one of %s", strings.Join(voiceListenValues, ", "))
 		}
 		if hasSpeak && !slices.Contains(voiceSpeakValues, speak) {
-			return "", fmt.Errorf("speak %q is not one of %s", speak, strings.Join(voiceSpeakValues, ", "))
+			return "", fmt.Errorf("the speak given is not one of %s", strings.Join(voiceSpeakValues, ", "))
 		}
 
 	}

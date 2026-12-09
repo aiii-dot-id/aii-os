@@ -66,7 +66,7 @@ func TestAuditLocalEngineCanBeSavedWithoutProviderEntry(t *testing.T) {
 				dir := t.TempDir()
 				cfg := &Config{SourcePath: filepath.Join(dir, "config.json")}
 				a := New(cfg)
-				defer a.bgCancel()
+				defer stopAppBackground(t, a)
 				ap := auditLiveEngine(t, "id.test.voice")
 				setPlugins(a, []*pluginhost.ActivePlugin{ap})
 				data := []byte(`{"providers":[]}`)
@@ -92,7 +92,7 @@ func TestAuditLocalEngineCanBeSavedWithoutProviderEntry(t *testing.T) {
 func TestAuditInstalledEngineSampleDoesNotResolveAsCloudService(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&Config{SourcePath: filepath.Join(dir, "config.json")})
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	setPlugins(a, []*pluginhost.ActivePlugin{auditLiveEngine(t, "id.test.voice")})
 	if err := os.WriteFile(filepath.Join(dir, "providers.json"), []byte(`{"providers":[]}`), 0600); err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestAuditInstalledEngineSampleDoesNotResolveAsCloudService(t *testing.T) {
 }
 func TestAuditEveryInstalledEngineRemainsSelectable(t *testing.T) {
 	a := New(&Config{})
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	setPlugins(a, []*pluginhost.ActivePlugin{auditLiveEngine(t, "id.test.first"), auditLiveEngine(t, "id.test.second")})
 	got := a.speechEngines()
 	if len(got) != 2 {
@@ -114,7 +114,7 @@ func TestAuditEveryInstalledEngineRemainsSelectable(t *testing.T) {
 func TestAuditScopedSecretRetainsGrantedHandleChoices(t *testing.T) {
 	const id = "id.test.voice"
 	a := New(&Config{Plugins: PluginsConfig{Grants: map[string]broker.Grant{id: {CredentialHandles: []string{"synthetic-handle"}}}, Settings: map[string]map[string]any{id: {"recognizer_credential": "synthetic-handle"}}}})
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	p := &pluginhost.ActivePlugin{ID: id, Settings: []pluginhost.SettingDecl{{Key: "recognizer_credential", Type: "secret", Title: "Credential", Scope: pluginhost.ScopeHearing}}}
 	setPlugins(a, []*pluginhost.ActivePlugin{p})
 	before := a.pluginViews(a.cfg)
@@ -127,12 +127,10 @@ func TestAuditScopedSecretRetainsGrantedHandleChoices(t *testing.T) {
 	}
 }
 
-// This positive control exports the exact pair of flags the real App gives
-// a page when a cloud provider is selected beside a live local engine.
 func TestAuditExportActualCloudAndInstalledEngineStatus(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&Config{SourcePath: filepath.Join(dir, "config.json"), Speech: SpeechConfig{STT: STTConfig{Provider: "Deepgram", Model: "nova-3"}}})
-	defer a.bgCancel()
+	defer stopAppBackground(t, a)
 	setPlugins(a, []*pluginhost.ActivePlugin{auditLiveEngine(t, "id.test.voice")})
 	if err := os.WriteFile(filepath.Join(dir, "providers.json"), []byte(`{"providers":[{"name":"Deepgram","url":"http://127.0.0.1:1","api_key":"synthetic"}]}`), 0600); err != nil {
 		t.Fatal(err)

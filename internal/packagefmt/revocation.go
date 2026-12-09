@@ -5,15 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/canonicaljson"
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 )
 
@@ -32,7 +34,7 @@ var revocationDomains = []RevocationDomain{
 		[]string{artifactKindAttestation}},
 
 	{keyTypePlatformRelease, "aiii_platform_release_status.json",
-		[]string{artifactKindPlatformSig, ArtifactKindHostRelease}},
+		[]string{artifactKindPlatformSig, ArtifactKindHostRelease, ArtifactKindReleaseEvidence, ArtifactKindReleaseSignerCert}},
 }
 
 func RevocationDomains() []RevocationDomain {
@@ -77,6 +79,7 @@ type rootSnapshot struct {
 	domain        RevocationDomain
 	trustEpoch    int64
 	payloadSHA256 string
+	signer        *sigenvelope.PublicKeyEnvelope
 	revoked       map[string]bool
 	err           error
 }
@@ -117,11 +120,39 @@ func (s *RevocationStatusSet) Describe() []string {
 }
 
 func LoadRevocationStatus(dir string, roots TrustRoots, guard EpochGuard) *RevocationStatusSet {
+	return LoadRevocationStatusAt(dir, roots, guard, time.Now())
+}
+
+func LoadRevocationStatusAt(dir string, roots TrustRoots, guard EpochGuard, at time.Time) *RevocationStatusSet {
 	set := &RevocationStatusSet{byRoot: make(map[string]*rootSnapshot, len(revocationDomains))}
 	for _, d := range revocationDomains {
-		set.byRoot[d.RootKeyType] = loadRootSnapshot(dir, d, rootForDomain(roots, d.RootKeyType), guard)
+		set.byRoot[d.RootKeyType] = loadRootSnapshotAt(dir, d, roots, guard, at)
 	}
 	return set
+}
+
+func platformReleaseListOf(roots TrustRoots) *rootlist.List {
+	return roots.PlatformReleaseList
+}
+
+func resolveStatusSignerAt(raw []byte, d RevocationDomain, roots TrustRoots, at time.Time) (*sigenvelope.PublicKeyEnvelope, error) {
+	if d.RootKeyType == keyTypePlatformRelease {
+		if list := platformReleaseListOf(roots); list != nil {
+			statusRoot, ok := list.Signer(raw)
+			if !ok {
+				return nil, fmt.Errorf("is not signed by any listed %s root", d.RootKeyType)
+			}
+			if !statusRoot.Covers(at) {
+				return nil, fmt.Errorf("status signer %s does not cover status time %s (retired or outside validity window)", statusRoot.Env.KeyID, at.UTC().Format(time.RFC3339))
+			}
+			return statusRoot.Env, nil
+		}
+	}
+	root := rootForDomain(roots, d.RootKeyType)
+	if root == nil {
+		return nil, fmt.Errorf("no %s root pinned — snapshot unverifiable", d.RootKeyType)
+	}
+	return root, nil
 }
 
 func rootForDomain(roots TrustRoots, keyType string) *sigenvelope.PublicKeyEnvelope {
@@ -136,11 +167,13 @@ func rootForDomain(roots TrustRoots, keyType string) *sigenvelope.PublicKeyEnvel
 	return nil
 }
 
-func loadRootSnapshot(dir string, d RevocationDomain, root *sigenvelope.PublicKeyEnvelope, guard EpochGuard) *rootSnapshot {
+func loadRootSnapshotAt(dir string, d RevocationDomain, roots TrustRoots, guard EpochGuard, at time.Time) *rootSnapshot {
 	absent := func(format string, args ...any) *rootSnapshot {
 		return &rootSnapshot{domain: d, err: fmt.Errorf(format, args...)}
 	}
-	if root == nil {
+	root := rootForDomain(roots, d.RootKeyType)
+	hasList := d.RootKeyType == keyTypePlatformRelease && platformReleaseListOf(roots) != nil
+	if root == nil && !hasList {
 		return absent("no %s root pinned — snapshot unverifiable", d.RootKeyType)
 	}
 	raw, err := atomicfile.ReadFile(filepath.Join(dir, d.FileName))
@@ -153,16 +186,22 @@ func loadRootSnapshot(dir string, d RevocationDomain, root *sigenvelope.PublicKe
 			return absent("status file %s is missing from the trust directory, where it must be present", d.FileName)
 		}
 
-		return shippedStandIn(d, root)
+		return shippedStandInAt(d, roots, at)
 	}
-	snap, err := parseRootSnapshot(raw, d, root)
+	signer, err := resolveStatusSignerAt(raw, d, roots, at)
+	if err != nil {
+		return absent("status file %s: %v", d.FileName, err)
+	}
+	snap, err := parseRootSnapshotAt(raw, d, signer, at)
 	if err != nil {
 		return absent("status file %s: %v", d.FileName, err)
 	}
 	if guard != nil {
 
-		isShipped := sameRoot(root, shippedRoot(d.RootKeyType)) && bytes.Equal(raw, shippedSnapshot(d.FileName))
-		if err := applyEpochGuard(snap, root, guard, !isShipped); err != nil {
+		isShipped := bytes.Equal(raw, shippedSnapshot(d.FileName)) &&
+			((d.RootKeyType == keyTypePlatformRelease && listContainsRoot(ShippedPlatformReleaseRoots(), signer)) ||
+				sameRoot(signer, shippedRoot(d.RootKeyType)))
+		if err := applyEpochGuard(snap, signer, guard, !isShipped); err != nil {
 			return absent("status file %s: %v", d.FileName, err)
 		}
 	}
@@ -170,19 +209,63 @@ func loadRootSnapshot(dir string, d RevocationDomain, root *sigenvelope.PublicKe
 }
 
 func ShippedRevocationStatus(roots TrustRoots) *RevocationStatusSet {
+	now := time.Now()
 	set := &RevocationStatusSet{byRoot: make(map[string]*rootSnapshot, len(revocationDomains))}
 	for _, d := range revocationDomains {
 		root := rootForDomain(roots, d.RootKeyType)
-		if root == nil {
+		hasList := d.RootKeyType == keyTypePlatformRelease && platformReleaseListOf(roots) != nil
+		if root == nil && !hasList {
 			set.byRoot[d.RootKeyType] = &rootSnapshot{domain: d, err: fmt.Errorf("no %s root pinned — snapshot unverifiable", d.RootKeyType)}
 			continue
 		}
-		set.byRoot[d.RootKeyType] = shippedStandIn(d, root)
+		set.byRoot[d.RootKeyType] = shippedStandInAt(d, roots, now)
 	}
 	return set
 }
 
-func shippedStandIn(d RevocationDomain, root *sigenvelope.PublicKeyEnvelope) *rootSnapshot {
+func shippedStandInAt(d RevocationDomain, roots TrustRoots, at time.Time) *rootSnapshot {
+	root := rootForDomain(roots, d.RootKeyType)
+	if d.RootKeyType == keyTypePlatformRelease {
+		list := platformReleaseListOf(roots)
+		if list != nil {
+			if list != ShippedPlatformReleaseRoots() {
+				keyID := ""
+				if root != nil {
+					keyID = root.KeyID
+				}
+				return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s missing, and the %s root %q is not the one this program ships, so no snapshot of its own stands in: that root's status file must be read from a trust directory", d.FileName, d.RootKeyType, keyID)}
+			}
+			raw := shippedSnapshot(d.FileName)
+			if raw == nil {
+				return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s missing, and this build ships none", d.FileName)}
+			}
+			signer, err := resolveStatusSignerAt(raw, d, roots, at)
+			if err != nil {
+				return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s (shipped): %v", d.FileName, err)}
+			}
+			snap, err := parseRootSnapshotAt(raw, d, signer, at)
+			if err != nil {
+				return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s (shipped): %v", d.FileName, err)}
+			}
+			return snap
+		}
+		if !listContainsRoot(ShippedPlatformReleaseRoots(), root) {
+			keyID := ""
+			if root != nil {
+				keyID = root.KeyID
+			}
+			return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s missing, and the %s root %q is not the one this program ships, so no snapshot of its own stands in: that root's status file must be read from a trust directory", d.FileName, d.RootKeyType, keyID)}
+		}
+		raw := shippedSnapshot(d.FileName)
+		if raw == nil {
+			return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s missing, and this build ships none", d.FileName)}
+		}
+		snap, err := parseRootSnapshotAt(raw, d, root, at)
+		if err != nil {
+			return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s (shipped): %v", d.FileName, err)}
+		}
+		return snap
+	}
 	if !sameRoot(root, shippedRoot(d.RootKeyType)) {
 		return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s missing, and the %s root %q is not the one this program ships, so no snapshot of its own stands in: that root's status file must be read from a trust directory", d.FileName, d.RootKeyType, root.KeyID)}
 	}
@@ -190,7 +273,7 @@ func shippedStandIn(d RevocationDomain, root *sigenvelope.PublicKeyEnvelope) *ro
 	if raw == nil {
 		return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s missing, and this build ships none", d.FileName)}
 	}
-	snap, err := parseRootSnapshot(raw, d, root)
+	snap, err := parseRootSnapshotAt(raw, d, root, at)
 	if err != nil {
 		return &rootSnapshot{domain: d, err: fmt.Errorf("status file %s (shipped): %v", d.FileName, err)}
 	}
@@ -216,7 +299,11 @@ func placeFrom(dir string, roots TrustRoots, overOlder bool, shipped func(Revoca
 	var errs []error
 	for _, d := range revocationDomains {
 		root, raw := shipped(d)
-		if !sameRoot(rootForDomain(roots, d.RootKeyType), root) || raw == nil {
+		match := sameRoot(rootForDomain(roots, d.RootKeyType), root)
+		if d.RootKeyType == keyTypePlatformRelease && roots.PlatformReleaseList != nil {
+			match = roots.PlatformReleaseList == ShippedPlatformReleaseRoots()
+		}
+		if !match || raw == nil {
 			continue
 		}
 		var placed bool
@@ -254,11 +341,28 @@ func writeIfAbsent(dir, name string, raw []byte) (bool, error) {
 }
 
 func PlaceStatus(dir string, roots TrustRoots, fileName string, raw []byte) (int64, bool, error) {
-	d, root, err := domainOfFile(roots, fileName)
+	return PlaceStatusAt(dir, roots, fileName, raw, time.Now())
+}
+
+func PlaceStatusAt(dir string, roots TrustRoots, fileName string, raw []byte, at time.Time) (int64, bool, error) {
+	var (
+		d     RevocationDomain
+		found bool
+	)
+	for _, dom := range revocationDomains {
+		if dom.FileName == fileName {
+			d, found = dom, true
+			break
+		}
+	}
+	if !found {
+		return 0, false, fmt.Errorf("%q is not the name of a status file", fileName)
+	}
+	signer, err := resolveStatusSignerAt(raw, d, roots, at)
 	if err != nil {
 		return 0, false, err
 	}
-	snap, err := parseRootSnapshot(raw, d, root)
+	snap, err := parseRootSnapshotAt(raw, d, signer, at)
 	if err != nil {
 		return 0, false, err
 	}
@@ -270,7 +374,25 @@ func PlaceStatus(dir string, roots TrustRoots, fileName string, raw []byte) (int
 	case err != nil:
 		return snap.trustEpoch, false, fmt.Errorf("the file there cannot be read: %v", err)
 	default:
-		held, err := parseRootSnapshot(there, d, root)
+		if d.RootKeyType == keyTypePlatformRelease {
+			if list := platformReleaseListOf(roots); list != nil {
+				thereRoot, ok := list.Signer(there)
+				if !ok {
+					return snap.trustEpoch, false, fmt.Errorf("the file there does not verify (not signed by any listed %s root), and a broken file is left for the operator to mend", d.RootKeyType)
+				}
+				held, herr := parseRootSnapshotShape(there, d, thereRoot.Env)
+				if herr != nil {
+					return snap.trustEpoch, false, fmt.Errorf("the file there does not verify (%v), and a broken file is left for the operator to mend", herr)
+				}
+				if sameRootEnvelope(thereRoot.Env, snap.signer) || thereRoot.Covers(at) {
+					if held.trustEpoch >= snap.trustEpoch {
+						return snap.trustEpoch, false, nil
+					}
+				}
+				break
+			}
+		}
+		held, err := parseRootSnapshotAt(there, d, signer, at)
 		if err != nil {
 			return snap.trustEpoch, false, fmt.Errorf("the file there does not verify (%v), and a broken file is left for the operator to mend", err)
 		}
@@ -307,26 +429,29 @@ func writeStatusFile(dir, name string, raw []byte) error {
 	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }
 
-func domainOfFile(roots TrustRoots, fileName string) (RevocationDomain, *sigenvelope.PublicKeyEnvelope, error) {
+func domainByFileName(fileName string) (RevocationDomain, error) {
 	for _, d := range revocationDomains {
-		if d.FileName != fileName {
-			continue
+		if d.FileName == fileName {
+			return d, nil
 		}
-		root := rootForDomain(roots, d.RootKeyType)
-		if root == nil {
-			return d, nil, fmt.Errorf("no %s root is pinned, so the list cannot be verified", d.RootKeyType)
-		}
-		return d, root, nil
 	}
-	return RevocationDomain{}, nil, fmt.Errorf("%q is not the name of a status file", fileName)
+	return RevocationDomain{}, fmt.Errorf("%q is not the name of a status file", fileName)
 }
 
 func StatusEpoch(roots TrustRoots, fileName string, raw []byte) (int64, error) {
-	d, root, err := domainOfFile(roots, fileName)
+	return StatusEpochAt(roots, fileName, raw, time.Now())
+}
+
+func StatusEpochAt(roots TrustRoots, fileName string, raw []byte, at time.Time) (int64, error) {
+	d, err := domainByFileName(fileName)
 	if err != nil {
 		return 0, err
 	}
-	snap, err := parseRootSnapshot(raw, d, root)
+	signer, err := resolveStatusSignerAt(raw, d, roots, at)
+	if err != nil {
+		return 0, err
+	}
+	snap, err := parseRootSnapshotAt(raw, d, signer, at)
 	if err != nil {
 		return 0, err
 	}
@@ -334,11 +459,19 @@ func StatusEpoch(roots TrustRoots, fileName string, raw []byte) (int64, error) {
 }
 
 func NextStatusPayload(roots TrustRoots, fileName string, current []byte, withdraw [][]byte) ([]byte, error) {
-	d, root, err := domainOfFile(roots, fileName)
+	return NextStatusPayloadAt(roots, fileName, current, withdraw, time.Now())
+}
+
+func NextStatusPayloadAt(roots TrustRoots, fileName string, current []byte, withdraw [][]byte, at time.Time) ([]byte, error) {
+	d, err := domainByFileName(fileName)
 	if err != nil {
 		return nil, err
 	}
-	snap, err := parseRootSnapshot(current, d, root)
+	signer, err := resolveStatusSignerAt(current, d, roots, at)
+	if err != nil {
+		return nil, fmt.Errorf("the current list: %w", err)
+	}
+	snap, err := parseRootSnapshotAt(current, d, signer, at)
 	if err != nil {
 		return nil, fmt.Errorf("the current list: %w", err)
 	}
@@ -346,6 +479,7 @@ func NextStatusPayload(roots TrustRoots, fileName string, current []byte, withdr
 	for k := range snap.revoked {
 		keys[k] = true
 	}
+	list := platformReleaseListOf(roots)
 	for i, raw := range withdraw {
 
 		var env sigenvelope.Envelope
@@ -359,7 +493,25 @@ func NextStatusPayload(roots TrustRoots, fileName string, current []byte, withdr
 		if !allowed {
 			return nil, fmt.Errorf("withdrawn artifact %d is of kind %q, which the %s root may not revoke", i+1, env.ArtifactKind, d.RootKeyType)
 		}
-		payload, err := sigenvelope.VerifyPayload(raw, root, env.ArtifactKind, crypto.ProfileRoot)
+		artRoot := signer
+		if d.RootKeyType == keyTypePlatformRelease && list != nil {
+			listed, ok := list.Signer(raw)
+			if !ok {
+				return nil, fmt.Errorf("withdrawn artifact %d is not signed by any listed %s root", i+1, d.RootKeyType)
+			}
+
+			if listed.Env.NotBefore != "" {
+				nb, perr := time.Parse(time.RFC3339, listed.Env.NotBefore)
+				if perr != nil {
+					return nil, fmt.Errorf("withdrawn artifact %d signer %s has unreadable not_before: %v", i+1, listed.Env.KeyID, perr)
+				}
+				if at.Before(nb) {
+					return nil, fmt.Errorf("withdrawn artifact %d signer %s is not yet active at %s", i+1, listed.Env.KeyID, at.UTC().Format(time.RFC3339))
+				}
+			}
+			artRoot = listed.Env
+		}
+		payload, err := sigenvelope.VerifyPayload(raw, artRoot, env.ArtifactKind, crypto.ProfileRoot)
 		if err != nil {
 			return nil, fmt.Errorf("withdrawn artifact %d does not verify under the pinned %s root: %v", i+1, d.RootKeyType, err)
 		}
@@ -393,17 +545,42 @@ func (s *RevocationStatusSet) Entries(rootKeyType string) int {
 }
 
 func IsShippedRoot(root *sigenvelope.PublicKeyEnvelope) bool {
-	return root != nil && sameRoot(root, shippedRoot(root.KeyType))
+	if root == nil {
+		return false
+	}
+	if root.KeyType == keyTypePlatformRelease {
+		for _, r := range ShippedPlatformReleaseRoots().Roots() {
+			if sameRootEnvelope(r.Env, root) && r.Env.NotBefore == root.NotBefore && r.Env.ExpiresAt == root.ExpiresAt {
+				return true
+			}
+		}
+		return false
+	}
+	return sameRoot(root, shippedRoot(root.KeyType))
 }
 
 func sameRoot(a, b *sigenvelope.PublicKeyEnvelope) bool {
 	return a != nil && b != nil && a.KeyID == b.KeyID
 }
 
-func parseRootSnapshot(raw []byte, d RevocationDomain, root *sigenvelope.PublicKeyEnvelope) (*rootSnapshot, error) {
-	if err := sigenvelope.ValidatePublicKeyEnvelope(root, crypto.ProfileRoot); err != nil {
+func parseRootSnapshotShape(raw []byte, d RevocationDomain, root *sigenvelope.PublicKeyEnvelope) (*rootSnapshot, error) {
+	if err := sigenvelope.ValidatePublicKeyEnvelopeShape(root, crypto.ProfileRoot); err != nil {
 		return nil, fmt.Errorf("pinned %s root invalid: %v", d.RootKeyType, err)
 	}
+	return parseRootSnapshotWithVerifiedRoot(raw, d, root)
+}
+
+func parseRootSnapshotAt(raw []byte, d RevocationDomain, root *sigenvelope.PublicKeyEnvelope, at time.Time) (*rootSnapshot, error) {
+	if err := sigenvelope.ValidatePublicKeyEnvelopeShape(root, crypto.ProfileRoot); err != nil {
+		return nil, fmt.Errorf("pinned %s root invalid: %v", d.RootKeyType, err)
+	}
+	if err := sigenvelope.ValidWindow(root, at); err != nil {
+		return nil, fmt.Errorf("pinned %s root invalid: %v", d.RootKeyType, err)
+	}
+	return parseRootSnapshotWithVerifiedRoot(raw, d, root)
+}
+
+func parseRootSnapshotWithVerifiedRoot(raw []byte, d RevocationDomain, root *sigenvelope.PublicKeyEnvelope) (*rootSnapshot, error) {
 	if root.KeyType != d.RootKeyType {
 		return nil, fmt.Errorf("pinned root key_type %q is not %q — trust domains are separate keys", root.KeyType, d.RootKeyType)
 	}
@@ -455,6 +632,7 @@ func parseRootSnapshot(raw []byte, d RevocationDomain, root *sigenvelope.PublicK
 		domain:        d,
 		trustEpoch:    *p.TrustEpoch,
 		payloadSHA256: sigenvelope.SHA256Prefixed(canonical),
+		signer:        root,
 		revoked:       revoked,
 	}, nil
 }
@@ -534,8 +712,208 @@ func CheckReleaseRevocation(roots TrustRoots, artifactKind string, payload json.
 	return nil
 }
 
+type PlatformReleaseStatusInfo struct {
+	Source     string
+	SignerKey  string
+	TrustEpoch int64
+}
+
+func platformReleaseDomain() RevocationDomain {
+	for _, d := range revocationDomains {
+		if d.RootKeyType == keyTypePlatformRelease {
+			return d
+		}
+	}
+	panic("packagefmt: platform_release revocation domain missing")
+}
+
+func sameRootEnvelope(a, b *sigenvelope.PublicKeyEnvelope) bool {
+	if a == nil || b == nil || a.KeyID != b.KeyID || len(a.Keys) != len(b.Keys) {
+		return false
+	}
+	for _, k := range a.Keys {
+		if m, ok := b.FindPublicKey(k.Alg); !ok || m != k {
+			return false
+		}
+	}
+	return true
+}
+
+func listContainsRoot(list *rootlist.List, env *sigenvelope.PublicKeyEnvelope) bool {
+	if list == nil || env == nil {
+		return false
+	}
+	for _, r := range list.Roots() {
+		if sameRootEnvelope(r.Env, env) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *RevocationStatusSet) BindPlatformReleaseAt(list *rootlist.List, pinned *sigenvelope.PublicKeyEnvelope, statusAt time.Time) *RevocationStatusSet {
+	if s == nil {
+		return nil
+	}
+	snap := s.lookup(keyTypePlatformRelease)
+	if snap == nil || snap.err != nil {
+		return s
+	}
+	absent := func(format string, args ...any) *RevocationStatusSet {
+		byRoot := make(map[string]*rootSnapshot, len(s.byRoot))
+		for k, v := range s.byRoot {
+			byRoot[k] = v
+		}
+		byRoot[keyTypePlatformRelease] = &rootSnapshot{
+			domain: snap.domain,
+			err:    fmt.Errorf(format, args...),
+		}
+		return &RevocationStatusSet{byRoot: byRoot}
+	}
+	if snap.signer == nil {
+		return absent("platform_release status snapshot has no authenticated signer")
+	}
+	if pinned != nil {
+		if !sameRootEnvelope(snap.signer, pinned) {
+			return absent("status signer %s does not match pinned %s root %s", snap.signer.KeyID, keyTypePlatformRelease, pinned.KeyID)
+		}
+		if err := ValidatePlatformReleaseRootAt(pinned, statusAt); err != nil {
+			return absent("pinned status signer %s does not cover status time %s: %v", pinned.KeyID, statusAt.UTC().Format(time.RFC3339), err)
+		}
+		if err := ValidatePlatformReleaseRootAt(snap.signer, statusAt); err != nil {
+			return absent("status signer %s does not cover status time %s: %v", snap.signer.KeyID, statusAt.UTC().Format(time.RFC3339), err)
+		}
+		return s
+	}
+	if list == nil {
+		list = ShippedPlatformReleaseRoots()
+	}
+	for _, r := range list.Roots() {
+		if !sameRootEnvelope(r.Env, snap.signer) {
+			continue
+		}
+		if !r.Covers(statusAt) {
+			return absent("status signer %s does not cover status time %s (retired or outside validity window)", snap.signer.KeyID, statusAt.UTC().Format(time.RFC3339))
+		}
+		if err := sigenvelope.ValidWindow(snap.signer, statusAt); err != nil {
+			return absent("status signer %s does not cover status time %s: %v", snap.signer.KeyID, statusAt.UTC().Format(time.RFC3339), err)
+		}
+		return s
+	}
+	return absent("status signer %s is not in the active %s root list", snap.signer.KeyID, keyTypePlatformRelease)
+}
+
+func LoadPlatformReleaseStatusAt(trustDir string, list *rootlist.List, pinned *sigenvelope.PublicKeyEnvelope, statusAt time.Time) (TrustRoots, PlatformReleaseStatusInfo, error) {
+	d := platformReleaseDomain()
+	var (
+		raw    []byte
+		source string
+		err    error
+	)
+	if trustDir == "" {
+		source = "shipped"
+		if pinned != nil && !listContainsRoot(ShippedPlatformReleaseRoots(), pinned) {
+			return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+				ReasonRevocationStatusUnavailable,
+				"release-status",
+				"status file %s not read (no -trust-dir given), and pinned %s root %q is not in this build's shipped list",
+				d.FileName, d.RootKeyType, pinned.KeyID,
+			)
+		}
+		raw = shippedSnapshot(d.FileName)
+		if len(raw) == 0 {
+			return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+				ReasonRevocationStatusUnavailable,
+				"release-status",
+				"shipped status file %s is unavailable in this build",
+				d.FileName,
+			)
+		}
+	} else {
+		source = "trust-dir"
+		raw, err = atomicfile.ReadFile(filepath.Join(trustDir, d.FileName))
+		if err != nil {
+			return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+				ReasonRevocationStatusUnavailable,
+				"release-status",
+				"status file %s in %s unavailable: %v",
+				d.FileName, trustDir, err,
+			)
+		}
+	}
+
+	var signerEnv *sigenvelope.PublicKeyEnvelope
+	if pinned != nil {
+		if err := ValidatePlatformReleaseRootShape(pinned); err != nil {
+			return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+				ReasonRevocationStatusUnavailable,
+				"release-status",
+				"status signer root invalid: %v",
+				err,
+			)
+		}
+		if err := sigenvelope.ValidWindow(pinned, statusAt); err != nil {
+			return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+				ReasonRevocationStatusUnavailable,
+				"release-status",
+				"pinned status signer %s does not cover status time %s: %v",
+				pinned.KeyID, statusAt.UTC().Format(time.RFC3339), err,
+			)
+		}
+		signerEnv = pinned
+	} else {
+		if list == nil {
+			list = ShippedPlatformReleaseRoots()
+		}
+		statusRoot, ok := list.Signer(raw)
+		if !ok {
+			return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+				ReasonRevocationStatusUnavailable,
+				"release-status",
+				"status file %s is not signed by any listed %s root",
+				d.FileName, d.RootKeyType,
+			)
+		}
+		if !statusRoot.Covers(statusAt) {
+			return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+				ReasonRevocationStatusUnavailable,
+				"release-status",
+				"status signer %s does not cover status time %s (retired or outside validity window)",
+				statusRoot.Env.KeyID, statusAt.UTC().Format(time.RFC3339),
+			)
+		}
+		signerEnv = statusRoot.Env
+	}
+
+	snap, err := parseRootSnapshotAt(raw, d, signerEnv, statusAt)
+	if err != nil {
+		return TrustRoots{}, PlatformReleaseStatusInfo{}, fail(
+			ReasonRevocationStatusUnavailable,
+			"release-status",
+			"status file %s (%s): %v",
+			d.FileName, source, err,
+		)
+	}
+	roots := TrustRoots{
+		PlatformRelease: signerEnv,
+		Revocation: &RevocationStatusSet{
+			byRoot: map[string]*rootSnapshot{keyTypePlatformRelease: snap},
+		},
+	}
+	info := PlatformReleaseStatusInfo{
+		Source:     source,
+		SignerKey:  signerEnv.KeyID,
+		TrustEpoch: snap.trustEpoch,
+	}
+	return roots, info, nil
+}
+
 func ReleaseTrustRoots(trustDir string, root *sigenvelope.PublicKeyEnvelope) TrustRoots {
 	roots := TrustRoots{PlatformRelease: root}
+	if trustDir == "" {
+		roots.Revocation = ShippedRevocationStatus(roots)
+		return roots
+	}
 	roots.Revocation = LoadRevocationStatus(trustDir, roots, nil)
 	return roots
 }

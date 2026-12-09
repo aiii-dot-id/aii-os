@@ -69,6 +69,8 @@ func TestATurnsErrorFrameNamesItsTurn(t *testing.T) {
 	}
 	defer s.Shutdown(context.Background())
 	sender, other := dialWS(t, addr), dialWS(t, addr)
+	// The upgrade can complete before the second page enters the broadcast set.
+	waitForConns(t, s, 2)
 	sendMsg(t, sender, ClientMessage{Type: "chat", RequestID: "q1", Message: "Are you there?"})
 	for _, conn := range []*websocket.Conn{sender, other} {
 		frame := drainUntil(t, conn, "error")

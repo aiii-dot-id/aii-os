@@ -143,11 +143,12 @@ func TestAPluginReadsTheRecordAsItIs(t *testing.T) {
 	}
 	const plugin = "org.example.reader"
 	a.cfg.Plugins.Grants = map[string]broker.Grant{plugin: {Interactions: true, ReadOnly: true}}
+	bindTestAppGrant(t, a, plugin, packagefmt.TierT1, "reader.test", "")
 	opts, err := a.buildPluginOptions(a.store, tools.NewRegistry(t.TempDir(), nil, tools.Timeouts{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding := opts.Broker.Bind(plugin, packagefmt.TierT1, []string{"interaction.read"})
+	binding := opts.Broker.BindRelease(plugin, packagefmt.TierT1, []string{"interaction.read"}, broker.Release{PublisherID: "reader.test"})
 	defer binding.Close()
 	binding.BeginOperation(broker.OperationScope{Operation: "read", Declared: true, Effects: broker.EffectsReadExternal, Capabilities: []string{"interaction.read"}})
 	defer binding.EndOperation()

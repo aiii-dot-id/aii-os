@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -31,7 +29,10 @@ run(async () => {
   let stream = 0;
   const play = () => { receiveFrame(encodeStreamFrame(48000, 1, 1, 1, 0, new Int16Array(4800).fill(900), ++stream)); };
   const playedOut = () => { if (ctx) ctx.currentTime += 60; for (const s of sources.splice(0)) if (s.onended) s.onended(); };
-  const opened = why => { sessionState({ state: 'open', session_id: 'vs-' + sent.length }); assert(speakerLaneForTest() && speakerLaneForTest().isOpen, 'the output lane did not open ' + why + ': ' + JSON.stringify(sent.slice(-4)) + ' ' + JSON.stringify(speakerLaneForTest() && speakerLaneForTest().state)); };
+  // The host's close names the session it closes, as voice_stream.go sends it:
+  // sid is the session the page last opened.
+  let sid = '';
+  const opened = why => { sid = 'vs-' + sent.length; sessionState({ state: 'open', session_id: sid }); assert(speakerLaneForTest() && speakerLaneForTest().isOpen, 'the output lane did not open ' + why + ': ' + JSON.stringify(sent.slice(-4)) + ' ' + JSON.stringify(speakerLaneForTest() && speakerLaneForTest().state)); };
   const hiddenSoon = async why => { await until(() => stop.hidden, 2000); assert(stop.hidden, 'the stop control stayed after ' + why); };
   wireMic();
   show('off', 'on', 1);
@@ -73,7 +74,7 @@ run(async () => {
 
   play();
   assert(!stop.hidden, 'no stop control for the second reply');
-  sessionState({ state: 'closed', session_id: 'vs-closing' });
+  sessionState({ state: 'closed', session_id: sid });
   assert(speakerLaneForTest(), 'the mode still wants a lane and none came back');
   // waits by design: the control must keep its visibility across multiple 250 ms update intervals.
   await new Promise(r => setTimeout(r, 600));
@@ -92,14 +93,14 @@ run(async () => {
   show('off', 'on', 2, { voice_engine: false });
   assert(!speakerLaneForTest(), 'the lane outlived its engine');
   await hiddenSoon('the engine was taken away');
-  sessionState({ state: 'closed', session_id: 'vs-aborted' }); // the abort is acknowledged
+  sessionState({ state: 'closed', session_id: sid }); // the abort is acknowledged
 
   show('off', 'on', 3);
   opened('#4');
   play();
   show('off', 'off', 4);
   await hiddenSoon('speaking was turned off');
-  sessionState({ state: 'closed', session_id: 'vs-aborted' });
+  sessionState({ state: 'closed', session_id: sid });
 
   show('off', 'on', 5);
   opened('#5');

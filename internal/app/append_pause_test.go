@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,18 +101,56 @@ func TestAWitnessSlowerThanTheBoundLetsTheAppendThroughAndTheHeadLandsLate(t *te
 	}
 	defer stopApp(t, app)
 	through := make(chan landing, 1)
+	// THE APPEND'S OWN RECORD, kept whenever it returns, and the times the
+	// test passes through, said only if the test fails: a late completion
+	// then reads apart from a missing one, where the test said only "did
+	// not return within 1s". Nothing here changes what
+	// passes or fails. The pause's own release has no seam a test can
+	// read; the anchor returns after it.
+	var own atomic.Pointer[landing]
+	var appendStarted, anchorStarted, gaveUp, anchorReturned atomic.Pointer[time.Time]
+	stamp := func(p *atomic.Pointer[time.Time]) { now := time.Now(); p.Store(&now) }
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		at := func(p *atomic.Pointer[time.Time]) string {
+			if v := p.Load(); v != nil {
+				return v.UTC().Format("15:04:05.000")
+			}
+			return "never"
+		}
+		t.Logf("the anchor started %s; the append was started %s; the witness stopped waiting for it %s; the anchor returned %s", at(&anchorStarted), at(&appendStarted), at(&gaveUp), at(&anchorReturned))
+		if l := own.Load(); l != nil {
+			seq := int64(-1)
+			if l.evt != nil {
+				seq = int64(l.evt.Seq)
+			}
+			t.Logf("the append's own record: asked %s, returned %s, waited %v, seq %d, err %v", l.asked.UTC().Format("15:04:05.000"), l.landed.UTC().Format("15:04:05.000"), l.waited(), seq, l.err)
+		} else {
+			t.Logf("the append's own record: it had not returned at %s", time.Now().UTC().Format("15:04:05.000"))
+		}
+	})
 	f.witness.Slowly(func() {
 		landed := make(chan landing, 1)
-		go func() { landed <- appendThroughDoor(app, "exp_past_the_bound") }()
+		go func() {
+			stamp(&appendStarted)
+			l := appendThroughDoor(app, "exp_past_the_bound")
+			own.Store(&l)
+			landed <- l
+		}()
 		// The witness answers only once the append is through.
 		select {
 		case l := <-landed:
 			through <- l
 		case <-time.After(appendPauseBound + 10*time.Second):
+			stamp(&gaveUp)
 		}
 	})
 	bookmarked, sealedBefore := app.ledger.LastSeq(), app.ledger.SealedSeq()
+	stamp(&anchorStarted)
 	err := app.anchorer.CheckAndAnchor()
+	stamp(&anchorReturned)
 	f.witness.Slowly(nil)
 	if err != nil {
 		t.Fatalf("anchor: %v", err)

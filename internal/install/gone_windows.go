@@ -29,7 +29,9 @@ func MachineGone() error {
 	if err != nil {
 		return err
 	}
-	if _, err := schtasks("/Query", "/TN", name); err == nil {
+	if listed, err := taskListed(name); err != nil {
+		return fmt.Errorf("the machine service's task %s: %w", name, err)
+	} else if listed {
 		return fmt.Errorf("the machine service's task %s is still registered", name)
 	}
 	dir, err := MachineDir()

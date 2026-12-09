@@ -9,9 +9,7 @@ import (
 // A TYPED MESSAGE REFUSED WHILE A TURN RUNS IS ANSWERED UNDER ITS OWN
 // REQUEST. Every frame its refusal sends the page that typed it (the
 // receipt, the refusal's reason, the admission's answer) carries the
-// message's request id, so the page shows it beside the message; a frame
-// with no id is read as the running turn's own error, and ends the
-// thinking state of a turn that is still working.
+// message's request id so the page can show the refusal beside that message.
 func TestARefusedTypedMessageIsAnsweredUnderItsRequest(t *testing.T) {
 	h := &WSHandler{
 		AdmitChat: func(context.Context, string) (bool, error) {
@@ -33,7 +31,7 @@ func TestARefusedTypedMessageIsAnsweredUnderItsRequest(t *testing.T) {
 		switch m.Type {
 		case "error", "chat_ack", "chat_receipt", "request_error":
 			if m.RequestID != "typed-1" {
-				t.Fatalf("A REFUSED TYPED MESSAGE WAS ANSWERED WITH NO REQUEST: type=%q id=%q %q; the page reads it as the running turn's error", m.Type, m.RequestID, m.Message)
+				t.Fatalf("A REFUSED TYPED MESSAGE WAS ANSWERED WITH NO REQUEST: type=%q id=%q %q; the page cannot match it to the refused message", m.Type, m.RequestID, m.Message)
 			}
 			seen[m.Type] = true
 		case "response":

@@ -39,12 +39,12 @@ func kvPutGuest() []byte {
 func runRoundtrip(t *testing.T, id string, descriptor []byte) string {
 	t.Helper()
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
+	reg := newRegistry(t)
+	pkg := effectsPkg(t, id, descriptor, kvPutGuest(), []string{"ring4.kv"})
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := newRegistry(t)
-	pkg := effectsPkg(t, id, descriptor, kvPutGuest(), []string{"ring4.kv"})
 	ap, err := Activate(context.Background(), pkg, reg, &Options{Broker: h})
 	if err != nil {
 		t.Fatalf("Activate: %v", err)

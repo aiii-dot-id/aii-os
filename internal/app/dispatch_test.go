@@ -40,10 +40,6 @@ func TestDispatchRoutesEveryAdvertisedVerb(t *testing.T) {
 	}
 	defer stopApp(t, app)
 
-	// Minimal valid args per advertised verb. A NEW function-calling
-	// verb must add its probe here — the loop below fails loudly on a
-	// verb it has no args for, keeping this test aligned with the
-	// registry instead of silently skipping.
 	probes := map[string]string{
 		"note":   `{"content": "dispatch probe"}`,
 		"recall": `{"query": "probe"}`,
@@ -76,7 +72,6 @@ func TestDispatchRoutesEveryAdvertisedVerb(t *testing.T) {
 		}
 	}
 
-	// A name in NEITHER surface still gets the honest registry error.
 	var tc llm.ToolCall
 	tc.Function.Name = "no_such_tool"
 	tc.Function.Arguments = `{}`
@@ -86,11 +81,60 @@ func TestDispatchRoutesEveryAdvertisedVerb(t *testing.T) {
 	}
 }
 
-// dispatchApp is the shared birth-and-boot harness the inline tests use,
-// extracted so seam tests stop re-deriving it.
 func dispatchApp(t *testing.T) (*App, string) {
 	t.Helper()
 	dir := t.TempDir()
+	return dispatchAppIn(t, dir, dir)
+}
+
+func dispatchShippedApp(t *testing.T) (*App, string) {
+	t.Helper()
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ConfigDirName)
+	dataDir := filepath.Join(home, "data")
+	for _, d := range []string{cfgDir, dataDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(cfgDir, ConfigFileName)
+	if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := genesistest.NewRoot(t).Birth(t, genesis.BirthConfig{
+		Name:       "SeamTest",
+		KeyPath:    filepath.Join(dataDir, "identity.sec"),
+		LedgerPath: filepath.Join(dataDir, "ledger.jsonl"),
+		DBPath:     filepath.Join(dataDir, "aii.db"),
+	})
+	result.Ledger.Close()
+	cfg := &Config{
+		Identity: IdentityConfig{
+			KeyPath:    filepath.Join(dataDir, "identity.sec"),
+			LedgerPath: filepath.Join(dataDir, "ledger.jsonl"),
+			DBPath:     filepath.Join(dataDir, "aii.db"),
+		},
+		LLM:        withTestProvider(t, cfgDir, "test", "https://x", "m", "sk-x"),
+		SourcePath: cfgPath,
+		Dashboard:  DashboardConfig{Port: 0},
+		Tools:      ToolsConfig{CWD: home},
+		Agency:     defaultConfig().Agency,
+	}
+	app := New(cfg)
+	if err := startLiveForTest(app); err != nil {
+		t.Fatalf("startLive: %v", err)
+	}
+	return app, home
+}
+
+func dispatchPrivateApp(t *testing.T) (*App, string) {
+	t.Helper()
+	home, dir := privateFixtureHome(t)
+	return dispatchAppIn(t, home, dir)
+}
+
+func dispatchAppIn(t *testing.T, home, dir string) (*App, string) {
+	t.Helper()
 	result := genesistest.NewRoot(t).Birth(t, genesis.BirthConfig{
 		Name:       "SeamTest",
 		KeyPath:    filepath.Join(dir, "identity.sec"),
@@ -102,8 +146,8 @@ func dispatchApp(t *testing.T) (*App, string) {
 		Identity: IdentityConfig{KeyPath: filepath.Join(dir, "identity.sec"),
 			LedgerPath: filepath.Join(dir, "ledger.jsonl"), DBPath: filepath.Join(dir, "aii.db"),
 		},
-		LLM:        withTestProvider(t, dir, "test", "https://x", "m", "sk-x"),
-		SourcePath: filepath.Join(dir, "config.json"),
+		LLM:        withTestProvider(t, home, "test", "https://x", "m", "sk-x"),
+		SourcePath: filepath.Join(home, "config.json"),
 		Dashboard:  DashboardConfig{Port: 0},
 		Tools:      ToolsConfig{CWD: dir},
 		Agency:     defaultConfig().Agency,

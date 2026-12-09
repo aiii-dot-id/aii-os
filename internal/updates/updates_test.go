@@ -259,32 +259,24 @@ func TestAHandRepairedBinaryIsNotClobbered(t *testing.T) {
 	}
 }
 
-// A backup left by a build from before the tombstone existed cannot be
-// judged on its first sighting: adopt it (hash it, count one attempt)
-// and decide on the next boot with real information — instead of the
-// old behavior, which was to roll back immediately and revert every
-// update on its first boot.
-func TestALegacyBackupIsAdoptedThenJudged(t *testing.T) {
+// A recordless previous image is kept for the operator. Repeated starts
+// cannot manufacture independent authority by hashing the backup itself.
+func TestARecordlessLegacyBackupNeverArmsRollback(t *testing.T) {
 	dir := t.TempDir()
-	exePath := filepath.Join(dir, "aii")
+	exe := filepath.Join(dir, "aii")
 	writeFile(t, dir, "aii", "current binary")
-	writeFile(t, dir, "aii.previous", "legacy backup")
-	// No marker, no tombstone: exactly what an old-build swap leaves.
-
-	if rolled := checkRollbackAt(dir, exePath); rolled != "" {
-		t.Fatalf("a legacy backup was restored on first sighting: %q", rolled)
+	writeFile(t, dir, previousFile, "legacy backup")
+	for range 2 {
+		if rolled := checkRollbackAt(dir, exe); rolled != "" || rollbackArmedAt(dir, exe) {
+			t.Fatalf("recordless legacy rollback: %q", rolled)
+		}
+		assertApplyFile(t, exe, "current binary")
 	}
-	if got, _ := os.ReadFile(exePath); string(got) != "current binary" {
-		t.Fatalf("first sighting changed the binary: %q", got)
+	paths, err := filepath.Glob(filepath.Join(dir, "retired-update-*", previousFile))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("retained backup: %v %v", paths, err)
 	}
-	// Still no marker on the next boot → now it is a failed update.
-	rolled := checkRollbackAt(dir, exePath)
-	if rolled == "" {
-		t.Fatal("the adopted legacy backup was never used")
-	}
-	if got, _ := os.ReadFile(exePath); string(got) != "legacy backup" {
-		t.Fatalf("after legacy rollback the binary is %q", got)
-	}
+	assertApplyFile(t, paths[0], "legacy backup")
 }
 
 func TestALegacyBackupIsNotRestoredIntoABundle(t *testing.T) {
@@ -306,9 +298,11 @@ func TestALegacyBackupIsNotRestoredIntoABundle(t *testing.T) {
 	if got, _ := os.ReadFile(exe); string(got) != "sealed" {
 		t.Fatalf("the executable inside the bundle was overwritten: %q", got)
 	}
-	if !fileExists(data, previousFile) {
-		t.Fatal("the backup must be kept for the next healthy boot to retire")
+	paths, err := filepath.Glob(filepath.Join(data, "retired-update-*", previousFile))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("bare backup not set aside: %v, %v", paths, err)
 	}
+	assertApplyFile(t, paths[0], "legacy backup")
 }
 
 func TestRollbackToUnwritableTargetFails(t *testing.T) {
@@ -318,7 +312,7 @@ func TestRollbackToUnwritableTargetFails(t *testing.T) {
 	exePath := filepath.Join(dir, "gone", "aii")
 	writeFile(t, dir, "aii.previous", "fake old binary")
 	pend := updatePending{Attempts: 1, BackupSHA256: sha256hex([]byte("fake old binary"))}
-	r := recovery{dataDir: dir, backup: filepath.Join(dir, previousFile), record: filepath.Join(dir, pendingFile), tgt: targetAt(exePath), legacy: true}
+	r := recovery{dataDir: dir, backup: filepath.Join(dir, previousFile), record: filepath.Join(dir, pendingFile), tgt: targetAt(exePath)}
 	if result := r.rollback(pend); result != "" {
 		t.Errorf("rollback to an unwritable target should return empty, got %q", result)
 	}

@@ -1,5 +1,6 @@
 import { page } from '../../../sections.js';
 import { esc, fill } from '../../../util.js';
+import { morphHTML } from '../../../dom.js';
 import { nameOf } from './forms.js';
 import W from '../../../strings/settings-technical-forms.js';
 
@@ -14,5 +15,5 @@ export function drawLayout(root) {
       '<h4 class="technical-form__label">' + esc(L.sections) + '</h4><ul class="technical-form__list" data-layout-sections>' +
       (page.sectionsList || []).map(s => '<li class="technical-form__row" data-layout-section="' + esc(s.id) + '"><span class="technical-form__row-title">' + esc(fill(L.sectionRow, { id: s.id, slot: s.slot })) + '</span>' + (s.built_in ? '<span class="technical-form__hint">' + esc(L.builtIn) + '</span>' : '') + '</li>').join('') + '</ul></section>'
       : '<p class="technical-form__fact" data-layout-slots>' + esc(L.noneSet) + '</p>') + '</div>';
-  if (root.technicalDrawn !== html) { root.technicalDrawn = html; root.innerHTML = html; }
+  if (root.technicalDrawn !== html) { root.technicalDrawn = html; morphHTML(root, html); }
 }

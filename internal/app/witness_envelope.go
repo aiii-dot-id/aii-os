@@ -85,8 +85,12 @@ const witnessEnrolmentAdoptedSaid = "The witness at %s already held this identit
 
 func (a *App) tellWitnessRefusalStands(url string, ce *witness.ConflictError, why string, now time.Time) {
 	id, said := "witness_key_enrolled_", fmt.Sprintf(witnessKeyEnrolledSaid, url)+why+". "+ce.Error()
-	if ce.IsContextRequired() {
+	switch {
+	case ce.IsContextRequired():
 		id, said = "witness_context_required_", fmt.Sprintf(witnessContextRequiredSaid, url)+ce.Error()
+	case why == witness.LaterRecordHeld:
+
+		id, said = "witness_later_record_", witness.LaterRecordHeld+" The identity keeps running. The detail: "+ce.Error()
 	}
 	id += now.UTC().Format("20060102")
 	if told, lerr := a.store.OutboxIDsUnder(id); lerr == nil && slices.Contains(told, id) {

@@ -27,10 +27,17 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/ring"
 )
 
+func (a *App) fetchFoundingArtifacts(cfg Config) *genesis.StatusError {
+	limited, _ := a.foundingArtifacts.fetchMissing(a.lifetime(), cfg)
+	return limited
+}
+
+func (a *App) foundingReport(limited *genesis.StatusError) string {
+	return a.currentFounding().report(limited, false)
+}
+
 func firstbootApp(t *testing.T, dir string) *App {
-	// Pre-birth surface: the genesis path validates the FORM fields
-	// (endpoint/model/key travel raw on the request); the config LLM
-	// pointer stays empty — it is written by a successful birth.
+
 	a := New(&Config{
 		Identity:   IdentityConfig{KeyPath: dir + "/id.sec", LedgerPath: dir + "/ledger.jsonl", DBPath: dir + "/aii.db"},
 		Dashboard:  DashboardConfig{Port: 0},
@@ -66,8 +73,6 @@ func fetchVerifiedBootstrap(t *testing.T, root *genesistest.Root) (*genesis.Gene
 	return client, result.Content
 }
 
-// birthApp is an App at the Birth click: the founding artifacts verified
-// and staged, and entry its one stored provider.
 func birthApp(t *testing.T, entry providerEntry) *App {
 	t.Helper()
 	root := genesistest.NewRoot(t)
@@ -91,7 +96,7 @@ func birthApp(t *testing.T, entry providerEntry) *App {
 
 func TestBirthRefusedWithoutVerifiedBootstrap(t *testing.T) {
 	a := firstbootApp(t, t.TempDir())
-	// bootstrapText empty: steps 3-4 never completed.
+
 	_, err := a.handleGenesis(context.Background(), &dashboard.GenesisRequest{Provider: "Local"})
 	if err == nil || !strings.Contains(err.Error(), "bootstrap") {
 		t.Fatalf("a birth without the verified bootstrap packet must refuse naming bootstrap, got: %v", err)
@@ -102,10 +107,7 @@ func TestBirthValidatesProviderFirst(t *testing.T) {
 	a := firstbootApp(t, t.TempDir())
 	root := genesistest.NewRoot(t)
 	a.genesisClient, a.bootstrapText = fetchVerifiedBootstrap(t, root)
-	// With the artifacts staged, the Birth click runs the operator's
-	// four steps IN ORDER — and step 1 (provider validation) fires
-	// first: the unreachable endpoint refuses before anything is
-	// minted, proving the artifact gates cleared and validation leads.
+
 	_, err := a.handleGenesis(context.Background(), &dashboard.GenesisRequest{
 		Endpoint: "http://127.0.0.1:1", Model: "m", APIKey: "k",
 	})
@@ -127,8 +129,7 @@ func TestBirthReusesFirstbootDashboardWithAllLiveSinks(t *testing.T) {
 
 func testBirthLiveDashboard(t *testing.T, existingDashboard bool) {
 	t.Helper()
-	// The prompt is whatever the platform's own signed packet carries —
-	// there is no fixture to pin it to any more.
+
 	bootstrap := genesistest.NewRoot(t).BootstrapPrompt(t)
 
 	prompt := make(chan string, 1)
@@ -176,14 +177,14 @@ func testBirthLiveDashboard(t *testing.T, existingDashboard bool) {
 	if greeting != "Hello, I am Mira." || !a.live.Load() || a.ledger == nil {
 		t.Fatalf("birth did not reach live unchanged: greeting=%q live=%t ledger=%v", greeting, a.live.Load(), a.ledger != nil)
 	}
-	if got := a.store.IdentityName(); got != "Mira" {
-		t.Fatalf("name minted from the founding reply: got %q, want %q", got, "Mira")
+
+	if got, ok := a.store.IdentityName(); !ok || got != "" {
+		t.Fatalf("a name was read from the founding reply into the record: %q (read %v)", got, ok)
 	}
 	if a.ledger.LastSeq() != 1 {
 		t.Fatalf("birth minted %d events, want only ring0.genesis", a.ledger.LastSeq())
 	}
-	// The birth record names the model that gave the founding reply, as
-	// the provider named it, not the alias the operator chose.
+
 	events, err := ledger.ReadAll(a.configSnapshot().Identity.LedgerPath)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("birth record = %d events, %v", len(events), err)
@@ -226,15 +227,13 @@ func TestBootstrapNotFetchedWithoutVerifiedRing0(t *testing.T) {
 	}))
 	defer bootstrapSrv.Close()
 
-	// A genesis endpoint the shipped client cannot verify — the live
-	// failure reproduced without naming a payload schema.
 	genesisSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"not":"a signed bundle"}`))
 	}))
 	defer genesisSrv.Close()
 
 	a := firstbootApp(t, t.TempDir())
-	a.ring0Content = "" // the fixture presets it; this fetch must decide
+	a.ring0Content = ""
 	a.genesisClient = genesis.NewClient(genesisSrv.URL, "http://127.0.0.1:1", bootstrapSrv.URL)
 
 	a.fetchFoundingArtifacts(Config{})
@@ -249,32 +248,16 @@ func TestBootstrapNotFetchedWithoutVerifiedRing0(t *testing.T) {
 	}
 }
 
-// foundingFakes stands in for the platform's genesis and bootstrap servers
-// with the live artifacts' own bytes, and behaves as the platform does
-// where it matters here: genesis binds each token it mints to the address
-// that fetched Ring 0, and the bootstrap server serves the packet to that
-// address alone, answering any other 402 "not valid for this client".
-//
-// The fake needs no memory for that: a token is "token-N@" and the address
-// it is bound to.
-//
-// Both are reached under one name, founding.test, which has an address of
-// each loopback family; the name is resolved in the transport the genesis
-// client dials with, which is the transport a client pinned to one family
-// copies. So a pinned dial is a real connection over that family, and the
-// fake reads the family from the connection's own remote address.
 type foundingFakes struct {
 	foundingRig
 	ring0Fetches, packetAsks, bootstrapAsks atomic.Int64
-	ipv4Dials                               atomic.Int64 // dials of founding.test pinned to IPv4
-	seen                                    chan string  // "ring0 ::1", "packet 127.0.0.1", … in the order asked
-	waits                                   []int        // the backoff asked for before each re-staging
+	ipv4Dials                               atomic.Int64
+	seen                                    chan string
+	waits                                   []int
 	genesisPort, bootstrapPort              string
 	app                                     *App
 }
 
-// asked is every Ring 0 fetch and packet request so far, with the address
-// each came from.
 func (f *foundingFakes) asked() (seen []string) {
 	for {
 		select {
@@ -286,29 +269,24 @@ func (f *foundingFakes) asked() (seen []string) {
 	}
 }
 
-// foundingRig is what one test changes about the fakes and the machine.
 type foundingRig struct {
-	split       bool                                   // an unpinned dial reaches genesis over IPv6 and the bootstrap server over IPv4
-	noIPv4      bool                                   // founding.test has no IPv4 address, and nothing listens on one
-	genesisIPv6 bool                                   // genesis listens on IPv6 alone, though its name has an IPv4 address
-	bind        func(fetch int64, from string) string  // the address a token is bound to; nil: the one that fetched Ring 0
-	ring0       func(fetch int64) int                  // the status a Ring 0 fetch is refused with; nil or 0: served
-	retryAfter  string                                 // the Retry-After of a refused Ring 0 fetch
-	bootstrap   func(path, token string) (int, string) // a refusal of the bootstrap server's own; nil or 0: the platform's rule
+	split       bool
+	noIPv4      bool
+	genesisIPv6 bool
+	bind        func(fetch int64, from string) string
+	ring0       func(fetch int64) int
+	retryAfter  string
+	bootstrap   func(path, token string) (int, string)
 }
 
 const (
 	foundingHost  = "founding.test"
 	tokenRefusal  = `{"error":"Genesis token not valid for this client — download from genesis.aiii.id first"}`
-	elsewhere     = "192.0.2.1" // an address no request here comes from
+	elsewhere     = "192.0.2.1"
 	ring0Limit    = "the genesis server's hourly limit on Ring 0 downloads for this address has answered (HTTP 429)"
 	limitedReport = "No identity can be born in this run: " + ring0Limit
 )
 
-// listenLoopback serves h on one port of the IPv6 loopback and, with ipv4,
-// of the IPv4 loopback too. A machine without an IPv6 loopback FAILS the
-// test: the fault these tests exist for is a machine with both families,
-// and a skip would hide exactly that case.
 func listenLoopback(t *testing.T, h http.Handler, ipv4 bool) (port string) {
 	t.Helper()
 	for range 20 {
@@ -319,12 +297,12 @@ func listenLoopback(t *testing.T, h http.Handler, ipv4 bool) (port string) {
 		_, port, _ = net.SplitHostPort(six.Addr().String())
 		four, err := net.Listen("tcp4", "127.0.0.1:"+port)
 		if err != nil {
-			six.Close() // the port is taken on IPv4: another
+			six.Close()
 			continue
 		}
 		listeners := []net.Listener{six, four}
 		if !ipv4 {
-			four.Close() // it was free a moment ago: a dial there is refused
+			four.Close()
 			listeners = listeners[:1]
 		}
 		for _, l := range listeners {
@@ -404,7 +382,7 @@ func newFoundingFakes(t *testing.T, rig foundingRig) *foundingFakes {
 	t.Cleanup(genesis.SetFetchBackoffForTest(time.Millisecond))
 
 	f.app = firstbootApp(t, t.TempDir())
-	f.app.ring0Content, f.app.ring5Content = "", "" // the fixture presets them; this fetch must decide
+	f.app.ring0Content, f.app.ring5Content = "", ""
 	f.app.genesisClient = genesis.NewClient("http://"+net.JoinHostPort(foundingHost, f.genesisPort), genesistest.Ring5Server(t), "http://"+net.JoinHostPort(foundingHost, f.bootstrapPort))
 	transport := &http.Transport{DialContext: f.dial}
 	t.Cleanup(transport.CloseIdleConnections)
@@ -412,11 +390,6 @@ func newFoundingFakes(t *testing.T, rig foundingRig) *foundingFakes {
 	return f
 }
 
-// dial resolves founding.test as this rig's machine would and connects for
-// real. A pinned dial names its family and gets that family's address,
-// or, where the name has none, the dialer's own refusal of an address of
-// the other family. An unpinned dial takes IPv4, except where the rig
-// splits the two servers across the families or has no IPv4 at all.
 func (f *foundingFakes) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, _ := net.SplitHostPort(addr)
 	if host == foundingHost {
@@ -431,9 +404,6 @@ func (f *foundingFakes) dial(ctx context.Context, network, addr string) (net.Con
 	return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(host, port))
 }
 
-// boundElsewhere binds the token of the named Ring 0 fetches, or of every
-// fetch when none is named, to an address no request comes from, as a
-// token fetched over the other family is bound.
 func boundElsewhere(fetches ...int64) func(fetch int64, from string) string {
 	return func(fetch int64, from string) string {
 		if len(fetches) == 0 || slices.Contains(fetches, fetch) {
@@ -443,7 +413,7 @@ func boundElsewhere(fetches ...int64) func(fetch int64, from string) string {
 	}
 }
 
-func TestFoundingFetchStagesThePairAgainOverOneFamilyWhenTheTokenIsRefused(t *testing.T) {
+func TestFoundingFetchAsksForThePacketFromTheAddressRing0CameFrom(t *testing.T) {
 	logs := logsink.CaptureForTest(t)
 	f := newFoundingFakes(t, foundingRig{split: true})
 	limited := f.app.fetchFoundingArtifacts(Config{})
@@ -451,7 +421,26 @@ func TestFoundingFetchStagesThePairAgainOverOneFamilyWhenTheTokenIsRefused(t *te
 	if f.app.bootstrapText != genesistest.NewRoot(t).BootstrapPrompt(t) {
 		t.Fatalf("the packet was not stored:\n%s", logs)
 	}
-	if seen, want := f.asked(), []string{"ring0 ::1", "packet 127.0.0.1", "ring0 127.0.0.1", "packet 127.0.0.1"}; !slices.Equal(seen, want) {
+	if seen, want := f.asked(), []string{"ring0 ::1", "packet ::1"}; !slices.Equal(seen, want) {
+		t.Fatalf("the servers were asked %v, want %v: the packet leaves from the address Ring 0 came over", seen, want)
+	}
+	if len(f.waits) != 0 || logs.Contains("refused the genesis token") || logs.Contains("again over IPv4 alone") {
+		t.Fatalf("the pair was staged again (backoffs %v):\n%s", f.waits, logs)
+	}
+	if report := f.app.foundingReport(limited); !strings.HasSuffix(report, "Bootstrap packet: verified ✓\nOpen the dashboard to create a new identity.\n") {
+		t.Fatalf("the console does not say the packet verified:\n%s", report)
+	}
+}
+
+func TestFoundingFetchStagesThePairAgainOverOneFamilyWhenTheTokenIsRefused(t *testing.T) {
+	logs := logsink.CaptureForTest(t)
+	f := newFoundingFakes(t, foundingRig{bind: boundElsewhere(1)})
+	limited := f.app.fetchFoundingArtifacts(Config{})
+
+	if f.app.bootstrapText != genesistest.NewRoot(t).BootstrapPrompt(t) {
+		t.Fatalf("the packet was not stored:\n%s", logs)
+	}
+	if seen, want := f.asked(), []string{"ring0 127.0.0.1", "packet 127.0.0.1", "ring0 127.0.0.1", "packet 127.0.0.1"}; !slices.Equal(seen, want) {
 		t.Fatalf("the servers were asked %v, want %v: the second staging reaches both over IPv4", seen, want)
 	}
 	if !slices.Equal(f.waits, []int{1}) {
@@ -465,19 +454,15 @@ func TestFoundingFetchStagesThePairAgainOverOneFamilyWhenTheTokenIsRefused(t *te
 	}
 }
 
-// IPv4 CANNOT REACH ONE OF THE HOSTS, so the staging over IPv4 fails as a
-// transport error does, with the client's own retries inside it, and the
-// pair is staged over IPv6. A host that does not answer is not a refusal
-// and is not reported as one.
 func TestFoundingFetchMovesToIPv6WhenIPv4CannotReachAHost(t *testing.T) {
 	logs := logsink.CaptureForTest(t)
-	f := newFoundingFakes(t, foundingRig{split: true, genesisIPv6: true})
+	f := newFoundingFakes(t, foundingRig{split: true, genesisIPv6: true, bind: boundElsewhere(1)})
 	f.app.fetchFoundingArtifacts(Config{})
 
 	if f.app.bootstrapText == "" {
 		t.Fatalf("the packet was not stored:\n%s", logs)
 	}
-	if seen, want := f.asked(), []string{"ring0 ::1", "packet 127.0.0.1", "ring0 ::1", "packet ::1"}; !slices.Equal(seen, want) {
+	if seen, want := f.asked(), []string{"ring0 ::1", "packet ::1", "ring0 ::1", "packet ::1"}; !slices.Equal(seen, want) {
 		t.Fatalf("the servers were asked %v, want %v: the third staging reaches both over IPv6", seen, want)
 	}
 	if got := f.ipv4Dials.Load(); got != 3 {
@@ -488,12 +473,6 @@ func TestFoundingFetchMovesToIPv6WhenIPv4CannotReachAHost(t *testing.T) {
 	}
 }
 
-// A MACHINE WITH ONE FAMILY IS NOT REFUSED BY THE OTHER, AND DOES NOT WAIT
-// ON IT. Where the host has no address of the pinned family (or the
-// network is unreachable) the dial has its answer at once: one dial, no
-// backoff, nothing asked of the servers, and the log says the pair could
-// not be fetched over that family, never that the token was refused over
-// it. The staging still counts toward the three.
 func TestFoundingFetchPassesOverAFamilyTheMachineDoesNotHave(t *testing.T) {
 	logs := logsink.CaptureForTest(t)
 	f := newFoundingFakes(t, foundingRig{noIPv4: true, bind: boundElsewhere(1)})
@@ -519,9 +498,6 @@ func TestFoundingFetchPassesOverAFamilyTheMachineDoesNotHave(t *testing.T) {
 	}
 }
 
-// A SERVER THAT REFUSES THE TOKEN OVER EVERY PATH IS ASKED THREE TIMES AND
-// NO MORE, and the start says what it is left with: no packet, a birth
-// that refuses naming bootstrap, and a console that does not offer one.
 func TestFoundingFetchStopsAfterThreeRefusedTokens(t *testing.T) {
 	logs := logsink.CaptureForTest(t)
 	f := newFoundingFakes(t, foundingRig{bind: boundElsewhere()})
@@ -588,12 +564,6 @@ func TestThereIsNoBirthWhenTheFoundingServersAreNotReached(t *testing.T) {
 	}
 }
 
-// EVERY RING 0 DOWNLOAD SPENDS AN ALLOWANCE. The genesis server limits
-// them per client address per hour and answers 429 with Retry-After; a
-// start that meets the limit asks nothing more, and says so in the log
-// and on the console with the wait the server named, because starting
-// again at once would only spend more of it. Decided by the typed status,
-// never the body.
 func TestFoundingFetchStopsAtTheGenesisServersRateLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name, retryAfter, wait       string
@@ -627,12 +597,6 @@ func TestFoundingFetchStopsAtTheGenesisServersRateLimit(t *testing.T) {
 	}
 }
 
-// EVERY OTHER FAILURE IS AN ANSWER, AS IT WAS. Only the token's refusal of
-// the packet stages the pair again: a missing packet, a refused
-// credential, a packet that does not verify and a refused key chain are
-// each asked once, and a Ring 0 that cannot be fetched again ends it.
-// None of them is the genesis server's rate limit, which is a 429 for
-// Ring 0 and nothing else.
 func TestFoundingFetchStagesNothingAgainForAnyOtherFailure(t *testing.T) {
 	packet := func(status int, body string) func(string, string) (int, string) {
 		return func(path, _ string) (int, string) {
@@ -682,9 +646,6 @@ func TestFoundingFetchStagesNothingAgainForAnyOtherFailure(t *testing.T) {
 	}
 }
 
-// foundingProvider is a local provider at the Birth click: it lists one
-// model, keeps every inference request's messages in the order they came,
-// and answers each as refuse says: a status and a body, or 0 to reply.
 type foundingProvider struct {
 	mu       sync.Mutex
 	requests [][]llm.Message
@@ -721,8 +682,6 @@ func newFoundingProvider(t *testing.T, apiType string, refuse func(messages []ll
 	return p
 }
 
-// foundingReason is the transcript reason the born identity's first words
-// were recorded with.
 func (p *foundingProvider) foundingReason(t *testing.T) string {
 	t.Helper()
 	page, err := p.app.QueryInteractions(t.Context(), interaction.Query{Version: 1, Source: "recorded"})
@@ -732,7 +691,6 @@ func (p *foundingProvider) foundingReason(t *testing.T) string {
 	return page.Rows[0].Details.Reason
 }
 
-// minted reports whether anything of an identity was written.
 func (p *foundingProvider) minted() bool {
 	id := p.app.configSnapshot().Identity
 	return fileExists(id.KeyPath) || fileExists(id.LedgerPath) || fileExists(id.DBPath)
@@ -740,8 +698,6 @@ func (p *foundingProvider) minted() bool {
 
 const noUserQuery = `{"error":{"message":"Chat template error: No user query found in messages.","type":"invalid_request_error"}}`
 
-// refusesSystemOnly answers as the local model did: a conversation holding
-// no user message is refused with status, and anything else is answered.
 func refusesSystemOnly(status int) func([]llm.Message) (int, string) {
 	return func(messages []llm.Message) (int, string) {
 		if slices.ContainsFunc(messages, func(m llm.Message) bool { return m.Role == "user" }) {
@@ -760,8 +716,7 @@ func TestBirthSendsARefusedSystemPromptAsTheOnlyUserMessage(t *testing.T) {
 			if err != nil || greeting != "Hello." {
 				t.Fatalf("a provider that refuses a conversation with no user message must still be born on: %q %v", greeting, err)
 			}
-			// The stream ladder asks a refused request on each of its three
-			// rungs; the user message is then answered on the first.
+
 			if len(p.requests) != 4 {
 				t.Fatalf("the provider saw %d founding requests, want 4 (the system message on three rungs, the user message once)", len(p.requests))
 			}
@@ -801,10 +756,6 @@ func TestBirthSendsTheFoundingPromptAsTheOnlySystemMessageFirst(t *testing.T) {
 	}
 }
 
-// ONLY A REFUSED REQUEST SHAPE IS SENT AGAIN, AND ONLY ON THE DIALECT THAT
-// SENT A SYSTEM MESSAGE. A refused credential is not a refused shape,
-// whatever status it arrives under; and the Anthropic dialect already
-// sent the prompt as the sole user message, so its 400 is its answer.
 func TestBirthDoesNotSendTheFoundingPromptAgainForAnyOtherRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name, apiType, body string
@@ -833,8 +784,6 @@ func TestBirthDoesNotSendTheFoundingPromptAgainForAnyOtherRefusal(t *testing.T) 
 	}
 }
 
-// A PROVIDER THAT REFUSES BOTH SHAPES IS NOT BORN ON, and the operator
-// reads the cause: the first refusal, with the second beside it.
 func TestBirthRefusedInBothShapesReportsTheFirstRefusal(t *testing.T) {
 	p := newFoundingProvider(t, "openai", func(messages []llm.Message) (int, string) {
 		if messages[0].Role == "user" {
@@ -850,7 +799,7 @@ func TestBirthRefusedInBothShapesReportsTheFirstRefusal(t *testing.T) {
 	if first, second := strings.Index(err.Error(), "No user query found"), strings.Index(err.Error(), "the second refusal"); first < 0 || second < first {
 		t.Fatalf("the operator must read the first refusal, then the second: %v", err)
 	}
-	// Each shape on each of the ladder's three rungs, and no more.
+
 	if len(p.requests) != 6 {
 		t.Fatalf("the provider saw %d founding requests, want 6", len(p.requests))
 	}

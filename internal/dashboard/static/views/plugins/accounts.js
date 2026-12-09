@@ -34,6 +34,7 @@ const button = (cls, attr, words) => '<button class="c-button' + cls + '" ' + at
 export function profilesHTML(pl) {
   const profiles = (pl && pl.auth_profiles) || [];
   const providers = (pl && pl.providers) || [];
+  const provErr = (pl && pl.providers_error) || '';
   const titles = new Map(((pl && pl.installed) || []).map(p => [p.id, p.title || p.id]));
   const rows = profiles.map(p => {
     const name = esc(p.name);
@@ -50,6 +51,7 @@ export function profilesHTML(pl) {
     const pending = p.signin && p.signin.status === 'pending';
     return '<li class="permissions__row" data-profile="' + name + '"><span class="permissions__words"><b>' + name + '</b>' +
       '<span class="permissions__soft">' + esc((STATE[p.state] || p.state) + ' · ' + used) + '</span>' +
+      (p.error ? '<span class="permissions__soft" data-profile-error="' + name + '">' + esc(p.error) + '</span>' : '') +
       (p.revocation ? '<span class="permissions__soft" data-profile-revocation="' + name + '">' + esc(p.revocation) + '</span>' : '') +
       (p.borrowed ? '<span class="permissions__soft" data-profile-borrowed="' + name + '">' + esc(p.borrowed) + '</span>' : '') +
       '<details class="permissions__hint"><summary>Details</summary>' + esc(facts.join(' · ')) + '</details></span>' +
@@ -61,9 +63,13 @@ export function profilesHTML(pl) {
       button(' c-button--quiet', 'data-profile-delete="' + name + '"' + (p.borrowed ? ' data-profile-keeps-tokens' : ''), 'Delete') + '</div>' +
       '<div class="permissions__manage">' + signInProgress(p.signin, 'profile', p.name) + '</div></li>';
   }).join('');
+  const errBanner = provErr
+    ? '<div class="config-result err" data-accounts-providers-error role="alert">' + esc(W.providersUnreadable.replace('{reason}', provErr)) + '</div>'
+    : '';
   return '<section class="permissions__part" data-accounts-part aria-labelledby="accounts-h" aria-describedby="accounts-hint">' +
     '<h3 id="accounts-h" class="permissions__h3">Connected accounts</h3>' +
     '<p id="accounts-hint" class="permissions__hint">Accounts your plugins use. You connect each one here.</p>' +
+    errBanner +
     (rows ? '<ul class="permissions__rows">' + rows + '</ul>' : '<p class="permissions__line">No accounts yet.</p>') +
     newProfileHTML(providers) + '</section>';
 }
@@ -81,7 +87,7 @@ function newProfileHTML(providers) {
   const custom = d.provider === 'custom' ? field('Sign-in address', 'pf-auth', d.authorize_url) + field('Token address', 'pf-token', d.token_url) +
     field('Device address (optional)', 'pf-device', d.device_url) + field('Revoke address (optional)', 'pf-revoke', d.revoke_url) : '';
   const hosts = d.hosts != null ? d.hosts : (prov ? prov.hosts.join(', ') : '');
-  const asker = S.stats && S.stats.name && S.stats.name !== 'Unnamed' ? S.stats.name : 'They';
+  const asker = (S.stats && S.stats.name) || 'They';
   const choose = d.handle ? ', then choose it for ' + esc(d.title || d.handle) + ' on the plugin\'s card' : '';
   const why = d.fromCard ? '<p class="permissions__line">An account for ' + esc(d.plugin) + '. Save it and connect it' + choose + '.</p>'
     : d.connector ? '<p class="permissions__line">' + esc(asker) + ' asked to connect <b>' + esc(d.connector) + '</b>, ' + (d.scope === 'modify' ? 'to read and change' : 'to read only') + '. Save it and connect it' + choose + '.</p>' : '';

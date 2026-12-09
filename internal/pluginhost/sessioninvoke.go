@@ -12,7 +12,10 @@ import (
 
 const SessionOperationCeiling = 60 * time.Second
 
-type sessionInvoker struct{ voice func() *VoiceSession }
+type sessionInvoker struct {
+	voice   func() *VoiceSession
+	ceiling time.Duration
+}
 
 func (s sessionInvoker) Invoke(ctx context.Context, frame []byte) ([]byte, error) {
 	var req struct {
@@ -31,9 +34,14 @@ func (s sessionInvoker) Invoke(ctx context.Context, frame []byte) ([]byte, error
 	if !v.Alive() {
 		return nil, fmt.Errorf("%w: %s", ErrSessionDead, v.FaultReason())
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+	ceiling := s.ceiling
+	if ceiling <= 0 {
+		ceiling = SessionOperationCeiling
+	}
+	_, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, SessionOperationCeiling)
+		ctx, cancel = context.WithTimeout(ctx, ceiling)
 		defer cancel()
 	}
 	raw, err := v.c.ControlParams(ctx, req.Params)
@@ -44,6 +52,9 @@ func (s sessionInvoker) Invoke(ctx context.Context, frame []byte) ([]byte, error
 			return json.Marshal(map[string]any{
 				"jsonrpc": "2.0", "id": harnessRequestID, "error": json.RawMessage(refused.Err),
 			})
+		}
+		if !hasDeadline && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("pluginhost: resident session operation exceeded the fixed %s ceiling: %w", ceiling, err)
 		}
 		return nil, err
 	}

@@ -24,6 +24,8 @@ type ScheduleDecl struct {
 type ScheduleError struct {
 	PluginID string
 	Detail   string
+
+	Unattended bool
 }
 
 func (e *ScheduleError) Error() string {
@@ -31,6 +33,8 @@ func (e *ScheduleError) Error() string {
 }
 
 func (e *ScheduleError) WaitsOnPackage() bool { return true }
+
+func (e *ScheduleError) PackageFault() bool { return e.Unattended }
 
 func ParseSchedule(raw []byte, methods []string) ([]ScheduleDecl, error) {
 	var decls []ScheduleDecl
@@ -83,9 +87,9 @@ func holdScheduleToDescriptors(pluginID string, decls []ScheduleDecl, descs *des
 		desc := descs.ops[d.Operation]
 		switch {
 		case desc == nil:
-			return &ScheduleError{PluginID: pluginID, Detail: fmt.Sprintf("operation %q has no descriptor, so what it does is not declared", d.Operation)}
+			return &ScheduleError{PluginID: pluginID, Detail: fmt.Sprintf("operation %q has no descriptor, so what it does is not declared", d.Operation), Unattended: true}
 		case desc.operatorConfirms:
-			return &ScheduleError{PluginID: pluginID, Detail: fmt.Sprintf("operation %q declares operator_confirms: the host calls it on a timer, and nothing could confirm it", d.Operation)}
+			return &ScheduleError{PluginID: pluginID, Detail: fmt.Sprintf("operation %q declares operator_confirms: the host calls it on a timer, and nothing could confirm it", d.Operation), Unattended: true}
 		}
 	}
 	return nil

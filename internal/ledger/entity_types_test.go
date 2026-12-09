@@ -1,6 +1,9 @@
 package ledger
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -156,12 +159,94 @@ func TestTheEventTypesAreTheOnesTheReleasedPredecessorReplays(t *testing.T) {
 		}
 		here[et] = true
 		if !predecessor[et] {
-			t.Errorf("EVENT TYPE %q IS NOT ONE THE RELEASED PREDECESSOR (0.1.23) REPLAYS: a record holding it stops that release at its SAFE page after a rollback", et)
+			t.Errorf("EVENT TYPE %q IS NOT ONE THE RELEASED PREDECESSOR (0.2.2) REPLAYS: a record holding it stops that release at its SAFE page after a rollback", et)
 		}
 	}
 	for et := range predecessor {
 		if !here[et] {
-			t.Errorf("event type %q, which the released predecessor (0.1.23) knows, is gone from this release's vocabulary", et)
+			t.Errorf("event type %q, which the released predecessor (0.2.2) knows, is gone from this release's vocabulary", et)
+		}
+	}
+}
+
+// TestEntityTypesDocAgreesWithCanonicalRings holds docs/ENTITY_TYPES.md to the
+// GOLD ledger format (LEDGER_GOLD_FORMAT.md §1) and ledger.CanonicalRings. Every
+// event type in AllEventTypes must appear in a 5-column vocabulary table row
+// with an integer ring matching CanonicalRings — meta-layer anchors as "0 (meta)"
+// — and the doc must not carry the retired pre-GOLD "No ring." / "ring: null"
+// claims.
+func TestEntityTypesDocAgreesWithCanonicalRings(t *testing.T) {
+	docPath := filepath.Join("..", "..", "docs", "ENTITY_TYPES.md")
+	raw, err := os.ReadFile(docPath)
+	if os.IsNotExist(err) {
+		t.Skip("docs/ENTITY_TYPES.md is a private document omitted from this public tree")
+	}
+	if err != nil {
+		t.Fatalf("read %s: %v", docPath, err)
+	}
+	doc := string(raw)
+
+	for _, stale := range []string{"ring: null", "No ring."} {
+		if strings.Contains(doc, stale) {
+			t.Errorf("%s contains retired pre-GOLD claim %q (GOLD entry.ring is always integer 0-5)", docPath, stale)
+		}
+	}
+
+	known := make(map[EventType]bool, len(AllEventTypes()))
+	for _, et := range AllEventTypes() {
+		known[et] = true
+	}
+
+	seen := make(map[EventType]bool, len(known))
+	for lineno, line := range strings.Split(doc, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "|") || !strings.HasSuffix(trimmed, "|") {
+			continue
+		}
+		parts := strings.Split(trimmed[1:len(trimmed)-1], "|")
+		if len(parts) != 5 {
+			continue
+		}
+		wire := strings.TrimSpace(parts[0])
+		if !strings.HasPrefix(wire, "`") || !strings.HasSuffix(wire, "`") || len(wire) < 3 {
+			continue
+		}
+		et := EventType(wire[1 : len(wire)-1])
+		if !known[et] {
+			t.Errorf("%s:%d documents unknown event type %q", docPath, lineno+1, et)
+			continue
+		}
+		seen[et] = true
+
+		ringCell := strings.TrimSpace(parts[1])
+		numStr := strings.TrimSuffix(ringCell, " (meta)")
+		ringVal, err := strconv.Atoi(numStr)
+		if err != nil {
+			t.Errorf("%s:%d event %q has non-integer ring %q; want integer matching CanonicalRings(%q)=%v",
+				docPath, lineno+1, et, ringCell, et, CanonicalRings(et))
+			continue
+		}
+		legal := CanonicalRings(et)
+		matched := false
+		for _, r := range legal {
+			if r == ringVal {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%s:%d event %q documents ring %d (%q), not in CanonicalRings=%v",
+				docPath, lineno+1, et, ringVal, ringCell, legal)
+		}
+		if ringVal == 0 && et != EventRing0Genesis && ringCell != "0 (meta)" {
+			t.Errorf("%s:%d meta-layer event %q documents ring %q; want %q",
+				docPath, lineno+1, et, ringCell, "0 (meta)")
+		}
+	}
+
+	for _, et := range AllEventTypes() {
+		if !seen[et] {
+			t.Errorf("%s has no 5-column vocabulary row for EventType %q", docPath, et)
 		}
 	}
 }

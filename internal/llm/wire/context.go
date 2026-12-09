@@ -65,3 +65,17 @@ func InputCeiling(ctx context.Context) int {
 	n, _ := ctx.Value(inputCeilingKey{}).(int)
 	return n
 }
+
+type outputCeilingKey struct{}
+
+func WithOutputCeiling(ctx context.Context, tokens int) context.Context {
+	if tokens <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, outputCeilingKey{}, tokens)
+}
+
+func OutputCeiling(ctx context.Context) int {
+	n, _ := ctx.Value(outputCeilingKey{}).(int)
+	return n
+}

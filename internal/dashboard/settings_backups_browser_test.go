@@ -1,20 +1,7 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// SETTINGS → BACKUPS IS THE BOARD, AND DOES WHAT IT SAYS (spec step 18, the
-// board SettingsBackups), over the SHIPPED module. The heading and its
-// sentence, then What is kept, Your way back and What a restore does. The
-// newest three snapshots, then how many more and all of them on a press.
-// The way back's two buttons each open their form, which takes the focus,
-// and a form closed forgets what was typed in it; with no file checked here
-// making one is open from the start, and the page says none was checked,
-// never that none was made. What a restore does is folded until there is a
-// restore to confirm, stays as the person left it, and says the restore is
-// confirmed by typing what the page shows. The stylesheet comes when
-// Backups is first drawn, not when the module is imported.
 func TestSettingsBackupsIsTheBoardAndDoesWhatItSays(t *testing.T) {
 	page := `<!doctype html>
 <div id="settings-stack"></div>
@@ -40,6 +27,7 @@ run(async () => {
   applyBackups({ action: 'status', view: view() });
   const root = st.querySelector('[data-backups]');
   assert(root.querySelector('h2').textContent === 'Backups' && text('.backups__intro') === 'What is kept of Taylor, each copy proved to restore, and your way back if this computer is lost.', 'the heading and its sentence: ' + text('.backups__intro'));
+  assert(text('#bk-way-what') === "Your passphrase seals Taylor's identity and snapshot keys, and a successor key a later release can use if the identity key is stolen. With that file, its passphrase and one snapshot kept elsewhere, Taylor comes back on any computer.", 'what the escrow file holds: ' + text('#bk-way-what'));
   await until(() => css()?.sheet);
   assert(getComputedStyle(root).maxWidth === '820px', 'the stylesheet did not load: ' + getComputedStyle(root).maxWidth);
   const heads = [...root.querySelectorAll('h3')].map(h => h.textContent);
@@ -107,7 +95,11 @@ run(async () => {
   // WHAT A RESTORE DOES: folded, as the person leaves it, open on a plan; confirmed by what the page shows.
   const box = () => st.querySelector('details[data-card="restore"]');
   assert(!box().open && text('[data-restore-none]') === 'No restore has been made on this computer.', 'folded, and it says none was made');
-  assert(text('#bk-restore-what') === 'Restoring from a snapshot sets aside what is here now, named before you confirm. Nothing is deleted. You confirm by typing what the page shows, and AII OS restarts into the restored copy.', 'what a restore does: ' + text('#bk-restore-what'));
+  const restoreWhat = text('#bk-restore-what');
+  assert(restoreWhat.includes("sets aside this identity's live copy, named before you confirm."), 'what gets set aside: ' + restoreWhat);
+  assert(restoreWhat.includes("This machine's settings and installed plugins stay as they are."), 'settings and plugins stay: ' + restoreWhat);
+  assert(restoreWhat.includes('Nothing is deleted.'), 'nothing is deleted: ' + restoreWhat);
+  assert(restoreWhat.includes('You confirm by typing what the page shows, and AII OS restarts into the restored copy.'), 'confirm and restart: ' + restoreWhat);
   box().querySelector('summary').click();
   applyBackups({ action: 'status', view: view() });
   assert(box().open, 'opened by the person, it stays open through a redraw');
@@ -118,11 +110,59 @@ run(async () => {
   applyBackups({ action: 'restore_plan', view: view(), plan: { source: 'snapshot', name: 'ledger-0', at: daysAgo(0), restored_to: 1400, live_through: 1400, set_aside: 0, witnessed: -1, witnessed_set_aside: 0, confirm_text: 'Taylor', aside_under: '/aside' } });
   assert(box().open && text('label[for="bk-confirm"]') === 'To confirm, type: Taylor', 'a plan opens it, and asks for what the host compares: ' + text('label[for="bk-confirm"]'));
 
+  // THE SUCCESSOR KEY AND THE RECORD: the record's line and the set-aside's, each when
+  // it has something to say, and a check's own answer above them.
+  const succ = () => [...st.querySelectorAll('[data-successor]')].map(p => p.dataset.successor + ': ' + p.textContent);
+  const said = (over, want, why) => { applyBackups({ action: 'status', view: view({ successor: over }) });
+    assert(JSON.stringify(succ()) === JSON.stringify(want), why + ': ' + JSON.stringify(succ())); };
+  said({ record: 'none', set_aside: 'none' }, [], 'nothing recorded and nothing set aside says nothing');
+  said({ record: 'witnessed', set_aside: 'waiting' }, [
+    "record-witnessed: Taylor's record names a successor key from your escrow file, and the verification server has confirmed the record that names it.",
+    "aside-waiting: A successor key from an escrow file you checked is set aside. It goes into Taylor's record with the next record that can carry it and that the verification server confirms. Checking another escrow file whose key is not in the record yet replaces it."],
+    'a witnessed key in force and another waiting are both said');
+  said({ record: 'witnessed', set_aside: 'unreadable' }, [
+    "record-witnessed: Taylor's record names a successor key from your escrow file, and the verification server has confirmed the record that names it.",
+    'aside-unreadable: The successor key set aside for the record cannot be read, so it will not go into the record. Check your escrow file again.'],
+    'a witnessed key in force and an unreadable one set aside');
+  said({ record: 'recorded', set_aside: 'none' }, [
+    "record-recorded: Taylor's record names a successor key from your escrow file. The verification server has not yet confirmed the record that names it."],
+    'recorded, not yet witnessed');
+  said({ record: 'unreadable', set_aside: 'none' }, [
+    "record-unreadable: Whether Taylor's record names a successor key could not be read just now."],
+    'a record that could not be read is not said to hold none');
+  said({ record: 'unreadable', set_aside: 'unknown' }, [
+    "record-unreadable: Whether Taylor's record names a successor key could not be read just now.",
+    "aside-unknown: A successor key from an escrow file you checked is set aside. Whether Taylor's record already names it could not be read just now."],
+    'a file set aside and a record that could not be read: no recording is promised');
+  said({ record: 'witnessed', set_aside: 'none', checked: 'recorded_not_in_force' }, [
+    "checked-not-in-force: This escrow file's successor key is in Taylor's record from an earlier check, but a later escrow file's key is the one in force, and checking this file again does not change that. If you still hold that later file, nothing needs doing. If you do not, make a new escrow file and check it, and keep this older file until the new one is saved, placed with whoever holds it, and shown here as confirmed by the verification server.",
+    "record-witnessed: Taylor's record names a successor key from your escrow file, and the verification server has confirmed the record that names it."],
+    'A checked again after B: B stays in force, and the page says so');
+  said({ record: 'witnessed', set_aside: 'none', checked: 'in_force' }, [
+    "checked-in-force: This escrow file's successor key is the one Taylor's record names.",
+    "record-witnessed: Taylor's record names a successor key from your escrow file, and the verification server has confirmed the record that names it."],
+    'the checked key is the one in force');
+  said({ record: 'witnessed', set_aside: 'waiting', checked: 'not_set_aside' }, [
+    "checked-not-set-aside: This check did not set this escrow file's successor key aside. Check the file again.",
+    "record-witnessed: Taylor's record names a successor key from your escrow file, and the verification server has confirmed the record that names it.",
+    "aside-waiting: A successor key from an escrow file you checked is set aside. It goes into Taylor's record with the next record that can carry it and that the verification server confirms. Checking another escrow file whose key is not in the record yet replaces it."],
+    'a check whose key was not set aside says only what this check did, beside what is set aside');
+  said({ record: 'none', set_aside: 'none', checked: 'no_successor' }, [
+    "checked-no-successor: This escrow file holds no successor key: it was made before escrow files held one. Make a new escrow file to add one, and keep this file until the new one is saved and checked."],
+    'an escrow sealed before the successor gives the record none, and the page says what adds one');
+  S.stats = {};
+  said({ record: 'recorded', set_aside: 'waiting' }, [
+    'record-recorded: Their record names a successor key from your escrow file. The verification server has not yet confirmed the record that names it.',
+    'aside-waiting: A successor key from an escrow file you checked is set aside. It goes into their record with the next record that can carry it and that the verification server confirms. Checking another escrow file whose key is not in the record yet replaces it.'],
+    'the unnamed forms');
+  S.stats = { name: 'Taylor' };
+  applyBackups({ action: 'status', view: view() });
+
   // NOT YET NAMED: the sentences that name them say "them".
   S.stats = {};
   forgetBackupsSecrets();
   applyBackups({ action: 'status', view: view() });
-  assert(text('.backups__intro').startsWith('What is kept of them,') && text('#bk-way-what').startsWith('A sealed copy of their two keys'), 'the unnamed forms: ' + text('#bk-way-what'));
+  assert(text('.backups__intro').startsWith('What is kept of them,') && text('#bk-way-what') === 'Your passphrase seals their identity and snapshot keys, and a successor key a later release can use if the identity key is stolen. With that file, its passphrase and one snapshot kept elsewhere, they come back on any computer.', 'the unnamed forms: ' + text('#bk-way-what'));
 });
 </script>`
 	modules := map[string][]byte{}
@@ -134,16 +174,11 @@ run(async () => {
 	modules["/state.js"] = []byte(`export const S = { view: 'settings' };`)
 	modules["/util.js"] = utilStub(`export const $ = id => document.getElementById(id); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');`)
 	modules["/ws.js"] = []byte(`export const frames = []; export function send(f) { f.request_id=String(frames.length+1); frames.push(f); return f.request_id; }`)
-	// What the page would refuse a reload over, as the view says it.
+
 	modules["/overlay.js"] = []byte(`export const holders = []; export function holdReloadWhile(unsaved) { holders.push(unsaved); }`)
 	runPageInEngines(t, page, modules)
 }
 
-// BACKUPS ASKS FOR ITS STYLESHEET AGAIN AFTER A FETCH THAT FAILED, through
-// the page's one owner of sheets (shell/sheet.js, here a stand-in that holds
-// each fetch for the test to answer). The view is drawn while its sheet is
-// held: the escrow's forms must not wait on a stylesheet. A failed fetch is
-// asked for again at the next drawing, and a loaded one is not asked again.
 func TestBackupsAsksForItsStylesheetAgainAfterAFailedFetch(t *testing.T) {
 	page := `<!doctype html>
 <div id="settings-stack"></div>
@@ -181,8 +216,7 @@ run(async () => {
 	modules["/state.js"] = []byte(`export const S = { view: 'settings' };`)
 	modules["/util.js"] = utilStub(`export const $ = id => document.getElementById(id); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');`)
 	modules["/ws.js"] = []byte(`export const frames = []; export function send(f) { f.request_id=String(frames.length+1); frames.push(f); return f.request_id; }`)
-	// shell/sheet.js's contract, held for the test to answer: one fetch per
-	// sheet at a time, forgotten when it fails.
+
 	modules["/shell/sheet.js"] = []byte(`export const asks = []; const pending = new Map();
 export const sheet = href => {
   if (!pending.has(href)) pending.set(href, new Promise((done, fail) => {
@@ -194,4 +228,58 @@ export const sheet = href => {
   return pending.get(href);
 };`)
 	runPageInEngines(t, page, modules)
+}
+
+func TestTheBackupsSuccessorLinesWithNoWitness(t *testing.T) {
+	for _, c := range []struct{ name, stats, over, want string }{
+		{"the record and the set-aside, named", `{ name: 'Taylor' }`, `{ record: 'recorded_no_witness', set_aside: 'no_witness' }`, `[
+    "record-recorded-no-witness: Taylor's record names a successor key from your escrow file. No verification server is set, so none will confirm it.",
+    "aside-no-witness: A successor key from an escrow file you checked is set aside. Taylor's record does not name it, and no verification server is set. Your escrow file holds it either way."]`},
+		{"the record and the set-aside, unnamed", `{}`, `{ record: 'recorded_no_witness', set_aside: 'no_witness' }`, `[
+    'record-recorded-no-witness: Their record names a successor key from your escrow file. No verification server is set, so none will confirm it.',
+    'aside-no-witness: A successor key from an escrow file you checked is set aside. Their record does not name it, and no verification server is set. Your escrow file holds it either way.']`},
+		{"an older file checked again", `{ name: 'Taylor' }`, `{ record: 'witnessed', set_aside: 'none', checked: 'not_in_force_no_witness' }`, `[
+    "checked-not-in-force-no-witness: This escrow file's successor key is in Taylor's record from an earlier check, but a later escrow file's key is the one in force, and checking this file again does not change that. If you still hold that later file, nothing needs doing. If you do not, know that no verification server is set, and without one a new escrow file's key cannot replace the one in force. Keep this file.",
+    "record-witnessed: Taylor's record names a successor key from your escrow file, and the verification server has confirmed the record that names it."]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			page := `<!doctype html>
+<div id="settings-stack"></div>
+<script type="module">
+import { S } from './state.js';
+import { frames } from './ws.js';
+import { backupsHTML, wireBackups, applyBackups as receiveBackups } from './views/backups.js';
+import { assert, run } from './__harness.js';
+const st = document.getElementById('settings-stack');
+S.renderBackups = () => { st.innerHTML = backupsHTML(); wireBackups(st); };
+const acts = a => frames.filter(f => f.type === 'backups' && f.backups.action === a);
+const applyBackups = reply => receiveBackups(reply, acts(reply.action).at(-1)?.request_id);
+const view = over => Object.assign({ enabled: true, backup_keep: 14, secrets_ok: true, export_ok: true, encrypting: true, escrow_covers: true,
+  escrow_checked_at: new Date().toISOString(), snapshots: [], last_pass: { at: new Date().toISOString(), outcome: 'ok' } }, over || {});
+run(async () => {
+  S.stats = ` + c.stats + `;
+  applyBackups({ action: 'status', view: view({ successor: ` + c.over + ` }) });
+  const got = [...st.querySelectorAll('[data-successor]')].map(p => p.dataset.successor + ': ' + p.textContent);
+  const want = ` + c.want + `;
+  assert(JSON.stringify(got) === JSON.stringify(want), 'the lines: ' + JSON.stringify(got));
+});
+</script>`
+			runPageInEngines(t, page, backupsModules(t))
+		})
+	}
+}
+
+func backupsModules(t *testing.T) map[string][]byte {
+	t.Helper()
+	data, err := staticFS.ReadFile("static/views/backups.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string][]byte{
+		"/views/backups.js": data,
+		"/state.js":         []byte(`export const S = { view: 'settings' };`),
+		"/util.js":          utilStub(`export const $ = id => document.getElementById(id); export const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');`),
+		"/ws.js":            []byte(`export const frames = []; export function send(f) { f.request_id=String(frames.length+1); frames.push(f); return f.request_id; }`),
+		"/overlay.js":       []byte(`export const holders = []; export function holdReloadWhile(unsaved) { holders.push(unsaved); }`),
+	}
 }

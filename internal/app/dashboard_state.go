@@ -40,11 +40,20 @@ func (a *App) admitShownFile(path string) (root, rel string, ok bool) {
 	if a.toolReg == nil || strings.TrimSpace(path) == "" {
 		return "", "", false
 	}
-	root, rel, err := a.toolReg.Admit("show", path)
-	if err != nil {
-		return "", "", false
+	_, root, rel, err := a.admitShown(path)
+	return root, rel, err == nil
+}
+
+func (a *App) admitShown(path string) (look tools.Gate, root, rel string, err error) {
+	a.renameIfStale()
+	look = shownLook(a.toolReg)
+	if root, rel, err = look.Admit("show", path); err != nil {
+		return nil, "", "", err
 	}
-	return root, rel, true
+	if err = look.Unnamed(); err != nil {
+		return nil, "", "", err
+	}
+	return look, root, rel, nil
 }
 
 func (a *App) toldPath(root, rel string) string {
@@ -132,10 +141,9 @@ func (a *App) getProjectWorkspace(id string) (*dashboard.WorkspaceState, error) 
 func (a *App) sandboxState() (*dashboard.SandboxState, error) {
 	root, extra := a.toolReg.Roots()
 	cfg := a.configSnapshot()
-	why, held := a.sandboxHeld(cfg)
-
-	_, open, _ := sandboxOffPlaces(a.activeConfig(cfg), extra)
-	return &dashboard.SandboxState{Root: root, ExtraRoots: extra, Off: a.toolReg.SandboxOff(), HeldWhy: why, Held: held, NotKept: open, Labelled: tools.SandboxLabelNote, AgentNotes: agentNotesState(root)}, nil
+	why, held := a.sandboxHeld(cfg, len(extra))
+	off, homeReach, homeScope := a.toolReg.AccountHomeState()
+	return &dashboard.SandboxState{Root: root, ExtraRoots: extra, Off: off, HeldWhy: why, Held: held, Labelled: tools.SandboxLabelNote + tools.SandboxStoreLabelNote(), HeldRoots: a.toolReg.HeldRoots(), LoginPromise: a.toolReg.LoginPromise(), AccountHomeReach: string(homeReach), AccountHomeScope: homeScope, AgentNotes: agentNotesState(root)}, nil
 }
 
 func (a *App) changeSandboxRoot(root string, add bool) error {
@@ -150,12 +158,12 @@ func (a *App) changeSandboxRoot(root string, add bool) error {
 		if _, err := os.Stat(root); err == nil {
 			root = firewall.ResolvePath(root)
 		}
-		if slices.Contains(roots, root) {
+		if indexOfSandboxRoot(roots, root) >= 0 {
 			return fmt.Errorf("%q is already an extra root; nothing was changed", root)
 		}
 		roots = append(roots, root)
 	} else {
-		i := slices.Index(roots, root)
+		i := indexOfSandboxRoot(roots, root)
 		if i < 0 {
 			return fmt.Errorf("%q is not among the extra roots; nothing was changed", root)
 		}
@@ -167,16 +175,46 @@ func (a *App) changeSandboxRoot(root string, add bool) error {
 	if published {
 		a.toolReg.SetExtraRoots(roots)
 
-		if a.toolReg.SandboxOff() {
-			a.applySubstrate(candidate)
-		}
+		a.applySubstrate(func() Config { return candidate })
 		a.loadRing5()
-		logsink.Info("ring.decision", "extra sandbox roots -> %v (operator setting, floor updated live)", roots)
+		if _, safe := a.Hold(); safe {
+
+			logsink.Info("ring.decision", "extra sandbox roots saved -> %v (operator setting; not applied while SAFE holds, applies at a start that passes)", roots)
+		} else {
+			logsink.Info("ring.decision", "extra sandbox roots -> %v (operator setting, floor updated live)", roots)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("sandbox roots: %w", err)
 	}
 	return nil
+}
+
+func indexOfSandboxRoot(roots []string, root string) int {
+	if i := slices.Index(roots, root); i >= 0 {
+		return i
+	}
+	trimmed := strings.TrimSpace(root)
+	if trimmed == "" {
+		return -1
+	}
+	cleaned := filepath.Clean(trimmed)
+	if i := slices.Index(roots, cleaned); i >= 0 {
+		return i
+	}
+	if !filepath.IsAbs(cleaned) {
+		return -1
+	}
+	resolved := firewall.ResolvePath(cleaned)
+	if i := slices.Index(roots, resolved); i >= 0 {
+		return i
+	}
+	for i, existing := range roots {
+		if existing != "" && filepath.IsAbs(existing) && firewall.ResolvePath(existing) == resolved {
+			return i
+		}
+	}
+	return -1
 }
 
 func (a *App) setSandboxOff(off, signedIn bool) error {
@@ -198,15 +236,11 @@ func (a *App) setSandboxOff(off, signedIn bool) error {
 			logsink.Warn("ring.refusal", "sandbox switch refused: %v", held)
 			return held
 		}
-		if _, _, err := sandboxOffPlaces(a.activeConfig(candidate), a.grantedRoots()); err != nil {
-			logsink.Warn("ring.refusal", "sandbox switch refused: %v", err)
-			return err
-		}
 	}
 	published, err := a.persistLocked(&candidate, saveConfig)
 	if published {
 
-		if held := a.moveSandbox(candidate, off); held != nil {
+		if held := a.moveSandbox(func() Config { return candidate }, off); held != nil {
 			a.loadRing5()
 			logsink.Warn("ring.refusal", "sandbox held ON though the saved setting is off: %v", held)
 			return held
@@ -222,7 +256,7 @@ func (a *App) setSandboxOff(off, signedIn bool) error {
 
 func sandboxSwitchLine(off bool, how string) string {
 	if off {
-		return "sandbox OFF -> the identity's own tools reach beyond the home and the extra roots; the tools still refuse the substrate, other identities' slots and the process table (" + how + ")"
+		return "sandbox OFF -> the identity's own tools refuse nothing; the account's own permissions are their only limit (" + how + ")"
 	}
 	return "sandbox ON -> the identity's own tools are held to the home and the extra roots (" + how + ")"
 }
@@ -230,11 +264,8 @@ func sandboxSwitchLine(off bool, how string) string {
 func (a *App) setToolEnabled(name string, enabled bool) error {
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
-	found := false
-	for _, state := range a.toolReg.ToolStates() {
-		found = found || state.Name == name
-	}
-	if !found {
+
+	if !slices.Contains(a.toolReg.Names(), name) {
 		return fmt.Errorf("unknown tool: %s", name)
 	}
 
@@ -278,11 +309,15 @@ func (a *App) statsState() (*dashboard.StatsResponse, error) {
 		return nil, err
 	}
 
-	display := a.resolveDisplayName()
+	display, unread := a.displayName()
+	a.maybeNotifySupersededUINameFile()
+	holds, phone := a.fg.Now()
 	return &dashboard.StatsResponse{
 		Version:           VersionString(),
 		Build:             BuildIdentity(),
+		Born:              true,
 		Name:              display,
+		NameUnread:        unread,
 		BeliefCount:       stats.BeliefCount,
 		ReflectionCount:   stats.ReflectionCount,
 		ExperienceCount:   stats.ExperienceCount,
@@ -290,6 +325,7 @@ func (a *App) statsState() (*dashboard.StatsResponse, error) {
 		LedgerSeq:         stats.LedgerSeq,
 		LifetimeTicks:     stats.LifetimeTicks,
 		CredentialWarning: a.credentialWarning(),
+		RollbackRemoved:   a.rollbackRemoved(),
 		LastTurn:          a.lastTurnCost(),
 		Accounted:         a.accountedCount(),
 		MalformedCalls:    a.toolReg.MalformedCallCount(),
@@ -298,7 +334,8 @@ func (a *App) statsState() (*dashboard.StatsResponse, error) {
 		Update:            a.updateStateView(),
 		PluginUpdates:     a.catalogUpdateCount(),
 		UninstallOffered:  uninstallBundle() != "",
-		ForegroundHolds:   a.fg.Active(),
+		ForegroundHolds:   holds,
+		ForegroundOS:      phone,
 		Expert:            a.configSnapshot().Dashboard.Expert,
 		HostedOnPhone:     a.embeddedAuthentication,
 		Notices:           a.noticeRouteState(),
@@ -517,6 +554,7 @@ func (a *App) continuityState() (*dashboard.ContinuityState, error) {
 		}
 	}
 	if a.anchorer != nil {
+		c.WitnessForm = a.anchorer.ProducerHeld()
 		c.AnchoredSeq = int64(a.anchorer.LastAnchoredSeq())
 		c.Unanchored = int64(a.anchorer.UnanchoredCount())
 		if seq, js, err := a.store.LastWitnessReceipt(); err == nil && seq > 0 {
@@ -646,6 +684,7 @@ func (a *App) projectsState() ([]dashboard.ProjectState, error) {
 		ps := dashboard.ProjectState{
 			ID: p.ID, Name: p.Name, Description: p.Description,
 			State: p.State, Focus: p.Focus, Dir: p.Dir, Active: p.ID == active,
+			Created:    p.CreatedAt,
 			Attributes: p.Attributes, Parent: p.Parent,
 		}
 		if !p.Contract.IsZero() {
@@ -679,7 +718,7 @@ func (a *App) recallForDashboard(query string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(a.lifetime(), 15*time.Second)
 	defer cancel()
-	return a.engine.ExecuteAction(ctx, "verb", "recall", map[string]any{"query": query})
+	return a.engine.ExecuteAction(identity.NotTheResident(ctx), "verb", "recall", map[string]any{"query": query})
 }
 
 func (a *App) wireIdentityViewHooks(h *dashboard.WSHandler) {

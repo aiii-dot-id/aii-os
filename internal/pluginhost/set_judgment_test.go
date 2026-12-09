@@ -154,7 +154,7 @@ func gpuHost(free int64) pluginfacility.Availability {
 func judgeOpts(s shape, facts pluginfacility.Availability, free int64) *Options {
 	return &Options{Roots: s.roots, WorkerBinary: "unused-before-start", StoreDir: filepath.Join(os.TempDir(), "unused-store"),
 		ResourceFacts: func(context.Context) (pluginfacility.Availability, error) { return facts, nil },
-		FreeDisk:      func(string) (int64, error) { return free, nil }}
+		FreeDisk:      func(string) (int64, int64, error) { return free, 0, nil }}
 }
 
 func judge(t *testing.T, s shape, opts *Options) (Selection, error) {
@@ -271,7 +271,7 @@ func TestTooLittleFreeDiskPassesASetOverWithTheSpaceToFree(t *testing.T) {
 	// An unmeasured volume is never room: nothing that still has bytes to
 	// write is chosen, and the refusal carries each set's judgment.
 	opts := judgeOpts(s, gpuHost(11*gib), 0)
-	opts.FreeDisk = func(string) (int64, error) { return 0, errors.New("statfs: input/output error") }
+	opts.FreeDisk = func(string) (int64, int64, error) { return 0, 0, errors.New("statfs: input/output error") }
 	_, err = judge(t, s, opts)
 	var refused *VariantSelectionError
 	if !errors.As(err, &refused) {
@@ -410,7 +410,7 @@ func TestAnIdentityThatChoseTheCompactSetChoosesTheLargeOneAtItsNextActivation(t
 	var serving *ServingSet
 	opts := func(acq *Acquirer, limits packagefmt.TreeLimits) *Options {
 		return &Options{Roots: s.roots, WorkerBinary: "unused-before-start", StoreDir: w.Dir,
-			RuntimeLimits: limits, Acquirer: acq, FreeDisk: func(string) (int64, error) { return 500 * gib, nil }, Serving: serving,
+			RuntimeLimits: limits, Acquirer: acq, FreeDisk: func(string) (int64, int64, error) { return 500 * gib, 0, nil }, Serving: serving,
 			ResourceFacts: func(context.Context) (pluginfacility.Availability, error) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -617,9 +617,9 @@ func TestAPluginWithNoNativeSetHasNothingJudged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sel, err := SelectContext(t.Context(), pkg, res, &Options{FreeDisk: func(string) (int64, error) {
+	sel, err := SelectContext(t.Context(), pkg, res, &Options{FreeDisk: func(string) (int64, int64, error) {
 		t.Fatal("a module with no native set measured the disk")
-		return 0, nil
+		return 0, 0, nil
 	}})
 	if err != nil || len(sel.Sets) != 0 || len(sel.ResourceRefusals) != 0 {
 		t.Fatalf("a module: %+v, %v", sel, err)
@@ -629,9 +629,9 @@ func TestAPluginWithNoNativeSetHasNothingJudged(t *testing.T) {
 // The platform's own measurement answers on this host, and a directory not
 // made yet is measured where it will be made.
 func TestFreeDiskIsMeasuredWhereTheMaterialGoes(t *testing.T) {
-	free, err := freeDisk(filepath.Join(t.TempDir(), "not", "made", "yet"))
-	if err != nil || free <= 0 {
-		t.Fatalf("free disk on this host: %d, %v", free, err)
+	free, total, err := freeDisk(filepath.Join(t.TempDir(), "not", "made", "yet"))
+	if err != nil || free <= 0 || total < free {
+		t.Fatalf("free disk on this host: %d of %d, %v", free, total, err)
 	}
 }
 

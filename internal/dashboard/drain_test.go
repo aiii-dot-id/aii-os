@@ -59,9 +59,9 @@ func TestAStopEndsAtItsBoundWhateverAPeerOrAJobIsDoing(t *testing.T) {
 	uploaded := make(chan error, 1)
 	s := New("127.0.0.1", 0, &WSHandler{
 		GetStats: func() (*StatsResponse, error) { return &StatsResponse{}, nil },
-		DatabaseExport: func(context.Context) (io.ReadCloser, int64, error) {
+		Continuity: &ContinuityHooks{Download: func(string) (io.ReadCloser, int64, error) {
 			return io.NopCloser(endless{}), 1 << 40, nil
-		},
+		}},
 		RestoreNew: &RestoreNewHooks{Upload: func(_, _ string, body io.Reader) error {
 			close(uploading)
 			_, err := io.Copy(io.Discard, body)
@@ -74,7 +74,7 @@ func TestAStopEndsAtItsBoundWhateverAPeerOrAJobIsDoing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	download := rawRequest(t, addr, "POST /database/export", 0, "")
+	download := rawRequest(t, addr, "POST /backups/download", 0, "")
 	status, err := bufio.NewReader(download).ReadString('\n')
 	if err != nil || !strings.Contains(status, " 200 ") {
 		t.Fatalf("the download did not begin, so nothing is held: %q %v", status, err)
@@ -166,11 +166,11 @@ func TestAStopWithNothingHeldIsNotCut(t *testing.T) {
 func TestSettleCountsARequestThatHasNotReturned(t *testing.T) {
 	entered, mayReturn := make(chan struct{}), make(chan struct{})
 	s := New("127.0.0.1", 0, &WSHandler{
-		DatabaseExport: func(context.Context) (io.ReadCloser, int64, error) {
+		Continuity: &ContinuityHooks{Download: func(string) (io.ReadCloser, int64, error) {
 			close(entered)
 			<-mayReturn
-			return nil, 0, errors.New("the export was never made")
-		},
+			return nil, 0, errors.New("the fixture download was refused")
+		}},
 	})
 	addr, err := s.Start(t.TempDir())
 	if err != nil {
@@ -183,7 +183,7 @@ func TestSettleCountsARequestThatHasNotReturned(t *testing.T) {
 			close(mayReturn)
 		}
 	})
-	rawRequest(t, addr, "POST /database/export", 0, "")
+	rawRequest(t, addr, "POST /backups/download", 0, "")
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -228,9 +228,9 @@ func TestTheServerBesideTheBindIsClosedAtTheBoundToo(t *testing.T) {
 	if lan == "" {
 		t.Skip("this host has no address but loopback, so a dashboard has no second server here")
 	}
-	s := New(lan, 0, &WSHandler{DatabaseExport: func(context.Context) (io.ReadCloser, int64, error) {
+	s := New(lan, 0, &WSHandler{Continuity: &ContinuityHooks{Download: func(string) (io.ReadCloser, int64, error) {
 		return io.NopCloser(endless{}), 1 << 40, nil
-	}})
+	}}})
 	addr, err := s.Start(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestTheServerBesideTheBindIsClosedAtTheBoundToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	download := sendHead(t, c, "http", loop, "POST /database/export", 0, "")
+	download := sendHead(t, c, "http", loop, "POST /backups/download", 0, "")
 	status, err := bufio.NewReader(download).ReadString('\n')
 	if err != nil || !strings.Contains(status, " 200 ") {
 		t.Fatalf("the download through the loopback did not begin, so nothing is held: %q %v", status, err)

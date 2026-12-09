@@ -22,11 +22,26 @@ import (
 
 const shellWallDescription = " Commands run behind the operating system's wall: one that reaches a place the host keeps fails there with 'Access is denied'."
 
-func shellWallDescriptionNow() string { return shellWallDescription }
+func shellWallDescriptionNow(off bool) string {
+	if off {
+		return ""
+	}
+	return shellWallDescription
+}
 
 func wallKeepsPlaces() bool { return false }
 
+func wordCheckYields() bool { return false }
+
 const SandboxLabelNote = "On Windows their home and each folder listed here carry a low-integrity label, so that their shell can write them; any program of this account that runs at low integrity can write them too. The label comes off a folder when you remove it from this list."
+
+func SandboxStoreLabelNote() string {
+	browsers := ""
+	if keepBrowserStores {
+		browsers = ", and the Chrome, Chromium, Edge and Firefox profile folders"
+	}
+	return " The folders and files of your own account that hold credentials, where they exist (.ssh, .gnupg, .aws, .azure, .git-credentials, .netrc, _netrc, the git and gcloud folders under .config, the gcloud and gnupg folders under AppData\\Roaming" + browsers + "), carry a label that stops every program of this account that runs at low integrity from reading or writing them, not only their shell. That label stays on them until you take it off."
+}
 
 const (
 	wallNoToken            = "the host could not give the shell its low-integrity token"
@@ -216,6 +231,10 @@ func (h *shellHolder) ensure(home string, w shellWall) error {
 		}
 		except = append(except, r.Except...)
 	}
+
+	if err := h.keepStores(inLow); err != nil {
+		return err
+	}
 	for _, p := range except {
 		fi, err := os.Lstat(p)
 		if err != nil {
@@ -363,3 +382,16 @@ func isLow(t windows.Token) bool {
 	tml := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&buf[0]))
 	return tml.Label.Sid.String() == "S-1-16-4096"
 }
+
+const (
+	shellDetachedAsked       = ""
+	shellDetachedNote        = ""
+	shellDetachedDescription = ""
+)
+
+func shellWallFloorClause() string {
+	return "Your shell runs at Windows Low integrity, which restricts writes and blocks reads of places the host labels secret, and the shell's wall has no network rule"
+}
+
+func nativePluginFloorClause() string   { return winNativePluginBrokerClause }
+func nativePluginFloorSentence() string { return winNativePluginBrokerSentence }

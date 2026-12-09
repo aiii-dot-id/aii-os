@@ -36,6 +36,7 @@ func TestAContainedChildReachesTheGPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(t.TempDir(), "probe")
+	absent := filepath.Join(t.TempDir(), "absent") // the probe's HOME and TMPDIR, never made
 	if out, err := exec.Command("xcrun", "swiftc", "-O", "-o", bin, src).CombinedOutput(); err != nil {
 		t.Skipf("the Swift probe does not build here (%v): %s", err, bytes.TrimSpace(out))
 	}
@@ -46,7 +47,7 @@ func TestAContainedChildReachesTheGPU(t *testing.T) {
 			t.Skipf("this host cannot contain a native child: %v", err)
 		}
 		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "TMPDIR=/nonexistent"}
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + absent, "TMPDIR=" + absent}
 		out, err := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
@@ -55,7 +56,7 @@ func TestAContainedChildReachesTheGPU(t *testing.T) {
 	// same words from inside the wall mean the wall hid the device, which
 	// for a Metal profile is a failure and not a skip.
 	control := exec.Command(bin)
-	control.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "TMPDIR=/nonexistent"}
+	control.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + absent, "TMPDIR=" + absent}
 	if out, err := control.CombinedOutput(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 2 {
 			t.Skipf("no Metal device on this host: %s", bytes.TrimSpace(out))

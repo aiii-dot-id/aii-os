@@ -203,8 +203,11 @@ const (
 	product   = "AII OS"
 )
 
-func (v versionInfo) resource() resource {
-	nums := versionNumbers(v.version)
+func (v versionInfo) resource() (resource, error) {
+	nums, err := versionNumbers(v.version)
+	if err != nil {
+		return resource{}, err
+	}
 	var fixed bytes.Buffer
 	w := func(x any) { _ = binary.Write(&fixed, binary.LittleEndian, x) }
 	w(uint32(0xFEEF04BD))
@@ -235,20 +238,28 @@ func (v versionInfo) resource() resource {
 			{key: "Translation", value: []byte{0x09, 0x04, 0xB0, 0x04}, valueLen: 4},
 		}},
 	}}
-	return resource{rtVersion, 1, langEnUS, root.bytes()}
+	return resource{rtVersion, 1, langEnUS, root.bytes()}, nil
 }
 
-func versionNumbers(v string) [4]uint32 {
+func versionNumbers(v string) ([4]uint32, error) {
 	var out [4]uint32
-	v, _, _ = strings.Cut(v, "-")
-	v, _, _ = strings.Cut(v, "+")
-	for i, part := range strings.SplitN(v, ".", 4) {
-		n, err := strconv.ParseUint(part, 10, 16)
-		if err == nil {
-			out[i] = uint32(n)
-		}
+	core, _, _ := strings.Cut(v, "-")
+	core, _, _ = strings.Cut(core, "+")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return out, fmt.Errorf("windows version %q must have three numeric core parts (MAJOR.MINOR.PATCH)", v)
 	}
-	return out
+	for i, part := range parts {
+		if part == "" || (len(part) > 1 && part[0] == '0') {
+			return out, fmt.Errorf("windows version %q has invalid numeric component %q", v, part)
+		}
+		n, err := strconv.ParseUint(part, 10, 16)
+		if err != nil {
+			return out, fmt.Errorf("windows version %q component %q out of uint16 range (0..65535): %w", v, part, err)
+		}
+		out[i] = uint32(n)
+	}
+	return out, nil
 }
 
 type verNode struct {
@@ -298,7 +309,11 @@ func syso(arch string, icoFile []byte, v versionInfo) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	res = append(res, v.resource())
+	verRes, err := v.resource()
+	if err != nil {
+		return nil, err
+	}
+	res = append(res, verRes)
 	section, relocs := rsrcSection(res)
 	return coff(arch, section, relocs)
 }

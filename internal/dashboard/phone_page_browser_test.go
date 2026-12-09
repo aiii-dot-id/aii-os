@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -7,17 +5,6 @@ import (
 	"testing"
 )
 
-// PHONE AND OTHER DEVICES: linking a phone is found where a person looks
-// and shown at once, as a messenger links a device. Where
-// another device can already reach this computer, the page asks the host for
-// a code on arrival and shows it with its picture, with no press; a code that
-// runs out is replaced while the page is open. The first time, one press sets
-// up what a code needs, and what it claims is said beside it. Off a private
-// connection nothing is offered, and the page says why. With the name service
-// declined, a code for this computer's own network is offered instead, and a
-// rotation ends it. Signing every other device out is asked once, said, and
-// refused in the host's words. How it works is folded, and taking the page
-// off the relay is one press there. No token is shown or named anywhere.
 const phonePage = `<!doctype html><div id="views"></div>
 <script type="module">
 import { S } from '/state.js';
@@ -114,7 +101,7 @@ run(async () => {
   S.view = 'phone';
 
   // The first time: one press, and what it claims said beside it.
-  S.stats = { name: 'Unnamed' };
+  S.stats = { name: '' };
   S.config = config({}, { status: 'none', name: '', origin: '', route_mode: 'direct', relay_endpoint: '', can_claim: true });
   renderPhone();
   assert(q('h2').textContent === 'Use them on your phone', 'an unnamed identity is named: ' + q('h2').textContent);
@@ -136,7 +123,7 @@ run(async () => {
   renderPhone();
   const act = which => q('[data-local-code-act="' + which + '"]'), make = () => act('make');
   const shownLocal = () => (q('[data-local-code]') || { textContent: '' }).textContent;
-  assert(q('[data-open-claims]') && make() && make().textContent === 'Make a sign-in code for another browser', 'with the name service declined no code for this network is offered');
+  assert(q('[data-open-claims]') && make() && make().textContent === 'Make an access code for another browser', 'with the name service declined no code for this network is offered');
   make().click();
   const local = last('access_code');
   assert(local && local.access_code_local === true, 'a code for this network was not asked for');

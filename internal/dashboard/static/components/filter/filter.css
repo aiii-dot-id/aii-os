@@ -5,4 +5,4 @@
 .c-filter__select:focus-visible, .c-filter--check input:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .c-filter__dates { display:inline-flex; flex-wrap:wrap; gap:var(--s-2) var(--s-3); }
 .c-filter__dates[hidden] { display:none; }
-@media (max-width: 767px) { .c-filter__select, .c-filter--check { min-height:var(--target-phone); } }
+@media not all and (min-width: 768px) { .c-filter__select, .c-filter--check { min-height:var(--target-phone); } }

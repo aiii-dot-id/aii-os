@@ -52,13 +52,13 @@ func TestCacheWakeFailureStillMetersCachedUsage(t *testing.T) {
 	_ = rm.SealSafePosture("test constitution")
 	cfg := &Config{Prompt: PromptConfig{MaxTokens: 32000}, Agency: AgencyConfig{MaxToolRounds: limits.Of(3)}}
 	a := New(cfg)
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	a.store = st
 	a.toolReg = tools.NewRegistry(t.TempDir(), nil, tools.Timeouts{})
 	a.composer = prompt.New(rm, 32000)
 	a.promptGate = prompt.NewGate(appRingSource{rm: rm}, 32000)
 	a.engine = identity.NewEngine(st, nil, rm, toolDiscovererAdapter{a.toolReg}, identity.Ports{})
-	c := llm.New(&llm.ClientConfig{Endpoint: srv.URL, Provider: "anthropic", Model: "fixture", Retries: -1, TimeoutSeconds: 2})
+	c := llm.New(&llm.ClientConfig{Endpoint: srv.URL, Provider: "anthropic", Headers: configuredHeaders("anthropic"), Model: "fixture", Retries: -1, TimeoutSeconds: 2})
 	a.conv = conversation.New(c, pass4Executor{}, pass4Defs{}, nil, nil, testLoop(conversation.Config{MaxIterations: limits.Of(3), ContextBudgetTokens: 32000}))
 	a.turn.lastTurn = "previous-turn gauge"
 	if err := a.acquireTurn(t.Context()); err != nil {

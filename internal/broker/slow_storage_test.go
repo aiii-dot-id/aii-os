@@ -16,7 +16,9 @@ import (
 // was or how long it took. With the operator's threshold at a nanosecond
 // every call is long: a write through the broker is said, by the plugin,
 // the operation and the key the number comes from. With nothing in the
-// file the same write, which takes milliseconds, is not.
+// file the line begins at one second: the same write, which takes
+// milliseconds, is not said, and a write that really took a second (a
+// loaded host, 1.033s in one gate) is said, from 1s, and is not a fault.
 func TestAStorageCallThatTookLongIsSaidWithItsOperation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -33,9 +35,22 @@ func TestAStorageCallThatTookLongIsSaidWithItsOperation(t *testing.T) {
 			b.SetFiles(filepath.Join(t.TempDir(), "p"), 0)
 			wantResult(t, dispatch(t, b, fsParams("fs.write", "private", "notes/a.txt", `{"data":"hello"}`)), statusSucceeded, "")
 			out := lines.String()
-			said := strings.Contains(out, "broker.budget: plugin p: fs.write took ") && strings.Contains(out, "plugins.runtime.slow_storage_call_ms")
-			if said != tc.said {
-				t.Fatalf("a write with the threshold at %s: said %v, want %v\n%s", tc.from, said, tc.said, out)
+			from := tc.from
+			if from == 0 {
+				from = time.Second // nothing in the file
+			}
+			said := strings.Contains(out, "fs.write took ")
+			if said {
+				// A line said is read whole: the plugin, the operation, a time
+				// at least the threshold it names, and the key.
+				_, rest, _ := strings.Cut(out, "broker.budget: plugin p: fs.write took ")
+				took, _, whole := strings.Cut(rest, " on this machine's storage (said from "+from.String()+": plugins.runtime.slow_storage_call_ms)")
+				if d, err := time.ParseDuration(took); !whole || err != nil || d < from.Round(time.Millisecond) {
+					t.Fatalf("a write with the threshold at %s was said, and not as the line says it:\n%s", from, out)
+				}
+			}
+			if said != tc.said && !(said && tc.from == 0) {
+				t.Fatalf("a write with the threshold at %s: said %v, want %v\n%s", from, said, tc.said, out)
 			}
 		})
 	}
@@ -54,7 +69,7 @@ func TestTheSlowStorageLineBeginsAtTheThreshold(t *testing.T) {
 		lines := logsink.CaptureForTest(t)
 		b.noteSlowStorage("fs.publish", tc.took)
 		if said := strings.Contains(lines.String(), "fs.publish took "+tc.took.String()); said != tc.said {
-			t.Fatalf("a call of %s under a threshold of 200ms: said %v, want %v (%s)", tc.took, said, tc.said, lines.String())
+			t.Errorf("a call of %s under a threshold of 200ms: said %v, want %v (%s)", tc.took, said, tc.said, lines.String())
 		}
 	}
 	d := newHost(t, newStore(t), Config{}).Bind("p", packagefmt.TierT0, nil)

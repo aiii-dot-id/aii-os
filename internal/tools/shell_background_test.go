@@ -11,6 +11,7 @@ import (
 
 func TestShellReportsACleanExitWhenAChildStillHoldsTheOutput(t *testing.T) {
 	st := &ShellTool{timeout: 20 * time.Second, sandbox: t.TempDir()}
+	t.Cleanup(func() { _, _ = st.left.end(0) })
 	start := time.Now()
 	res, err := st.Execute(context.Background(), map[string]any{
 		"command": `sleep 4 & echo started; exit 0`,

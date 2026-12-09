@@ -60,6 +60,8 @@ type setMaterial struct {
 	free       int64
 	unmeasured error
 
+	floor int64
+
 	ceilings []runtimeCeiling
 }
 
@@ -124,7 +126,9 @@ func materialOf(pkgPath string, res *packagefmt.Result, held map[string][]byte, 
 		measure = freeDisk
 	}
 	s.where = opts.StoreDir
-	s.free, s.unmeasured = measure(opts.StoreDir)
+	var total int64
+	s.free, total, s.unmeasured = measure(opts.StoreDir)
+	s.floor = opts.DiskFloor.Of(total)
 	return s, nil
 }
 
@@ -166,12 +170,12 @@ func (s *setMaterial) refusals() []reason {
 		out = append(out, reason{momentary: true,
 			log:   fmt.Sprintf("free disk at %s is unknown: %v", s.where, s.unmeasured),
 			words: fmt.Sprintf("it needs %s more on disk, and the free space on the volume holding %s could not be measured: %v", humanBytes(need), s.where, s.unmeasured)})
-	case need > s.free-diskMargin:
-		short := need - max(s.free-diskMargin, 0)
+	case need > s.free-s.floor:
+		short := need - max(s.free-s.floor, 0)
 		out = append(out, reason{momentary: true,
-			log: fmt.Sprintf("disk needs %d more bytes at %s, %d free less the %d-byte margin", need, s.where, s.free, diskMargin),
+			log: fmt.Sprintf("disk needs %d more bytes at %s, %d free less the %d-byte floor", need, s.where, s.free, s.floor),
 			words: fmt.Sprintf("needs %s more on disk at its peak (%s), beside everything already there; %s is free on the volume holding %s, and the host keeps %s of that free for the identity's own records",
-				humanBytes(need), s.parts(), humanBytes(s.free), s.where, humanBytes(diskMargin)),
+				humanBytes(need), s.parts(), humanBytes(s.free), s.where, humanBytes(s.floor)),
 			remedy: fmt.Sprintf("free %s on that volume", humanBytes(short))})
 	}
 	return out

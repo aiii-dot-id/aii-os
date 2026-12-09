@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,9 +18,23 @@ import (
 
 const shellWallDescription = " Commands run behind the operating system's wall: one that reaches a place the host keeps fails there with 'Operation not permitted'. ps, top, sudo, crontab and at do not run behind it; pgrep and pkill do."
 
-func shellWallDescriptionNow() string { return shellWallDescription }
+const shellDetachedDescription = " On macOS a process a command starts in a session of its own (setsid, a daemon) can outlive the command's time limit, a stop and SAFE. If you start one, end it yourself."
+
+const (
+	shellDetachedAsked = "macOS: the host asked this command's process group to end. A process the command started in a session of its own (setsid, a daemon) is outside that group and may still be running."
+	shellDetachedNote  = "macOS: a process the command started in a session of its own (setsid, a daemon) may still be running."
+)
+
+func shellWallDescriptionNow(off bool) string {
+	if off {
+		return shellDetachedDescription
+	}
+	return shellWallDescription + shellDetachedDescription
+}
 
 func wallKeepsPlaces() bool { return true }
+
+func wordCheckYields() bool { return wallKeepsPlaces() }
 
 type shellHolder struct{}
 
@@ -35,11 +50,28 @@ func (t *ShellTool) endWall() { t.holder.end() }
 const sandboxExec = "/usr/bin/sandbox-exec"
 
 func behindWall(home string, w shellWall, bin string, argv []string) (string, []string, error) {
+	stores, err := operatorCredentialStores("darwin")
+	if err != nil {
+		tellStoreRefusal(err)
+		return "", nil, err
+	}
+	return behindWallWithStores(home, w, bin, argv, stores, perUserTempDirs())
+}
+
+func behindWallWithStores(home string, w shellWall, bin string, argv, stores, userTemps []string) (string, []string, error) {
 	if _, err := os.Stat(sandboxExec); err != nil {
 		return "", nil, fmt.Errorf("the operating system's wall (%s) is not available: %w", sandboxExec, err)
 	}
-	profile, err := shellProfile(home, w, perUserTempDirs())
+	profile, err := shellProfile(home, w, userTemps)
+	if err == nil {
+		profile, err = withSeatbeltCredentialStores(profile, stores)
+	}
 	if err != nil {
+
+		var cause *storeRefusal
+		if errors.As(err, &cause) {
+			tellStoreRefusal(cause)
+		}
 		return "", nil, err
 	}
 	wrapped := append([]string{"-p", profile, "--", bin}, argv...)
@@ -47,11 +79,17 @@ func behindWall(home string, w shellWall, bin string, argv []string) (string, []
 }
 
 func shellProfile(home string, w shellWall, userTemps []string) (string, error) {
+
+	kept := w.kept
+	for _, p := range w.login {
+		kept = append(kept, &firewall.Rule{ID: "login-place", Path: p, ReadOpen: true, Enforced: true,
+			Reason: "a place a program reads at the account's login without the user's act"})
+	}
 	in := firewall.ShellWallInput{
 		Home:     firewall.ResolvePath(home),
 		Roots:    resolveAll(w.roots),
-		Kept:     resolvedPlaces(w.kept),
-		Held:     heldNodes(w.kept),
+		Kept:     resolvedPlaces(kept),
+		Held:     heldNodes(kept),
 		Boundary: w.boundary,
 	}
 	if w.boundary {
@@ -179,3 +217,10 @@ func bytesToString(b []int8) string {
 	}
 	return string(buf)
 }
+
+func shellWallFloorClause() string {
+	return "Your shell runs behind Seatbelt, which restricts file access and has no network rule"
+}
+
+func nativePluginFloorClause() string   { return unixNativePluginBrokerClause }
+func nativePluginFloorSentence() string { return unixNativePluginBrokerSentence }

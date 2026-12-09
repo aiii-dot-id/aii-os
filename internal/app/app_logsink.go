@@ -2,10 +2,18 @@ package app
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"sync"
 
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
-	"path/filepath"
+)
+
+var (
+	crashOutputMu    sync.Mutex
+	crashOutputOwner *App
 )
 
 func (a *App) installLogSink() error {
@@ -18,6 +26,7 @@ func (a *App) installLogSink() error {
 		return err
 	}
 	a.logSink = sink
+	a.installCrashOutput()
 
 	cfg := a.configSnapshot()
 	home := identityHomeFromConfig(cfg.SourcePath)
@@ -28,14 +37,54 @@ func (a *App) installLogSink() error {
 	return nil
 }
 
+func (a *App) installCrashOutput() {
+	if a.logSink == nil || a.logSink.Dir() == "" {
+		return
+	}
+	path := filepath.Join(a.logSink.Dir(), logsink.CrashName)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		logsink.Warn("logs.error", "cannot open crash output %s: %v", path, err)
+		return
+	}
+	defer f.Close()
+
+	crashOutputMu.Lock()
+	err = debug.SetCrashOutput(f, debug.CrashOptions{})
+	if err == nil {
+		crashOutputOwner = a
+	}
+	crashOutputMu.Unlock()
+	if err != nil {
+		logsink.Warn("logs.error", "cannot arm crash output %s: %v", path, err)
+	}
+}
+
+func (a *App) releaseCrashOutput() {
+	crashOutputMu.Lock()
+	defer crashOutputMu.Unlock()
+	if crashOutputOwner != a {
+		return
+	}
+	_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
+	crashOutputOwner = nil
+}
+
 func (a *App) sinkConfig() logsink.Config {
 	cfg := a.configSnapshot()
+	var serviceStderr string
+	if cfg.SourcePath != "" {
+		if home := identityHomeFromConfig(cfg.SourcePath); home != "" {
+			serviceStderr = filepath.Join(home, "log", logsink.StderrName)
+		}
+	}
 	return logsink.Config{
-		Dir:          cfg.Logs.Dir,
-		MaxBackups:   cfg.Logs.MaxBackups,
-		CompressDays: cfg.Logs.CompressDays,
-		MaxDays:      cfg.Logs.MaxDays,
-		MaxBytes:     cfg.Logs.MaxBytes,
+		Dir:               cfg.Logs.Dir,
+		ServiceStderrPath: serviceStderr,
+		MaxBackups:        cfg.Logs.MaxBackups,
+		CompressDays:      cfg.Logs.CompressDays,
+		MaxDays:           cfg.Logs.MaxDays,
+		MaxBytes:          cfg.Logs.MaxBytes,
 
 		MaxTotalBytes: cfg.Logs.MaxTotalBytes,
 	}

@@ -1,5 +1,6 @@
 import { S } from '../../../state.js';
 import { h, fill } from '../../../util.js';
+import { patchChildren } from '../../../dom.js';
 import * as button from '../../../components/button/button.js';
 import { bytesSaid } from './sent.js';
 import W from '../../../strings/settings-technical.js';
@@ -52,7 +53,7 @@ export function drawLogs(pane) {
       h('p', { class: 'ledger-said', role: 'status' }),
       h('div', { class: 'technical-logs__files' }),
       h('div', { class: 'technical-logs__tail' }));
-    pane.replaceChildren(root);
+    patchChildren(pane, root);
   }
   const said = root.querySelector('.ledger-said');
   const files = root.querySelector('.technical-logs__files');
@@ -75,24 +76,25 @@ export function drawLogs(pane) {
       return el;
     };
     const [current, ...older] = list || [];
-    const shelf = older.length ? h('details', { class: 'technical-logs__older' }, h('summary', {}, fill(WF.logsForm.older, { n: older.length })), ...older.map(f => row(f, WF.logsForm.row))) : null;
-    if (shelf) {
-      shelf.open = olderOpen || older.some(f => f.name === S.logFile);
-      shelf.ontoggle = () => { olderOpen = shelf.open; };
-    }
-    files.replaceChildren(...[current && row(current, WF.logsForm.current), shelf].filter(Boolean));
+    const shelf = older.length ? h('details', {
+      class: 'technical-logs__older',
+      'data-key': 'logs-older',
+      open: olderOpen || older.some(f => f.name === S.logFile),
+      ontoggle: e => { olderOpen = e.currentTarget.open; },
+    }, h('summary', {}, fill(WF.logsForm.older, { n: older.length })), ...older.map(f => row(f, WF.logsForm.row))) : null;
+    patchChildren(files, ...[current && row(current, WF.logsForm.current), shelf].filter(Boolean));
   }
   const own = S.logTail && S.logTail.name === S.logFile ? S.logTail : null;
   const tailSig = JSON.stringify([S.logFile, own, failed.tail, lost]);
   if (tail.dataset.said === tailSig) return true;
   tail.dataset.said = tailSig;
-  if (!S.logFile) { tail.replaceChildren(); return true; }
+  if (!S.logFile) { patchChildren(tail); return true; }
   const name = S.logFile;
-  if (failed.tail) { tail.replaceChildren(h('p', { class: 'ledger-said technical-logs__failed', role: 'status' }, fill(W.logsTailFailed, { name, why: failed.tail }))); return true; }
-  if (lost && !own) { tail.replaceChildren(h('p', { class: 'ledger-said technical-logs__lost', role: 'status' }, W.logsOffline)); return true; }
-  if (!own) { tail.replaceChildren(h('p', { class: 'ledger-said', role: 'status' }, fill(W.logsTailLoading, { name }))); return true; }
+  if (failed.tail) { patchChildren(tail, h('p', { class: 'ledger-said technical-logs__failed', role: 'status' }, fill(W.logsTailFailed, { name, why: failed.tail }))); return true; }
+  if (lost && !own) { patchChildren(tail, h('p', { class: 'ledger-said technical-logs__lost', role: 'status' }, W.logsOffline)); return true; }
+  if (!own) { patchChildren(tail, h('p', { class: 'ledger-said', role: 'status' }, fill(W.logsTailLoading, { name }))); return true; }
   const lines = own.lines || [];
-  tail.replaceChildren(h('h4', { class: 'sent-part' }, fill(W.logsTail, { name })),
+  patchChildren(tail, h('h4', { class: 'sent-part' }, fill(W.logsTail, { name })),
     lines.length ? h('pre', { class: 'technical-logs__pre' }, lines.join('\n')) : h('p', { class: 'ledger-note' }, fill(W.logsTailEmpty, { name })));
   return true;
 }

@@ -163,7 +163,10 @@ func TestInitSaysStartedOnlyOnceThisIdentityAnswers(t *testing.T) {
 	if code := runInit(nil, out, &stderr); code != 0 {
 		t.Fatalf("init exited %d: %s", code, stderr.String())
 	}
-	if !out.proved || !strings.Contains(out.String(), "Started "+install.Unit+"identity-0") || !strings.Contains(out.String(), fmt.Sprintf("Open http://127.0.0.1:%d to meet them.", port)) {
+	if !out.proved || !strings.Contains(out.String(), "Started "+install.Unit+"identity-0") ||
+		!strings.Contains(out.String(), "dashboard-link") ||
+		!strings.Contains(out.String(), fmt.Sprintf("ssh -L %d:127.0.0.1:%d <host>", port, port)) ||
+		strings.Contains(out.String(), fmt.Sprintf("Open http://127.0.0.1:%d", port)) {
 		t.Fatalf("started (answered with its proof when said: %v):\n%s", out.proved, out.String())
 	}
 }

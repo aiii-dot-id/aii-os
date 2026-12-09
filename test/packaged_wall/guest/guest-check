@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Run only inside the freshly created, isolated cloud image.
+set -Eeuo pipefail
+umask 077
+test "$(id -u)" = 0
+test "$(hostname -s)" = aii-wall-fixture
+systemd-detect-virt --vm --quiet
+home=/home/wallcheck
+slot=$home/.aii/identity-0
+test "$(id -u wallcheck)" = 1000 && test ! -e "$slot"
+unit=aii-os@identity-0.service
+fragment=/usr/lib/systemd/user/aii-os@.service
+test ! -e "$fragment" && test ! -e /usr/bin/aii
+s=/opt/packaged-wall
+out=/root/stock-audit
+mkdir -m 700 "$s" "$out" "$out/arms"
+cp -RL -- "$home/input/." "$s/"
+chown -R root:root "$s"
+chmod -R go-w "$s"
+cd "$s"
+sha256sum -c payload.sha256 >"$out/payload-check"
+cp run-id "$out/run-id"
+. /etc/os-release
+echo "$PRETTY_NAME" >"$out/system"
+test "$PRETTY_NAME" = "Ubuntu $(cat expected-release) LTS"
+sha256sum candidate.deb >"$out/package.sha256"
+if ! command -v bwrap >/dev/null; then
+    dpkg -i bubblewrap.deb >"$out/bwrap-install" 2>&1
+    systemctl reload apparmor
+fi
+DEBIAN_FRONTEND=noninteractive dpkg -i candidate.deb >"$out/install" 2>&1
+dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Status}\n' aii-os >"$out/packages"
+sha256sum /usr/bin/aii "$fragment" >"$out/installed"
+toolpath=/usr/lib/aii-test-clients
+mkdir -m 755 "$toolpath"
+install -m 755 /usr/bin/printf "$toolpath/printf"
+sha256sum /usr/bin/printf | cut -d' ' -f1 >"$out/witness-sha256"
+install -m 755 fixture-client "$toolpath/client"
+usercmd() {
+    runuser -u wallcheck -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/1000 \
+        DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"
+}
+sysuser() { usercmd systemctl --user "$@"; }
+provider=
+original_mode=$(stat -c %a /usr/bin/bwrap)
+cleanup() {
+    rc=$?
+    trap - EXIT
+    chmod "$original_mode" /usr/bin/bwrap || rc=2
+    if test -n "$provider"; then kill "$provider" 2>/dev/null || :; wait "$provider" || :; fi
+    sysuser stop "$unit" >/dev/null 2>&1 || rc=2
+    echo "$rc" >"$out/journey.rc"
+    exit "$rc"
+}
+trap cleanup EXIT
+wait_http() {
+    for _ in $(seq 1 100); do
+        if curl -sS --max-time 1 -o /dev/null "$1" 2>/dev/null; then return; fi
+        sleep .2
+    done
+    echo "fixture endpoint did not start" >&2; return 2
+}
+arm() {
+    local state=$1 arm="$out/arms/$1" pid
+    mkdir -m 700 "$arm"
+    usercmd /usr/bin/aii init --no-start >"$arm/init.log" 2>&1
+    usercmd python3 - "$slot/config/config.json" <<'PY'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1]); c=json.loads(p.read_text())
+c.setdefault('dashboard',{}).update(host='127.0.0.1',port=18722,tls=False,require_token=True)
+ep='http://127.0.0.1:18721'
+c.setdefault('genesis',{}).update(server_url=ep,firewall_url=ep,bootstrap_url=ep,fetch_attempts=1)
+c.setdefault('updates',{})['automatic']=False
+p.write_text(json.dumps(c)+'\n')
+PY
+    python3 -I -B "$s/provider.py" >"$arm/provider.log" 2>&1 & provider=$!
+    wait_http http://127.0.0.1:18721/v1/models
+    kill -0 "$provider"
+    sysuser daemon-reload
+    sysuser start "$unit"
+    wait_http http://127.0.0.1:18722/
+    sysuser show --all "$unit" -p MainPID -p DropInPaths -p FragmentPath -p ActiveState >"$arm/effective"
+    pid=$(sysuser show "$unit" -p MainPID --value); test "$pid" -gt 1
+    cmp "/proc/$pid/exe" /usr/bin/aii
+    sha256sum "/proc/$pid/exe" >"$arm/process.sha256"
+    python3 -I -B "$s/snapshot.py" "$pid" >"$arm/service.json"
+    cp "$fragment" "$arm/fragment"
+    python3 -I -B "$s/observe_exec.py" "$toolpath/printf" 1000 "$arm/execution.json" \
+        runuser -u wallcheck -- env HOME="$home" XDG_RUNTIME_DIR=/run/user/1000 \
+        DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus timeout -k 8s 55s "$toolpath/client" \
+        >"$arm/client.log" 2>&1
+    kill "$provider"; wait "$provider" || :; provider=
+    sysuser stop "$unit"
+    python3 -I -B "$s/rows.py"
+    mv "$out/tool-records.json" "$out/requests.jsonl" "$arm/"
+    mv "$slot" "/root/completed-$state"
+}
+usercmd test -x /usr/bin/bwrap; echo enabled >"$out/launcher-control"
+arm clean-stock-shipped
+chmod 0600 /usr/bin/bwrap
+if usercmd test -x /usr/bin/bwrap; then exit 2; fi
+echo unavailable >>"$out/launcher-control"
+arm disabled-stock-shipped
+chmod "$original_mode" /usr/bin/bwrap
+usercmd test -x /usr/bin/bwrap; echo restored >>"$out/launcher-control"

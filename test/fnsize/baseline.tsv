@@ -1,0 +1,16 @@
+390	internal/app:app.(App).reload
+215	internal/broker:broker.(Binding).dispatchMemoryRecall
+224	internal/broker:broker.(Binding).fsPublish
+207	internal/cognitive:cognitive.(ConsolidateFacility).mintOperations
+362	internal/dashboard:dashboard.(Server).handleWS
+243	internal/identity:identity.(Engine).recallEnumerate
+212	internal/identity:identity.init
+271	internal/llm:llm.readAnthropicStream
+228	internal/memory:memory.(Facility).Backfill
+289	internal/packagefmt:packagefmt.(resolver).check
+209	internal/store:store.(Store).reconcileCommunications
+201	internal/store:store.(Store).withSchema
+226	internal/supervisor/testdata/fakechild:main.main
+255	internal/supervisor:supervisor.launchContained [windows]
+200	internal/tools:tools.hereDocs
+230	test/promptsuite:main.runTrials

@@ -10,6 +10,8 @@ type ShellWallSettings struct {
 
 var shellAccountRoot = func() bool { return os.Geteuid() == 0 }
 
+func ShellAccountRoot() bool { return shellAccountRoot() }
+
 func ShellWallAsAccountForTest() (restore func()) {
 	prev := shellAccountRoot
 	shellAccountRoot = func() bool { return false }

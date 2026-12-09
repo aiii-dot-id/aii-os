@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -7,17 +5,6 @@ import (
 	"testing"
 )
 
-// REFLECTION SHOWS THE RHYTHM'S SETTINGS AND EDITS THEM.
-// The rhythm's numbers were compiled in, or keys in config.json that no
-// page could set. Technical → Reflection now carries them: every number
-// the host lists, with its bounds and its default as the host holds them
-// (the card keeps no copy), the configured value where one is set and the
-// default shown where none is; the rhythm's input budget and where it came
-// from; what the last passes came to; and, where config.json states a
-// value outside a setting's bounds, the host's sentence under that setting
-// beside the value in force. A Save sends only what was changed — a blank
-// field sends null, the default again — and a refusal from the door, which
-// names the bounds, stands beside the Save.
 func TestTheCognitionCardShowsAndEditsTheRhythmsSettings(t *testing.T) {
 	page := `<!doctype html>
 <div id="settings-stack"></div><div id="technical-stack"></div>
@@ -73,7 +60,7 @@ run(() => {
   assert(field('prompt.surfacing_max_chars').value === '600', 'and its field shows the value in force: ' + field('prompt.surfacing_max_chars').value);
   assert(field('cognition.consolidate_spacing_seconds').value === '', 'an unset spacing is blank');
   assert(document.getElementById('cog-brief-at').value === '06:45' && !document.getElementById('cog-brief-off').checked, 'the brief’s hour is shown');
-  assert(/189,760 tokens$/.test(card.querySelector('[data-cog-budget]').textContent), 'the rhythm’s input budget and its source are said: ' + card.querySelector('[data-cog-budget]').textContent);
+  assert(/189,760 tokens$/.test(card.querySelector('[data-cog-budget]').textContent), 'the rhythm’s input budget, derived from the model’s window, is said as its tokens alone: ' + card.querySelector('[data-cog-budget]').textContent);
   // Each field says when it applies: the rhythm's numbers at its next
   // pass, the turn's at the next turn, the alarms' at their next read —
   // never all at the rhythm's next pass.

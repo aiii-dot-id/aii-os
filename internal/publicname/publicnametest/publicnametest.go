@@ -46,6 +46,12 @@ func (p *Publisher) Asked() (statuses, reads, writes int) {
 	return p.Statuses, len(p.ReadLeases), len(p.Replaced)
 }
 
+func (p *Publisher) ClaimCount() int {
+	p.Mu.Lock()
+	defer p.Mu.Unlock()
+	return len(p.Claims)
+}
+
 func (p *Publisher) Claim(_ context.Context, id string) (certs.ClaimResult, error) {
 	p.Mu.Lock()
 	defer p.Mu.Unlock()
@@ -194,6 +200,28 @@ func (UnansweredClaim) Claim(ctx context.Context, _ string) (certs.ClaimResult, 
 	return certs.ClaimResult{}, ctx.Err()
 }
 
+type BlockingAll struct{ *Publisher }
+
+func (BlockingAll) ServiceStatus(ctx context.Context) (certs.ServiceStatus, error) {
+	<-ctx.Done()
+	return certs.ServiceStatus{}, ctx.Err()
+}
+
+func (BlockingAll) ReadRecords(ctx context.Context, _ string, _ time.Duration) (certs.RecordSet, error) {
+	<-ctx.Done()
+	return certs.RecordSet{}, ctx.Err()
+}
+
+func (BlockingAll) ReplaceRecords(ctx context.Context, _ string, _ []certs.Record, _ int64, _ time.Duration) (certs.RecordSet, error) {
+	<-ctx.Done()
+	return certs.RecordSet{}, ctx.Err()
+}
+
+func (BlockingAll) Claim(ctx context.Context, _ string) (certs.ClaimResult, error) {
+	<-ctx.Done()
+	return certs.ClaimResult{}, ctx.Err()
+}
+
 type BlockingStatus struct {
 	*Publisher
 	Entered chan struct{}
@@ -269,6 +297,13 @@ func Managers[M any](into *[]*Manager) func(certs.Config) (M, error) {
 			*into = append(*into, m)
 		}
 		return any(m).(M), nil
+	}
+}
+
+func FailingManagers[M any](err error) func(certs.Config) (M, error) {
+	return func(certs.Config) (M, error) {
+		var zero M
+		return zero, err
 	}
 }
 

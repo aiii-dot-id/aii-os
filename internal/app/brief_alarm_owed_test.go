@@ -20,6 +20,11 @@ import (
 // and counts the asking.
 func briefModel(t *testing.T) (url string, asked func() int64) {
 	t.Helper()
+	return briefModelWithNoteDelay(t, 0)
+}
+
+func briefModelWithNoteDelay(t *testing.T, noteDelay time.Duration) (url string, asked func() int64) {
+	t.Helper()
 	var briefs atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -28,6 +33,13 @@ func briefModel(t *testing.T) (url string, asked func() int64) {
 			briefs.Add(1)
 			_, _ = io.WriteString(w, textReply("A bridge the model wrote."))
 			return
+		}
+		if noteDelay > 0 {
+			select {
+			case <-time.After(noteDelay):
+			case <-r.Context().Done():
+				return
+			}
 		}
 		_, _ = io.WriteString(w, textReply("ok"))
 	}))
@@ -94,22 +106,26 @@ func TestAStartWithTheBriefOnAgainDeliversOnlyABriefThatWasMissed(t *testing.T) 
 	at := now.Add(2 * time.Hour) // the hour set: two hours from now, today's or, late in the day, tomorrow's
 	held := (&heldBrief{}).deadline(t)
 	for _, c := range []struct {
-		name   string
-		row    int64
-		writes int64
+		name      string
+		row       int64
+		writes    int64
+		noteDelay time.Duration
 	}{
-		{"the row the brief left while it was off", held, 0},
-		{"a row overdue since yesterday: a brief that was missed", now.Add(-20 * time.Hour).UnixMilli(), 1},
+		{"the row the brief left while it was off", held, 0, 0},
+		{"a row overdue since yesterday: a brief that was missed", now.Add(-20 * time.Hour).UnixMilli(), 1, 0},
+		{"a missed brief whose operator-note call outlasts a one-second sleep", now.Add(-20 * time.Hour).UnixMilli(), 1, 750 * time.Millisecond},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			url, asked := briefModel(t)
+			url, asked := briefModelWithNoteDelay(t, c.noteDelay)
 			a := bootWithBrief(t, at.Format("15:04"), url, func(s *store.Store) {
 				if err := s.SetAlarm("morning_brief", "morning_brief", "wall", c.row, nil, ""); err != nil {
 					t.Fatal(err)
 				}
 			})
-			waitUntil(t, func() bool { return asked() >= c.writes }, "the model was asked for the missed brief")
-			time.Sleep(time.Second) // one that should not be asked for has had its chance
+			due := time.UnixMilli(cognitive.NextLocalDaily(time.Now().UTC(), at.Hour(), at.Minute())).UTC()
+			waitUntil(t, func() bool {
+				return asked() >= c.writes && time.UnixMilli(briefAlarm(t, a)).UTC().Equal(due)
+			}, "the brief's alarm reached its next scheduled hour")
 			want := ""
 			if c.writes > 0 {
 				want = "A bridge the model wrote."
@@ -117,7 +133,6 @@ func TestAStartWithTheBriefOnAgainDeliversOnlyABriefThatWasMissed(t *testing.T) 
 			if got := a.rings.GetBrief(); asked() != c.writes || got != want {
 				t.Fatalf("started with the brief on at %s: the model was asked for %d brief(s) and the prompt carries %q; want %d and %q", at.Format("15:04"), asked(), got, c.writes, want)
 			}
-			due := time.UnixMilli(cognitive.NextLocalDaily(time.Now().UTC(), at.Hour(), at.Minute())).UTC()
 			if next := time.UnixMilli(briefAlarm(t, a)).UTC(); !next.Equal(due) {
 				t.Fatalf("the brief's alarm is armed for %s; want the next %s, %s", next.Format("2006-01-02 15:04"), at.Format("15:04"), due.Format("2006-01-02 15:04"))
 			}

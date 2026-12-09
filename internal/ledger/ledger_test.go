@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/canonicaljson"
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/hold"
 )
 
 type failingWriter struct{}
@@ -448,7 +451,7 @@ func TestTailVerificationRefusesCorruptedSignature(t *testing.T) {
 	if !errors.Is(err, ErrTailIntegrity) {
 		t.Fatalf("append onto a corrupted tail must refuse with the SAFE trigger, got %v", err)
 	}
-	if lg2.frozenReason == "" {
+	if _, frozen := lg2.frozenHold(); !frozen {
 		t.Fatal("signature-corrupted tail did not freeze the ledger")
 	}
 }
@@ -470,7 +473,7 @@ func TestAppendFailureFreezesLedger(t *testing.T) {
 	if !errors.Is(err, ErrAppendUncertain) {
 		t.Fatalf("write failure must report uncertain append, got %v", err)
 	}
-	if lg.frozenReason == "" {
+	if _, frozen := lg.frozenHold(); !frozen {
 		t.Fatal("uncertain append did not freeze the ledger")
 	}
 	if _, err := lg.Append(EventExperienceCreate, 3, map[string]string{"n": "y"}, kp); err == nil {
@@ -631,5 +634,93 @@ func TestAnUnsignedRecordIsRefusedByTheVerifier(t *testing.T) {
 	_, err = VerifyChain(path, kp.PublicKey, nil)
 	if !errors.Is(err, ErrUnsignedRecord) {
 		t.Fatalf("an unsigned tail record must be refused with ErrUnsignedRecord, got %v", err)
+	}
+}
+
+type pausingFailingWriter struct {
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (w *pausingFailingWriter) Write([]byte) (int, error) {
+	w.once.Do(func() {
+		close(w.entered)
+		<-w.release
+	})
+	return 0, errors.New("paused write failed after release")
+}
+
+func TestSetHoldDoesNotWaitOnPausedAppend(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.jsonl")
+	lg, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lg.Close() }()
+
+	w := &pausingFailingWriter{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	lg.writer = bufio.NewWriter(w)
+	kp := testKeyPair(t)
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, aerr := lg.Append(EventExperienceCreate, 3, map[string]string{"n": "in-flight"}, kp)
+		firstDone <- aerr
+	}()
+
+	select {
+	case <-w.entered:
+	case <-time.After(5 * time.Second):
+		close(w.release)
+		t.Fatal("in-flight Append did not reach writer flush")
+	}
+
+	const firstReason = "first safe cause while append paused"
+	holdDone := make(chan struct{})
+	go func() {
+		defer close(holdDone)
+		lg.SetHold(hold.Safe(firstReason))
+		lg.SetHold(hold.Safe("second reason must not overwrite"))
+	}()
+	select {
+	case <-holdDone:
+	case <-time.After(2 * time.Second):
+		close(w.release)
+		t.Fatal("SetHold stalled behind in-flight Append holding l.mu")
+	}
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, aerr := lg.Append(EventExperienceCreate, 3, map[string]string{"n": "blocked"}, kp)
+		secondDone <- aerr
+	}()
+	select {
+	case aerr := <-secondDone:
+		if !errors.Is(aerr, ErrFrozen) || !strings.Contains(aerr.Error(), firstReason) {
+			close(w.release)
+			t.Fatalf("new Append refusal = %v; want ErrFrozen naming %q", aerr, firstReason)
+		}
+	case <-time.After(2 * time.Second):
+		close(w.release)
+		t.Fatal("new Append stalled behind paused Append after SetHold")
+	}
+
+	close(w.release)
+	select {
+	case aerr := <-firstDone:
+		if !errors.Is(aerr, ErrAppendUncertain) {
+			t.Fatalf("paused Append err = %v; want ErrAppendUncertain", aerr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("paused Append did not exit after release")
+	}
+
+	_, aerr := lg.Append(EventExperienceCreate, 3, map[string]string{"n": "after"}, kp)
+	if !errors.Is(aerr, ErrFrozen) || !strings.Contains(aerr.Error(), firstReason) {
+		t.Fatalf("post-uncertain refusal = %v; want ErrFrozen preserving %q", aerr, firstReason)
 	}
 }

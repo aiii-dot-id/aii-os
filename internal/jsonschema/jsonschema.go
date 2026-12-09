@@ -1,20 +1,48 @@
 package jsonschema
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
+	"hash"
+	"io"
 	"math"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strings"
 )
 
 const maxDepth = 32
 
+const (
+	maxPatternBytes           = 1024
+	maxPatternRepeatExpansion = 256
+	maxPatternInsts           = 1024
+)
+
+func PatternBudgets() (bytes, repeatExpansion, instructions int) {
+	return maxPatternBytes, maxPatternRepeatExpansion, maxPatternInsts
+}
+
+const (
+	maxUniqueItems     = 10000
+	maxUniqueWorkNodes = 65536
+	maxUniqueWorkBytes = 1 << 20
+	maxUniqueDepth     = 128
+)
+
 type CompileError struct {
 	Path    string
 	Keyword string
 	Reason  string
+
+	HostLimit bool
+
+	NotRE2 bool
 }
+
+func (e *CompileError) PackageFault() bool { return e.NotRE2 }
 
 func (e *CompileError) Error() string {
 	return fmt.Sprintf("schema %s: keyword %q: %s", e.Path, e.Keyword, e.Reason)
@@ -23,6 +51,8 @@ func (e *CompileError) Error() string {
 type ValidationError struct {
 	Path   string
 	Reason string
+
+	Undeclared []string
 }
 
 func (e *ValidationError) Error() string { return fmt.Sprintf("%s: %s", e.Path, e.Reason) }
@@ -165,9 +195,9 @@ func compile(raw map[string]any, path string, depth int) (*Schema, error) {
 				err = &CompileError{Path: path, Keyword: k, Reason: "must be a string"}
 				break
 			}
-			re, rerr := regexp.Compile(p)
+			re, rerr := compilePattern(p, path)
 			if rerr != nil {
-				err = &CompileError{Path: path, Keyword: k, Reason: "not RE2 syntax: " + rerr.Error()}
+				err = rerr
 				break
 			}
 			s.pattern = re
@@ -305,6 +335,10 @@ func (s *Schema) typeAllowed(actual string) bool {
 	return false
 }
 
+var uniqueItemOp func()
+
+var uniqueKeySortOp func()
+
 func (s *Schema) validate(v any, path string) error {
 	actual := typeOf(v)
 	if !s.typeAllowed(actual) {
@@ -364,12 +398,8 @@ func (s *Schema) validate(v any, path string) error {
 			return &ValidationError{Path: path, Reason: fmt.Sprintf("%d items is above the maximum %d", len(t), *s.maxItems)}
 		}
 		if s.unique {
-			for i := range t {
-				for j := i + 1; j < len(t); j++ {
-					if equalJSON(t[i], t[j]) {
-						return &ValidationError{Path: fmt.Sprintf("%s[%d]", path, j), Reason: "duplicates an earlier item"}
-					}
-				}
+			if err := checkUniqueItems(t, path); err != nil {
+				return err
 			}
 		}
 		if s.items != nil {
@@ -412,7 +442,11 @@ func (s *Schema) validate(v any, path string) error {
 				if len(s.propNames) > 0 {
 					takes = strings.Join(s.propNames, ", ")
 				}
-				return &ValidationError{Path: path + "." + extra[0], Reason: "is not a declared property; it takes " + takes}
+				what := "a property it does not declare"
+				if len(extra) > 1 {
+					what = "properties it does not declare"
+				}
+				return &ValidationError{Path: path, Reason: "holds " + what + "; it takes " + takes, Undeclared: extra}
 			}
 		}
 	}
@@ -457,4 +491,228 @@ func equalJSON(a, b any) bool {
 		return true
 	}
 	return false
+}
+
+func compilePattern(p, path string) (*regexp.Regexp, error) {
+	if len(p) > maxPatternBytes {
+		return nil, &CompileError{
+			Path:      path,
+			Keyword:   "pattern",
+			Reason:    fmt.Sprintf("pattern length %d exceeds limit of %d bytes", len(p), maxPatternBytes),
+			HostLimit: true,
+		}
+	}
+	ast, err := syntax.Parse(p, syntax.Perl)
+	if err != nil {
+		return nil, &CompileError{Path: path, Keyword: "pattern", Reason: "not RE2 syntax: " + err.Error(), NotRE2: true}
+	}
+	if _, ok := patternRepeatExpansion(ast, maxPatternRepeatExpansion); !ok {
+		return nil, &CompileError{
+			Path:      path,
+			Keyword:   "pattern",
+			Reason:    fmt.Sprintf("pattern repetition expansion exceeds limit of %d", maxPatternRepeatExpansion),
+			HostLimit: true,
+		}
+	}
+	prog, err := syntax.Compile(ast.Simplify())
+	if err != nil {
+		return nil, &CompileError{Path: path, Keyword: "pattern", Reason: "not RE2 syntax: " + err.Error(), NotRE2: true}
+	}
+	if len(prog.Inst) > maxPatternInsts {
+		return nil, &CompileError{
+			Path:      path,
+			Keyword:   "pattern",
+			Reason:    fmt.Sprintf("pattern compiles to %d NFA instructions, exceeding limit of %d", len(prog.Inst), maxPatternInsts),
+			HostLimit: true,
+		}
+	}
+	re, err := regexp.Compile(p)
+	if err != nil {
+		return nil, &CompileError{Path: path, Keyword: "pattern", Reason: "not RE2 syntax: " + err.Error(), NotRE2: true}
+	}
+	return re, nil
+}
+
+func patternRepeatExpansion(re *syntax.Regexp, limit int) (int, bool) {
+	if re.Op == syntax.OpRepeat {
+		factor := re.Max
+		if factor < 0 {
+			factor = re.Min
+		}
+		if factor > limit {
+			return 0, false
+		}
+		subCost, ok := patternRepeatExpansion(re.Sub[0], limit)
+		if !ok {
+			return 0, false
+		}
+		if factor == 0 {
+			return 0, true
+		}
+		if subCost == 0 {
+			return factor, true
+		}
+		if subCost > limit/factor {
+			return 0, false
+		}
+		return factor * subCost, true
+	}
+	total := 0
+	for _, sub := range re.Sub {
+		c, ok := patternRepeatExpansion(sub, limit-total)
+		if !ok {
+			return 0, false
+		}
+		total += c
+		if total > limit {
+			return 0, false
+		}
+	}
+	return total, true
+}
+
+type uniqueBudget struct {
+	nodesLeft int
+	bytesLeft int
+}
+
+func (b *uniqueBudget) useNodes(n int) bool {
+	if n < 0 || n > b.nodesLeft {
+		return false
+	}
+	b.nodesLeft -= n
+	return true
+}
+
+func (b *uniqueBudget) useBytes(n int) bool {
+	if n < 0 || n > b.bytesLeft {
+		return false
+	}
+	b.bytesLeft -= n
+	return true
+}
+
+func checkUniqueItems(items []any, path string) error {
+	if len(items) > maxUniqueItems {
+		return &ValidationError{
+			Path:   path,
+			Reason: fmt.Sprintf("uniqueItems array length %d exceeds limit of %d items", len(items), maxUniqueItems),
+		}
+	}
+	if len(items) <= 1 {
+		return nil
+	}
+	budget := uniqueBudget{
+		nodesLeft: maxUniqueWorkNodes,
+		bytesLeft: maxUniqueWorkBytes,
+	}
+	seen := make(map[[sha256.Size]byte][]int)
+	h := sha256.New()
+	var sum [sha256.Size]byte
+
+	for i, item := range items {
+		if uniqueItemOp != nil {
+			uniqueItemOp()
+		}
+		h.Reset()
+		if err := hashCanonicalJSON(h, item, 0, &budget); err != nil {
+			return &ValidationError{Path: fmt.Sprintf("%s[%d]", path, i), Reason: err.Error()}
+		}
+		h.Sum(sum[:0])
+		if prevs, ok := seen[sum]; ok {
+			for _, prev := range prevs {
+				if uniqueItemOp != nil {
+					uniqueItemOp()
+				}
+				if equalJSON(items[prev], item) {
+					return &ValidationError{Path: fmt.Sprintf("%s[%d]", path, i), Reason: "duplicates an earlier item"}
+				}
+			}
+			seen[sum] = append(prevs, i)
+		} else {
+			seen[sum] = []int{i}
+		}
+	}
+	return nil
+}
+
+func hashCanonicalJSON(h hash.Hash, v any, depth int, b *uniqueBudget) error {
+	if depth > maxUniqueDepth {
+		return fmt.Errorf("uniqueItems nesting exceeds limit of %d", maxUniqueDepth)
+	}
+	if !b.useNodes(1) {
+		return fmt.Errorf("uniqueItems work exceeds limit of %d nodes", maxUniqueWorkNodes)
+	}
+	var lenBuf [8]byte
+	switch x := v.(type) {
+	case nil:
+		_, _ = h.Write([]byte{'N'})
+	case bool:
+		if x {
+			_, _ = h.Write([]byte{'B', 1})
+		} else {
+			_, _ = h.Write([]byte{'B', 0})
+		}
+	case float64:
+
+		if x == 0 {
+			x = 0
+		}
+		_, _ = h.Write([]byte{'F'})
+		binary.BigEndian.PutUint64(lenBuf[:], math.Float64bits(x))
+		_, _ = h.Write(lenBuf[:])
+	case string:
+		if !b.useBytes(len(x)) {
+			return fmt.Errorf("uniqueItems work exceeds limit of %d bytes", maxUniqueWorkBytes)
+		}
+		_, _ = h.Write([]byte{'S'})
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(x)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = io.WriteString(h, x)
+	case []any:
+		if len(x) > b.nodesLeft {
+			return fmt.Errorf("uniqueItems work exceeds limit of %d nodes", maxUniqueWorkNodes)
+		}
+		_, _ = h.Write([]byte{'['})
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(x)))
+		_, _ = h.Write(lenBuf[:])
+		for _, elem := range x {
+			if err := hashCanonicalJSON(h, elem, depth+1, b); err != nil {
+				return err
+			}
+		}
+		_, _ = h.Write([]byte{']'})
+	case map[string]any:
+
+		if !b.useNodes(len(x)) {
+			return fmt.Errorf("uniqueItems work exceeds limit of %d nodes", maxUniqueWorkNodes)
+		}
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			if !b.useBytes(len(k)) {
+				return fmt.Errorf("uniqueItems work exceeds limit of %d bytes", maxUniqueWorkBytes)
+			}
+			keys = append(keys, k)
+		}
+		if uniqueKeySortOp != nil {
+			uniqueKeySortOp()
+		}
+		sort.Strings(keys)
+		_, _ = h.Write([]byte{'{'})
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(keys)))
+		_, _ = h.Write(lenBuf[:])
+		for _, k := range keys {
+			binary.BigEndian.PutUint64(lenBuf[:], uint64(len(k)))
+			_, _ = h.Write(lenBuf[:])
+			_, _ = io.WriteString(h, k)
+			if err := hashCanonicalJSON(h, x[k], depth+1, b); err != nil {
+				return err
+			}
+		}
+		_, _ = h.Write([]byte{'}'})
+	default:
+		_, _ = h.Write([]byte{'?'})
+		_, _ = io.WriteString(h, fmt.Sprintf("%T", v))
+	}
+	return nil
 }

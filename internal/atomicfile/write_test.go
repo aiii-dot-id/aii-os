@@ -1,23 +1,17 @@
 package atomicfile
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 )
 
-// The whole-file writers are the doors fourteen copies of the same
-// sequence came through: unique temporary beside the target, the mode,
-// write, sync, close, publish. What these tests hold them to is what the
-// copies each got wrong at least once — content published whole, the
-// temporary never left behind, and a secret's mode meaning owner-only on
-// every platform.
-
-// onlyEntry fails unless dir holds exactly the one name: a leftover
-// temporary is the shape a later reader mistakes for a crash.
 func onlyEntry(t *testing.T, dir, name string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -50,9 +44,6 @@ func TestWriteReplacePublishesWholeAndLeavesNoTemporary(t *testing.T) {
 	onlyEntry(t, dir, "config.json")
 }
 
-// A publish that cannot happen leaves the old content where it was and
-// takes its temporary with it. The target here is a directory, which no
-// rename may replace with a file.
 func TestWriteReplaceThatCannotPublishLeavesTheOldAndNoTemporary(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state")
@@ -91,10 +82,6 @@ func TestWriteNewRefusesAnExistingFile(t *testing.T) {
 	onlyEntry(t, dir, "identity.key")
 }
 
-// A mode with no group or other bits is a request for secrecy, and on
-// Windows only the DACL can grant it; any other mode is a plain mode.
-// The mode is the one asked for, not the one a umask or a stale file
-// leaves.
 func TestWriteGivesTheModeAndRestrictsASecretToItsOwner(t *testing.T) {
 	for _, tc := range []struct {
 		perm   os.FileMode
@@ -120,7 +107,7 @@ func TestWriteGivesTheModeAndRestrictsASecretToItsOwner(t *testing.T) {
 				t.Errorf("%s %o: restricted to owner = %v, want %v", write.name, tc.perm, restricted, tc.secret)
 			}
 			if runtime.GOOS == "windows" {
-				continue // the mode bits are not the protection there
+				continue
 			}
 			fi, err := os.Stat(path)
 			if err != nil {
@@ -130,5 +117,87 @@ func TestWriteGivesTheModeAndRestrictsASecretToItsOwner(t *testing.T) {
 				t.Errorf("%s %o: mode = %o", write.name, tc.perm, fi.Mode().Perm())
 			}
 		}
+	}
+}
+
+func TestAWriteThatFailsAfterItsTemporaryWasCreatedLeavesNone(t *testing.T) {
+	writers := map[string]func(string, []byte, os.FileMode) (bool, error){"replace": WriteReplace, "new": WriteNew}
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			kept := filepath.Join(dir, "kept")
+			if err := os.WriteFile(kept, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path := kept
+			if name == "new" {
+				path = filepath.Join(dir, "fresh")
+			}
+			refused := errors.New("stand-in: sync refused")
+			during := -1
+			prev := syncStaged
+			t.Cleanup(func() { syncStaged = prev })
+			syncStaged = func(*os.File) error {
+				if entries, err := os.ReadDir(dir); err == nil {
+					during = len(entries)
+				}
+				return refused
+			}
+
+			published, err := write(path, []byte("new"), 0o600)
+			if during != 2 {
+				t.Fatalf("premise: the folder held %d entries when the sync was refused, want the kept file and the temporary", during)
+			}
+			if published || !errors.Is(err, refused) {
+				t.Fatalf("published=%v err=%v, want nothing published and the refused sync", published, err)
+			}
+			var left *LeftoverError
+			if errors.As(err, &left) {
+				t.Fatalf("the temporary file was said to be left at %s although nothing kept it from being removed: %v", left.Path, err)
+			}
+			if got, _ := os.ReadFile(kept); string(got) != "old" {
+				t.Fatalf("the kept file was disturbed: %q", got)
+			}
+			onlyEntry(t, dir, "kept")
+		})
+	}
+}
+
+func TestATemporaryThatCannotBeRemovedIsSaidWithItsPath(t *testing.T) {
+	dir := t.TempDir()
+	stuck := filepath.Join(dir, "stuck")
+	if err := os.Mkdir(stuck, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stuck, "inside"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	taken := &fs.PathError{Op: "link", Path: filepath.Join(dir, "taken"), Err: fs.ErrExist}
+
+	err := unstage(stuck, taken)
+	var left *LeftoverError
+	if !errors.As(err, &left) || left.Path != stuck {
+		t.Fatalf("the failure does not say the temporary left at %s: %v", stuck, err)
+	}
+	if !errors.Is(err, fs.ErrExist) || !strings.HasPrefix(err.Error(), taken.Error()) {
+		t.Fatalf("the failure that made the removal necessary is not said first: %v", err)
+	}
+	if !strings.Contains(err.Error(), stuck) {
+		t.Fatalf("the failure does not name the path still there: %v", err)
+	}
+	if _, serr := os.Lstat(stuck); serr != nil {
+		t.Fatalf("premise: the stand-in for the temporary is gone: %v", serr)
+	}
+
+	gone := filepath.Join(dir, "gone")
+	if err := os.WriteFile(gone, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = unstage(gone, taken)
+	if errors.As(err, &left) || !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("a temporary that was removed is said to be left, or its cause was lost: %v", err)
+	}
+	if _, serr := os.Lstat(gone); !errors.Is(serr, fs.ErrNotExist) {
+		t.Fatalf("the temporary was not removed: %v", serr)
 	}
 }

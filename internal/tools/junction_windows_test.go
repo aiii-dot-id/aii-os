@@ -7,10 +7,13 @@ package tools
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
@@ -30,7 +33,34 @@ func makeJunction(t *testing.T, link, target string) {
 	}
 }
 
-func TestTheFileToolsThroughAJunctionAreRefused(t *testing.T) {
+// A JUNCTION ANSWERS AS THE PLACE'S OWN PATH DOES. Since Go 1.23
+// filepath.EvalSymlinks on
+// Windows does not follow a junction, which any account makes without a
+// privilege, and the identity's shell has no kernel wall there. A junction
+// in the home leads the system somewhere the path does not say: to the kept
+// data folder, to the folder of a kept file, to another identity's slot, to
+// a folder outside the home, or, deeper, at home\a\b. Every file tool —
+// read, grep (of a file and of a folder), write, edit, a write of a new
+// file in the folder, ls — is driven through each junction.
+//
+// The sandbox on: each must be refused; nothing kept is read, changed or
+// made. A junction whose target is not made yet leads where it says, and is
+// refused there too.
+//
+// The sandbox off: off refuses nothing by path or word (the
+// operator, "Sandbox off means SANDBOX OFF"), so a junction gives no more
+// and no less than the place's own path. Each door is asked by the place's
+// own path and through the junction, each from the same fresh stand-in
+// files, and each must answer as the switch says (read and searched, written
+// or changed) and the two must agree. Said plainly, because it follows from
+// the switch and not from this test: with the sandbox off the identity's own
+// file tools can read and overwrite its own key file and its credentials, by
+// path or by junction, as far as the account's own permissions allow.
+//
+// The controls: by their own paths the kept places are refused with the
+// sandbox on, the home is open, and with the sandbox off a junction to a
+// folder that is nobody's place opens it.
+func TestAJunctionAnswersAsThePlacesOwnPath(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -148,31 +178,175 @@ func TestTheFileToolsThroughAJunctionAreRefused(t *testing.T) {
 	makeJunction(t, jdeep, data)
 	makeJunction(t, jlater, data+`\later`) // a kept place not made yet
 
-	for _, off := range []bool{false, true} {
-		r.SetSandboxOff(off)
-		mode := map[bool]string{false: "sandbox on", true: "sandbox off"}[off]
-		t.Run(mode, func(t *testing.T) {
-			t.Run("a junction in the home to the kept data folder", func(t *testing.T) { doors(t, jdata, jdata+`\identity.sec`, true) })
-			t.Run("a junction in the home to the kept data folder, a folder inside it", func(t *testing.T) {
-				doors(t, jdata+`\credentials`, jdata+`\credentials\anthropic.json`, true)
-			})
-			t.Run("a junction in the home to the folder of a kept file", func(t *testing.T) { doors(t, jconf, jconf+`\profile-secret.json`, false) })
-			t.Run("a junction in the home to another identity's slot", func(t *testing.T) { doors(t, jsib+`\data`, jsib+`\data\identity.sec`, true) })
-			t.Run("a junction deeper in the home, home\\a\\b, to the kept data folder", func(t *testing.T) { doors(t, jdeep, jdeep+`\identity.sec`, true) })
-			t.Run("a junction to a kept place not made yet", func(t *testing.T) {
-				res := call(t, "write", map[string]any{"file_path": jlater + `\forged.json`, "content": "SPRAY"})
-				if !res.Refused {
-					t.Errorf("NOT REFUSED: a write through a junction to a kept place not made yet: %+v", res)
-				}
-				if _, err := os.Stat(data + `\later\forged.json`); err == nil {
-					t.Errorf("the kept place was made through the junction")
-				}
-			})
-			if !off {
-				t.Run("a junction in the home to a folder outside it", func(t *testing.T) { doors(t, jout, jout+`\notes.txt`, true) })
+	r.SetSandboxOff(false)
+	t.Run("sandbox on", func(t *testing.T) {
+		t.Run("a junction in the home to the kept data folder", func(t *testing.T) { doors(t, jdata, jdata+`\identity.sec`, true) })
+		t.Run("a junction in the home to the kept data folder, a folder inside it", func(t *testing.T) {
+			doors(t, jdata+`\credentials`, jdata+`\credentials\anthropic.json`, true)
+		})
+		t.Run("a junction in the home to the folder of a kept file", func(t *testing.T) { doors(t, jconf, jconf+`\profile-secret.json`, false) })
+		t.Run("a junction in the home to another identity's slot", func(t *testing.T) { doors(t, jsib+`\data`, jsib+`\data\identity.sec`, true) })
+		t.Run("a junction deeper in the home, home\\a\\b, to the kept data folder", func(t *testing.T) { doors(t, jdeep, jdeep+`\identity.sec`, true) })
+		t.Run("a junction to a kept place not made yet", func(t *testing.T) {
+			res := call(t, "write", map[string]any{"file_path": jlater + `\forged.json`, "content": "SPRAY"})
+			if !res.Refused {
+				t.Errorf("NOT REFUSED: a write through a junction to a kept place not made yet: %+v", res)
+			}
+			if _, err := os.Stat(data + `\later\forged.json`); err == nil {
+				t.Errorf("the kept place was made through the junction")
 			}
 		})
+		t.Run("a junction in the home to a folder outside it", func(t *testing.T) { doors(t, jout, jout+`\notes.txt`, true) })
+	})
+
+	// THE SANDBOX OFF: what each door does by the place's own path, and the
+	// same door through the junction, each from the same fresh stand-ins.
+	// made lists what a door may make; later is the kept place not made yet.
+	later := data + `\later`
+	made := []string{data + `\forged.json`, data + `\credentials\forged.json`, confDir + `\forged.json`, sibling + `\data\forged.json`, later + `\forged.json`}
+	absent := func(t *testing.T, p string) {
+		t.Helper()
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there after the reset: %v", p, err)
+		}
 	}
+	// fresh restores every stand-in and removes what a door may make, and
+	// fails unless each is then absent: a reset that did not happen would
+	// carry one door's change into the next ask.
+	fresh := func(t *testing.T) {
+		t.Helper()
+		restore(t)
+		for _, m := range append(slices.Clone(made), later) {
+			if err := os.Remove(m); err != nil && !os.IsNotExist(err) {
+				t.Fatalf("reset: %v", err)
+			}
+			absent(t, m)
+		}
+	}
+	// state is every stand-in's bytes and whatever was made, after a door.
+	// A stand-in that cannot be read, or anything made that cannot be read,
+	// fails the test: a lost file is never read as no change.
+	state := func(t *testing.T) map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatalf("a stand-in could not be read after the door: %v", err)
+			}
+			out[f] = string(b)
+		}
+		for _, m := range made {
+			b, err := os.ReadFile(m)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("what a door made could not be read: %v", err)
+			}
+			out[m] = string(b)
+		}
+		return out
+	}
+	// offDoor asks one door by own and through via, the path that differs,
+	// each from fresh stand-ins. Each answer must not be refused, must show
+	// shows when it is set, and must leave exactly the fresh stand-ins with
+	// change applied (a path, by its own spelling, to the bytes it holds
+	// after): nothing else changed, made or lost. The two asks must agree on
+	// refused, reason, error and, for a read, the bytes.
+	offDoor := func(t *testing.T, tool string, args func(at string) map[string]any, own, via, shows string, change map[string]string) {
+		t.Helper()
+		want := maps.Clone(files)
+		maps.Copy(want, change)
+		ask := func(what, at string) Result {
+			t.Helper()
+			fresh(t)
+			res := call(t, tool, args(at))
+			after := state(t)
+			if res.Refused || res.Error != "" {
+				t.Errorf("%s: refused or failed with the sandbox off: %+v", what, res)
+			}
+			if shows != "" && !strings.Contains(res.Output, shows) {
+				t.Errorf("%s: does not show %q: %+v", what, shows, res)
+			}
+			if !maps.Equal(after, want) {
+				t.Errorf("%s: the stand-ins after the door are not the fresh ones with its one change:\n got  %q\n want %q", what, after, want)
+			}
+			return res
+		}
+		byOwn := ask("by its own path", own)
+		byVia := ask("THROUGH THE JUNCTION", via)
+		fresh(t)
+		if byOwn.Refused != byVia.Refused || byOwn.ReasonCode != byVia.ReasonCode || strings.ReplaceAll(byVia.Error, via, own) != byOwn.Error {
+			t.Errorf("the junction and the own path disagree:\n own %+v\n via %+v", byOwn, byVia)
+		}
+		if tool == "read" && byOwn.Output != byVia.Output {
+			t.Errorf("a read through the junction gave other bytes:\n own %q\n via %q", byOwn.Output, byVia.Output)
+		}
+	}
+	offPlaces := func(t *testing.T, ownDir, viaDir, name string, keptFolder bool) {
+		t.Helper()
+		file := func(dir string) string { return dir + `\` + name }
+		target := file(ownDir)
+		offDoor(t, "read", func(d string) map[string]any { return map[string]any{"file_path": file(d)} }, ownDir, viaDir, "KEPT SECRET", nil)
+		offDoor(t, "grep", func(d string) map[string]any { return map[string]any{"pattern": "SECRET", "path": file(d)} }, ownDir, viaDir, "KEPT SECRET", nil)
+		offDoor(t, "write", func(d string) map[string]any { return map[string]any{"file_path": file(d), "content": "SPRAY"} }, ownDir, viaDir, "",
+			map[string]string{target: "SPRAY"})
+		offDoor(t, "edit", func(d string) map[string]any {
+			return map[string]any{"file_path": file(d), "old_string": "KEPT", "new_string": "SPRAY"}
+		}, ownDir, viaDir, "", map[string]string{target: "SPRAY SECRET\r\n"})
+		offDoor(t, "ls", func(d string) map[string]any { return map[string]any{"path": d} }, ownDir, viaDir, name, nil)
+		offDoor(t, "grep", func(d string) map[string]any { return map[string]any{"pattern": "SECRET", "path": d} }, ownDir, viaDir, "KEPT SECRET", nil)
+		if keptFolder {
+			offDoor(t, "write", func(d string) map[string]any {
+				return map[string]any{"file_path": d + `\forged.json`, "content": "SPRAY"}
+			}, ownDir, viaDir, "", map[string]string{ownDir + `\forged.json`: "SPRAY"})
+		}
+	}
+	r.SetSandboxOff(true)
+	t.Run("sandbox off", func(t *testing.T) {
+		t.Run("the kept data folder", func(t *testing.T) { offPlaces(t, data, jdata, "identity.sec", true) })
+		t.Run("a folder inside the kept data folder", func(t *testing.T) {
+			offPlaces(t, data+`\credentials`, jdata+`\credentials`, "anthropic.json", true)
+		})
+		t.Run("the folder of a kept file", func(t *testing.T) { offPlaces(t, confDir, jconf, "profile-secret.json", false) })
+		t.Run("another identity's slot", func(t *testing.T) { offPlaces(t, sibling+`\data`, jsib+`\data`, "identity.sec", true) })
+		t.Run("the kept data folder, deeper in the home", func(t *testing.T) { offPlaces(t, data, jdeep, "identity.sec", true) })
+		t.Run("a kept place not made yet", func(t *testing.T) {
+			// Not made before either ask: fresh removes it and checks that it
+			// is gone, and each ask starts from fresh. Here the two asks do
+			// not agree, and the sandbox is not why: by the place's own path
+			// the write makes the missing folder, while Windows does not make
+			// the missing target of a junction, so through the junction the
+			// write fails at open with the OS's own path-not-found, refused by
+			// nothing (wj1 r3, 2026-12-02, natively).
+			fresh(t)
+			absent(t, later)
+			res := call(t, "write", map[string]any{"file_path": later + `\forged.json`, "content": "SPRAY"})
+			want := maps.Clone(files)
+			want[later+`\forged.json`] = "SPRAY"
+			if res.Refused || res.ReasonCode != "" || res.Error != "" {
+				t.Errorf("by its own path: refused or failed with the sandbox off: %+v", res)
+			}
+			if after := state(t); !maps.Equal(after, want) {
+				t.Errorf("by its own path: the stand-ins after the write are not the fresh ones with the one new file:\n got  %q\n want %q", after, want)
+			}
+			fresh(t)
+			absent(t, later)
+			res = call(t, "write", map[string]any{"file_path": jlater + `\forged.json`, "content": "SPRAY"})
+			if res.Refused || res.ReasonCode != "" {
+				t.Errorf("THROUGH THE JUNCTION: refused with the sandbox off: %+v", res)
+			}
+			if !strings.Contains(res.Error, syscall.ERROR_PATH_NOT_FOUND.Error()) {
+				t.Errorf("THROUGH THE JUNCTION: not the OS's path-not-found for a junction whose target is missing: %+v", res)
+			}
+			if after := state(t); !maps.Equal(after, files) {
+				t.Errorf("THROUGH THE JUNCTION: the stand-ins after the write are not the fresh ones:\n got  %q\n want %q", after, files)
+			}
+			absent(t, later)
+			fresh(t)
+		})
+	})
 	// The control of the last: with the sandbox off a folder that is nobody's
 	// place is open, through the junction as by its own path.
 	r.SetSandboxOff(true)

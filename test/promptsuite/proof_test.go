@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -90,7 +91,15 @@ func testHost(t *testing.T, _ string) build {
 			hostErr = err
 			return
 		}
-		hostBuilt, hostErr = buildHost(goTool, root, filepath.Join(dir, "aii"+exeSuffix()))
+		out := filepath.Join(dir, "aii"+exeSuffix())
+		cmd := exec.Command(goTool, "build", "-buildvcs=false", "-o", out, "./cmd/aii")
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+		if blob, err := cmd.CombinedOutput(); err != nil {
+			hostErr = fmt.Errorf("build the host from %s: %v\n%s", root, err, blob)
+			return
+		}
+		hostBuilt, hostErr = takeHost(out)
 	})
 	if hostErr != nil {
 		t.Fatal(hostErr)

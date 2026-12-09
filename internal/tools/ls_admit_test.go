@@ -34,11 +34,10 @@ func TestLsIsAdmittedLikeTheOtherFileTools(t *testing.T) {
 			t.Errorf("grep %s answers as ls now does: %+v", c.path, res)
 		}
 	}
-	// The control: a listing of the directory that holds the place lists
-	// what is the identity's, and counts the kept entry without naming it.
+
 	res := modelCall(t, r, "ls", map[string]any{"path": "data"})
 	if res.Refused || res.Error != "" || !strings.Contains(res.Output, "notes.txt") || strings.Contains(res.Output, "credentials") ||
-		!strings.Contains(res.Output, "1 path(s) protected by the substrate floor were not listed") {
+		!strings.Contains(res.Output, "1 path(s) kept by the host (on the substrate floor, or among the places the shell's wall keeps) were not listed") {
 		t.Fatalf("ls data lists the identity's entries and counts the kept one: %+v", res)
 	}
 }

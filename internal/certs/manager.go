@@ -74,8 +74,9 @@ type Manager struct {
 }
 
 const (
-	accountKeyFile = "account.key"
-	stateFile      = "state.json"
+	accountKeyFile   = "account.key"
+	stateFile        = "state.json"
+	unpublishTimeout = 30 * time.Second
 )
 
 var (
@@ -293,6 +294,7 @@ func (m *Manager) obtain(ctx context.Context) (retErr error) {
 	if m.cfg.Publisher == nil {
 		return ErrNoPublisher
 	}
+	var unpublishErr error
 	m.mu.Lock()
 	m.state.LastAttempt = m.cfg.Now()
 	m.mu.Unlock()
@@ -302,7 +304,13 @@ func (m *Manager) obtain(ctx context.Context) (retErr error) {
 		if retErr == nil {
 			m.state.LastError = ""
 			m.keep("the new certificate's state")
+			if unpublishErr != nil {
+				logsink.Warn("certs.error", "challenge for %s was not unpublished — the certificate is unaffected: %v", m.cfg.Name, unpublishErr)
+			}
 			return
+		}
+		if unpublishErr != nil {
+			retErr = errors.Join(retErr, unpublishErr)
 		}
 		m.state.LastError = retErr.Error()
 		if err := m.saveState(); err != nil {
@@ -343,15 +351,24 @@ func (m *Manager) obtain(ctx context.Context) (retErr error) {
 			return err
 		}
 		fqdn := "_acme-challenge." + z.Identifier.Value
+		unpublish := func() {
+			uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unpublishTimeout)
+			defer cancel()
+			if uerr := m.cfg.Publisher.Unpublish(uctx, fqdn, txt); uerr != nil {
+				unpublishErr = errors.Join(unpublishErr, fmt.Errorf("unpublish challenge for %s: %w", fqdn, uerr))
+			}
+		}
+
 		if err := m.cfg.Publisher.Publish(ctx, fqdn, txt); err != nil {
+			unpublish()
 			return fmt.Errorf("publish challenge: %w", err)
 		}
 		if _, err := client.Accept(ctx, chal); err != nil {
-			_ = m.cfg.Publisher.Unpublish(ctx, fqdn, txt)
+			unpublish()
 			return fmt.Errorf("accept challenge: %w", err)
 		}
 		_, werr := client.WaitAuthorization(ctx, z.URI)
-		_ = m.cfg.Publisher.Unpublish(ctx, fqdn, txt)
+		unpublish()
 		if werr != nil {
 			return fmt.Errorf("validation: %w", werr)
 		}

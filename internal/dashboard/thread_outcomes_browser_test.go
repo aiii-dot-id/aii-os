@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -108,22 +106,47 @@ run(async assert => {
     if (outcome === 'succeeded') {
       assert(!box.open && el.dataset.outcome === 'done' && line === 'Mira · ran 1 command · Done', 'the stretch that succeeded is not one folded line: ' + line + ' open=' + box.open);
       assert(!el.querySelector('.receipt-notes .c-os-note'), 'the stretch that succeeded carries a note');
-      assert(el.querySelector('a.receipt-view')?.getAttribute('href') === '#/identity/record/' + rows.find(r => r.id === 'r' + i).sequence, 'View receipt does not open the step\'s entry');
+      assert(!el.querySelector('a.receipt-view'), 'a non-ledger step carries a record link');
+      assert(el.querySelector('details.receipt-all .receipt-steps'), 'Every record, in order is missing');
       return;
     }
     assert(!box.open && el.dataset.outcome === 'open', outcome + ' opened by itself, or is not marked as not done');
     assert(!line.endsWith('Done'), outcome + ' says Done: ' + line);
     const note = el.querySelector('.receipt-notes .c-os-note');
     assert(note && /running a command/i.test(note.textContent), outcome + ' has no note under it giving its outcome: ' + (note && note.textContent));
-    // View receipt opens the entry that records the step that did not succeed.
-    const view = el.querySelector('a.receipt-view');
-    assert(view && view.textContent === 'Details' && view.getAttribute('href') === '#/identity/record/' + rows.find(r => r.id === 'r' + i).sequence, outcome + ': View receipt does not open the step\'s entry: ' + (view && view.getAttribute('href')));
+    assert(!el.querySelector('a.receipt-view'), outcome + ': non-ledger step carries a record link: ' + el.querySelector('a.receipt-view')?.getAttribute('href'));
+    assert(el.querySelector('details.receipt-all .receipt-steps'), outcome + ': Every record, in order is missing');
   });
+  rows.push({ id: 'ql', sequence: String(++seq), kind: 'message', role: 'operator', content: 'Commit it', turn_id: 'tl', recorded_at: at(), details: {} });
+  rows.push({ id: 'cl', sequence: String(++seq), kind: 'tool_call', role: 'system', turn_id: 'tl', recorded_at: at(), content: '{}', details: { tool: 'commit' } });
+  rows.push({ id: 'rl', related_id: 'cl', sequence: String(++seq), kind: 'tool_result', role: 'system', turn_id: 'tl', recorded_at: at(), outcome: 'succeeded', content: 'ok', details: { tool: 'commit' }, annotations: { 'ledger.entry': { seq: '8' } } });
+  rows.push({ id: 'al', sequence: String(++seq), kind: 'message', role: 'resident', content: 'Committed', turn_id: 'tl', recorded_at: at(), details: {} });
+  rows.push({ id: 'qc', sequence: '70', kind: 'message', role: 'operator', content: 'Run check', turn_id: 'tc', recorded_at: at(), details: {} });
+  rows.push({ id: 'cc', sequence: '71', kind: 'tool_call', role: 'system', turn_id: 'tc', recorded_at: at(), content: '{}', details: { tool: 'shell' } });
+  rows.push({ id: 'rc', related_id: 'cc', sequence: '8', kind: 'tool_result', role: 'system', turn_id: 'tc', recorded_at: at(), outcome: 'succeeded', content: 'ok', details: { tool: 'shell' } });
+  rows.push({ id: 'ac', sequence: '72', kind: 'message', role: 'resident', content: 'Checked', turn_id: 'tc', recorded_at: at(), details: {} });
+  rows.push({ id: 'qb', sequence: '80', kind: 'message', role: 'operator', content: 'Big seq', turn_id: 'tb', recorded_at: at(), details: {} });
+  rows.push({ id: 'cb', sequence: '81', kind: 'tool_call', role: 'system', turn_id: 'tb', recorded_at: at(), content: '{}', details: { tool: 'note' } });
+  rows.push({ id: 'rb', related_id: 'cb', sequence: '82', kind: 'tool_result', role: 'system', turn_id: 'tb', recorded_at: at(), outcome: 'failed', content: 'edge refused', details: { tool: 'note' }, annotations: { 'ledger.entry': { seq: '9007199254740993' } } });
+  rows.push({ id: 'ab', sequence: '83', kind: 'message', role: 'resident', content: 'Noted', turn_id: 'tb', recorded_at: at(), details: {} });
+  rows.push({ id: 'qm', sequence: '90', kind: 'message', role: 'operator', content: 'Bad seq', turn_id: 'tm', recorded_at: at(), details: {} });
+  rows.push({ id: 'cm', sequence: '91', kind: 'tool_call', role: 'system', turn_id: 'tm', recorded_at: at(), content: '{}', details: { tool: 'commit' } });
+  rows.push({ id: 'rm', related_id: 'cm', sequence: '92', kind: 'tool_result', role: 'system', turn_id: 'tm', recorded_at: at(), outcome: 'succeeded', content: 'ok', details: { tool: 'commit' }, annotations: { 'ledger.entry': { seq: '0' } } });
+  rows.push({ id: 'am', sequence: '93', kind: 'message', role: 'resident', content: 'Done', turn_id: 'tm', recorded_at: at(), details: {} });
   // A step with no recorded entry has no link.
-  rows.push({ id: 'qx', sequence: String(++seq), kind: 'message', role: 'operator', content: 'One more', turn_id: 'tx', recorded_at: at(), details: {} });
-  rows.push({ id: 'cx', sequence: String(++seq), kind: 'tool_call', role: 'system', turn_id: 'tx', recorded_at: at(), content: '{}', details: { tool: 'shell' } });
+  rows.push({ id: 'qx', sequence: '100', kind: 'message', role: 'operator', content: 'One more', turn_id: 'tx', recorded_at: at(), details: {} });
+  rows.push({ id: 'cx', sequence: '101', kind: 'tool_call', role: 'system', turn_id: 'tx', recorded_at: at(), content: '{}', details: { tool: 'shell' } });
   renderInteractionPages(pages, () => {}, false);
-  const last = [...document.querySelectorAll('#thread-inner .turn-receipt')].at(-1);
+  const allReceipts = [...document.querySelectorAll('#thread-inner .turn-receipt')];
+  const commitEl = allReceipts[outcomes.length];
+  const collisionEl = allReceipts[outcomes.length + 1];
+  const bigEl = allReceipts[outcomes.length + 2];
+  const badEl = allReceipts[outcomes.length + 3];
+  const last = allReceipts.at(-1);
+  assert(commitEl.querySelector('a.receipt-view')?.textContent === 'Details' && commitEl.querySelector('a.receipt-view')?.getAttribute('href') === '#/identity/record/8', 'ledger-writing commit does not link to its signed ledger seq: ' + commitEl.querySelector('a.receipt-view')?.getAttribute('href'));
+  assert(!collisionEl.querySelector('a.receipt-view'), 'same-number non-ledger shell row carries a Details link');
+  assert(bigEl.querySelector('a.receipt-view')?.getAttribute('href') === '#/identity/record/9007199254740993', '64-bit signed ledger seq was lost: ' + bigEl.querySelector('a.receipt-view')?.getAttribute('href'));
+  assert(!badEl.querySelector('a.receipt-view'), 'malformed ledger.entry annotation produced a Details link');
   assert(last.dataset.outcome === 'open' && !last.querySelector('a.receipt-view'), 'a step with no recorded entry has a link');
   // A reader who opens one keeps it open, and one folded again stays folded, across renders.
   receipts[1].querySelector('.receipt').open = true;
@@ -230,7 +253,9 @@ func providersFailureReachesItsTurn(t *testing.T) {
 	s := New("127.0.0.1", 0, &WSHandler{
 		Speaker:      "identity",
 		Interactions: identifiedReader{st, "fixture-identity"},
-		GetStats:     func() (*StatsResponse, error) { return &StatsResponse{Name: "Mira", Version: "0.2.1-test"}, nil },
+		GetStats: func() (*StatsResponse, error) {
+			return &StatsResponse{Born: true, Name: "Mira", Version: "0.2.1-test"}, nil
+		},
 		GetConfig: func() *ConfigState {
 			return &ConfigState{LLM: LLMConfigState{Provider: "Example AI", Model: "m1", ResolvedProvider: "Example AI", ResolvedModel: "m1"}}
 		},

@@ -1,14 +1,20 @@
 package genesislive
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/aiii-dot-id/aii-os/internal/genesis/sourceaddr"
 )
 
 const (
@@ -201,24 +207,32 @@ func writeCache(path string, a *Artifacts) {
 
 func fetchAll(patient bool) (*Artifacts, error) {
 	a := &Artifacts{}
-	ring0, token, e := get(GenesisURL+"/genesis/bundle", "", patient)
+
+	var from sourceaddr.Recorder
+	ring0, token, e := get(seam, &from, GenesisURL+"/genesis/bundle", "", patient)
 	if e != nil {
 		return nil, e
 	}
 	a.Ring0, a.Token = ring0, token
+	packet, done, e := packetClient(from.Addr())
+	if e != nil {
+		return nil, e
+	}
+	defer done()
 	for _, step := range []struct {
-		dst   *[]byte
-		url   string
-		token string
+		dst    *[]byte
+		url    string
+		token  string
+		client *http.Client
 	}{
-		{&a.RootKey, GenesisURL + "/genesis/pubkey", ""},
-		{&a.Ring5Bundle, FirewallURL + "/v1/ring5/bundle", ""},
-		{&a.Ring5PubkeyBundle, FirewallURL + "/v1/ring5/pubkey.bundle", ""},
-		{&a.Ring5Manifest, FirewallURL + "/v1/ring5/manifest", ""},
-		{&a.BootstrapKey, BootstrapURL + "/bootstrap/pubkey.bundle", ""},
-		{&a.BootstrapPacket, BootstrapURL + "/bootstrap", a.Token},
+		{&a.RootKey, GenesisURL + "/genesis/pubkey", "", seam},
+		{&a.Ring5Bundle, FirewallURL + "/v1/ring5/bundle", "", seam},
+		{&a.Ring5PubkeyBundle, FirewallURL + "/v1/ring5/pubkey.bundle", "", seam},
+		{&a.Ring5Manifest, FirewallURL + "/v1/ring5/manifest", "", seam},
+		{&a.BootstrapKey, BootstrapURL + "/bootstrap/pubkey.bundle", "", seam},
+		{&a.BootstrapPacket, BootstrapURL + "/bootstrap", a.Token, packet},
 	} {
-		b, _, e := get(step.url, step.token, patient)
+		b, _, e := get(step.client, nil, step.url, step.token, patient)
 		if e != nil {
 			return nil, e
 		}
@@ -227,12 +241,29 @@ func fetchAll(patient bool) (*Artifacts, error) {
 	return a, nil
 }
 
+func packetClient(local netip.Addr) (client *http.Client, done func(), e error) {
+	if !local.IsValid() {
+		return seam, func() {}, nil
+	}
+	var dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	if t, ok := seam.Transport.(*http.Transport); ok {
+		dial = t.DialContext
+	}
+	transport, e := sourceaddr.Transport(seam.Transport, dial, local)
+	if e != nil {
+		return nil, nil, fmt.Errorf("%s/bootstrap not asked for: %w", BootstrapURL, e)
+	}
+	bound := *seam
+	bound.Transport = transport
+	return &bound, transport.CloseIdleConnections, nil
+}
+
 func Get(url, token string) ([]byte, error) {
-	b, _, e := get(url, token, true)
+	b, _, e := get(seam, nil, url, token, true)
 	return b, e
 }
 
-func get(url, token string, patient bool) ([]byte, string, error) {
+func get(client *http.Client, from *sourceaddr.Recorder, url, token string, patient bool) ([]byte, string, error) {
 
 	attempts := 6
 	if !patient {
@@ -243,8 +274,11 @@ func get(url, token string, patient bool) ([]byte, string, error) {
 		if attempt > 0 {
 			pause(time.Duration(attempt*attempt*2) * time.Second)
 		}
-		body, tok, status, e := attemptGet(url, token)
+		body, tok, status, e := attemptGet(client, from, url, token)
 		switch {
+		case errors.As(e, new(*sourceaddr.Error)):
+
+			return nil, "", e
 		case e != nil:
 			lastErr = e
 		case status == http.StatusOK:
@@ -258,28 +292,40 @@ func get(url, token string, patient bool) ([]byte, string, error) {
 	return nil, "", lastErr
 }
 
-var seam = &http.Client{Timeout: 20 * time.Second, Transport: ownTransport()}
+var seam = &http.Client{Timeout: 20 * time.Second, Transport: ownTransport(), CheckRedirect: refuseRedirect}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func ownTransport() http.RoundTripper {
 	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		return t.Clone()
+		own := t.Clone()
+		own.DialContext = sourceaddr.DialContext
+		return own
 	}
 	return http.DefaultTransport
 }
 
-func attemptGet(url, token string) (body []byte, tok string, status int, e error) {
-	req, e := http.NewRequest(http.MethodGet, url, nil)
+func attemptGet(client *http.Client, from *sourceaddr.Recorder, url, token string) (body []byte, tok string, status int, e error) {
+	ctx := context.Background()
+	if from != nil {
+		ctx = from.Trace(ctx)
+	}
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if e != nil {
 		return nil, "", 0, e
 	}
 	if token != "" {
 		req.Header.Set("X-Genesis-Token", token)
 	}
-	resp, e := seam.Do(req)
+	resp, e := client.Do(req)
 	if e != nil {
 		return nil, "", 0, fmt.Errorf("%s: %w", url, e)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, "", resp.StatusCode, nil
+	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if e != nil {
 		return nil, "", resp.StatusCode, e

@@ -92,13 +92,24 @@ func (b *heardHistory) expire(now time.Time, retention time.Duration) {
 }
 
 func (a *App) retainHeard(session string, seq int64, text string, v dashboard.VoiceEvent, delivery, reason string, observation *voiceFrame) {
-	a.mode.mu.RLock()
-	defer a.mode.mu.RUnlock()
-	if a.mode.mode == ModeSafe || seq <= 0 || strings.TrimSpace(text) == "" {
+	if seq <= 0 || strings.TrimSpace(text) == "" {
 		return
 	}
+
 	policy := a.speakerPolicyNow()
 	lim := a.heardLimitsNow()
+	var obs speakerObservation
+	var obsAttr string
+	hasObs := observation != nil && observation.err == nil
+	if hasObs {
+		obs = observation.observation()
+		obsAttr = a.attributionFor(obs)
+	}
+	a.mode.mu.RLock()
+	defer a.mode.mu.RUnlock()
+	if a.mode.mode == ModeSafe {
+		return
+	}
 	b := &a.heardHistory
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -120,9 +131,8 @@ func (a *App) retainHeard(session string, seq int64, text string, v dashboard.Vo
 		r.Text = heardPrefix(r.Text, lim.TextBytes)
 		r.Truncated = true
 	}
-	if observation != nil && observation.err == nil {
-		o := observation.observation()
-		r.apply(o, a.attributionFor(o))
+	if hasObs {
+		r.apply(obs, obsAttr)
 		r.InitialAttribution = r.Attribution
 	}
 	if policy.ignores(r.filterIDs) {
@@ -156,17 +166,18 @@ func (r *heardHistoryRow) apply(o speakerObservation, attribution string) {
 }
 
 func (a *App) amendHeard(ev voiceFrame) {
-	a.mode.mu.RLock()
-	defer a.mode.mu.RUnlock()
-	if a.mode.mode == ModeSafe {
-		return
-	}
 	if ev.err != nil {
 		return
 	}
 	o := ev.observation()
 	policy := a.speakerPolicyNow()
 	retention := a.heardLimitsNow().Retention
+	obsAttr := a.attributionFor(o)
+	a.mode.mu.RLock()
+	defer a.mode.mu.RUnlock()
+	if a.mode.mode == ModeSafe {
+		return
+	}
 	b := &a.heardHistory
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -184,7 +195,7 @@ func (a *App) amendHeard(ev voiceFrame) {
 				b.rows = b.rows[:len(b.rows)-1]
 				return
 			}
-			r.apply(o, a.attributionFor(o))
+			r.apply(o, obsAttr)
 			return
 		}
 	}
@@ -209,6 +220,9 @@ func (a *App) heardSpeechPage(after uint64) (string, error) {
 }
 
 func (a *App) recallHeard(query string, after uint64, limit int) (string, error) {
+
+	lim := a.heardLimitsNow()
+	policy := a.speakerPolicyNow()
 	a.mode.mu.RLock()
 	defer a.mode.mu.RUnlock()
 	if a.mode.mode == ModeSafe {
@@ -217,13 +231,11 @@ func (a *App) recallHeard(query string, after uint64, limit int) (string, error)
 	if len(query) > 4096 {
 		return "", fmt.Errorf("heard history query exceeds 4096 bytes")
 	}
-	lim := a.heardLimitsNow()
 	if limit < 1 {
 		limit = lim.PageRows
 	}
 	limit = min(limit, memory.MaxLimit)
 	b := &a.heardHistory
-	policy := a.speakerPolicyNow()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.expire(time.Now(), lim.Retention)

@@ -3,8 +3,10 @@ package updates
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
+	"github.com/aiii-dot-id/aii-os/internal/rootlist"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 	"github.com/aiii-dot-id/aii-os/internal/vulkancap"
 )
@@ -156,57 +158,53 @@ func MarshalPayload(p ReleasePayload) ([]byte, error) {
 	return json.MarshalIndent(p, "", "  ")
 }
 
-func VerifyRelease(sigBytes, archiveBytes []byte, root *sigenvelope.PublicKeyEnvelope, trustDir string, want ReleasePayload) error {
-	hash := sha256hex(archiveBytes)
-	if want.ArchiveHash != "" && want.ArchiveHash != hash {
-		return fmt.Errorf("artifact hashes to %s, candidate claims %s", hash, want.ArchiveHash)
-	}
-	signed, err := verifyReleaseSig(sigBytes, root, hash, want.Version, want.Platform, want.Arch)
-	if err != nil {
-		return err
-	}
-	revRoots := packagefmt.ReleaseTrustRoots(trustDir, root)
-	if err := packagefmt.CheckReleaseRevocation(revRoots, ArtifactKindRelease, signed); err != nil {
-		return err
-	}
-
-	var got ReleasePayload
-	if err := json.Unmarshal(signed, &got); err != nil {
-		return fmt.Errorf("verified payload is unreadable: %w", err)
-	}
-	if want.SourceRev != "" && got.SourceRev != want.SourceRev {
-		return fmt.Errorf("signature binds source_rev %s, candidate built %s", got.SourceRev, want.SourceRev)
-	}
-	return nil
+func VerifyRelease(sigBytes, archiveBytes []byte, list *rootlist.List, pinned *sigenvelope.PublicKeyEnvelope, trustDir string, want ReleasePayload, certAt, statusAt time.Time) (VerifyResult, error) {
+	return verifyArtifact(ArtifactKindRelease, "artifact", sigBytes, archiveBytes, list, pinned, trustDir, want, certAt, statusAt)
 }
 
-func VerifyEvidence(sigBytes, bundleBytes []byte, root *sigenvelope.PublicKeyEnvelope, trustDir string, want ReleasePayload) error {
-	hash := sha256hex(bundleBytes)
-	if want.ArchiveHash != "" && want.ArchiveHash != hash {
-		return fmt.Errorf("bundle hashes to %s, candidate claims %s", hash, want.ArchiveHash)
-	}
+func VerifyEvidence(sigBytes, bundleBytes []byte, list *rootlist.List, pinned *sigenvelope.PublicKeyEnvelope, trustDir string, want ReleasePayload, certAt, statusAt time.Time) (VerifyResult, error) {
 	if want.Platform == "" {
 		want.Platform = EvidencePlatform
 	}
 	if want.Arch == "" {
 		want.Arch = EvidenceArch
 	}
-	signed, err := verifySigOfKind(ArtifactKindEvidence, sigBytes, root, hash, want.Version, want.Platform, want.Arch)
+	return verifyArtifact(ArtifactKindEvidence, "bundle", sigBytes, bundleBytes, list, pinned, trustDir, want, certAt, statusAt)
+}
+
+func verifyArtifact(kind, noun string, sigBytes, artifactBytes []byte, list *rootlist.List, pinned *sigenvelope.PublicKeyEnvelope, trustDir string, want ReleasePayload, certAt, statusAt time.Time) (VerifyResult, error) {
+	hash := sha256hex(artifactBytes)
+	if want.ArchiveHash != "" && want.ArchiveHash != hash {
+		return VerifyResult{}, fmt.Errorf("%s hashes to %s, candidate claims %s", noun, hash, want.ArchiveHash)
+	}
+	auth, err := verifyReleaseAuth(kind, sigBytes, list, pinned, certAt, false)
 	if err != nil {
-		return err
+		return VerifyResult{}, err
 	}
-	revRoots := packagefmt.ReleaseTrustRoots(trustDir, root)
-	if err := packagefmt.CheckReleaseRevocation(revRoots, ArtifactKindEvidence, signed); err != nil {
-		return err
+	if err := checkReleaseBinding(auth.Payload, hash, want.Version, want.Platform, want.Arch); err != nil {
+		return VerifyResult{}, err
 	}
-	var got ReleasePayload
-	if err := json.Unmarshal(signed, &got); err != nil {
-		return fmt.Errorf("verified payload is unreadable: %w", err)
+	revRoots, statusInfo, err := packagefmt.LoadPlatformReleaseStatusAt(trustDir, list, pinned, statusAt)
+	if err != nil {
+		return VerifyResult{}, err
 	}
-	if want.SourceRev != "" && got.SourceRev != want.SourceRev {
-		return fmt.Errorf("signature binds source_rev %s, bundle built from %s", got.SourceRev, want.SourceRev)
+	if err := checkAuthRevocation(revRoots, kind, auth); err != nil {
+		return VerifyResult{}, err
 	}
-	return nil
+	if want.SourceRev != "" && auth.Payload.SourceRev != want.SourceRev {
+		if kind == ArtifactKindEvidence {
+			return VerifyResult{}, fmt.Errorf("signature binds source_rev %s, bundle built from %s", auth.Payload.SourceRev, want.SourceRev)
+		}
+		return VerifyResult{}, fmt.Errorf("signature binds source_rev %s, candidate built %s", auth.Payload.SourceRev, want.SourceRev)
+	}
+	return VerifyResult{
+		Delegated:        auth.Delegated,
+		SignerKeyID:      auth.SignerKeyID,
+		IssuerKeyID:      auth.IssuerKeyID,
+		StatusSource:     statusInfo.Source,
+		StatusSignerKey:  statusInfo.SignerKey,
+		StatusTrustEpoch: statusInfo.TrustEpoch,
+	}, nil
 }
 
 func ArchiveHash(archive []byte) string { return sha256hex(archive) }

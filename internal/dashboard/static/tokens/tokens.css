@@ -27,10 +27,10 @@
   --good: #1d7350; --warn: #6e5a00; --bad: #b8304a;
   --control: #8a8172; --line: #d8d2c6; --focus: #98521d;
 }
-@media (max-width: 767px) { :root { --gutter: var(--s-4); } }
+@media not all and (min-width: 768px) { :root { --gutter: var(--s-4); } }
 :root { --rail: 224px; }
 @media (max-width: 1023px) { :root { --rail: 184px; } }
-@media (max-width: 767px) { :root { --rail: 0px; } }
+@media not all and (min-width: 768px) { :root { --rail: 0px; } }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #242322; --surface: #2c2b29; --surface-2: #363432;

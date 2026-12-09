@@ -167,7 +167,7 @@ func readLedger(s *promptsuite.State, out []byte) error {
 				Name string `json:"name"`
 			}
 			if json.Unmarshal(e.Payload, &birth) == nil {
-				s.BirthName = birth.Name
+				s.BirthName = ledger.BirthName(birth.Name)
 			}
 		}
 	}

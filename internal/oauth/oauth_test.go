@@ -277,3 +277,98 @@ func TestUsableBoundaryIsTheSkewBoundary(t *testing.T) {
 		})
 	}
 }
+
+// A whitespace-only access token is refused at initial load (New),
+// in ReadProfileState, and on post-Stale reload across flat, Claude Code, and
+// Codex shapes, just like an empty access token.
+func TestWhitespaceOnlyAccessTokenRefused(t *testing.T) {
+	exp := time.Now().Add(time.Hour)
+	dir := t.TempDir()
+
+	for _, tc := range []struct {
+		name  string
+		valid map[string]any
+		ws    map[string]any
+	}{
+		{
+			"flat_spaces",
+			map[string]any{"access_token": "tok-1", "expires_at": exp.Unix()},
+			map[string]any{"access_token": "   ", "expires_at": exp.Unix()},
+		},
+		{
+			"flat_tabs_newlines",
+			map[string]any{"access_token": "tok-1", "expires_at": exp.Unix()},
+			map[string]any{"access_token": "\t\n ", "expires_at": exp.Unix()},
+		},
+		{
+			"claude_shape_spaces",
+			map[string]any{"claudeAiOauth": map[string]any{"accessToken": "tok-1", "expiresAt": exp.UnixMilli()}},
+			map[string]any{"claudeAiOauth": map[string]any{"accessToken": "   ", "expiresAt": exp.UnixMilli()}},
+		},
+		{
+			"codex_shape_spaces",
+			map[string]any{"tokens": map[string]any{"access_token": "tok-1"}},
+			map[string]any{"tokens": map[string]any{"access_token": "   "}},
+		},
+		{
+			"codex_apikey_spaces",
+			map[string]any{"OPENAI_API_KEY": "tok-1"},
+			map[string]any{"OPENAI_API_KEY": "   "},
+		},
+	} {
+		t.Run("generic/"+tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".json")
+			write(t, path, tc.ws)
+			if src, err := New("file:"+path, nil); err == nil {
+				cr, cerr := src.Credential(context.Background())
+				t.Fatalf("New(file:) accepted whitespace token (Credential=%q err=%v)", cr.Token, cerr)
+			}
+			if _, err := ReadProfileState(path); err == nil {
+				t.Fatalf("ReadProfileState accepted whitespace token in %s", tc.name)
+			}
+
+			// Valid initial load followed by rewrite to whitespace-only + Stale must refuse.
+			reloadPath := filepath.Join(dir, tc.name+"-reload.json")
+			write(t, reloadPath, tc.valid)
+			src, err := New("file:"+reloadPath, nil)
+			if err != nil {
+				t.Fatalf("New(valid file:) failed: %v", err)
+			}
+			cr, err := src.Credential(context.Background())
+			if err != nil || cr.Token != "tok-1" {
+				t.Fatalf("initial valid Credential=(%q, %v); want (tok-1, nil)", cr.Token, err)
+			}
+			write(t, reloadPath, tc.ws)
+			if err := src.Stale(context.Background(), cr.Gen); err == nil {
+				t.Fatalf("Stale accepted rewrite to whitespace-only token in %s", tc.name)
+			}
+			if gotGen := src.Generation(); gotGen != cr.Gen {
+				t.Fatalf("Stale advanced generation from %d to %d on whitespace-only rewrite", cr.Gen, gotGen)
+			}
+		})
+	}
+
+	t.Run("adopted_claude_and_codex", func(t *testing.T) {
+		home := fixtureHome(t)
+		claudePath := filepath.Join(home, ".claude", ".credentials.json")
+		codexPath := filepath.Join(home, ".codex", "auth.json")
+		write(t, claudePath, map[string]any{
+			"claudeAiOauth": map[string]any{
+				"accessToken": "   ", "refreshToken": "ref-a",
+				"expiresAt": exp.UnixMilli(),
+				"scopes":    []string{"user:profile", "user:inference"},
+			},
+		})
+		write(t, codexPath, map[string]any{
+			"tokens": map[string]any{"access_token": " \t "},
+		})
+		if src, err := testSource(KindClaudeCode, claudeTestOptions(nil)); err == nil {
+			cr, cerr := src.Credential(context.Background())
+			t.Fatalf("Claude Code New accepted whitespace token (Credential=%q err=%v)", cr.Token, cerr)
+		}
+		if src, err := testSource(KindCodex); err == nil {
+			cr, cerr := src.Credential(context.Background())
+			t.Fatalf("Codex New accepted whitespace token (Credential=%q err=%v)", cr.Token, cerr)
+		}
+	})
+}

@@ -69,7 +69,7 @@ func (a *App) needOverLink(ctx context.Context, m pluginhost.Material, _ pluginh
 	if c == nil {
 		return &pluginhost.MaterialWait{Cause: "this identity has no link to the machine service, the plugin store's writer", After: time.Minute}
 	}
-	res, err := c.Need(ctx, needOf(m))
+	res, err := c.Need(ctx, a.needOf(m))
 	if err != nil {
 		return a.linkWait(ctx, c, err)
 	}
@@ -83,8 +83,9 @@ func (a *App) needOverLink(ctx context.Context, m pluginhost.Material, _ pluginh
 	return materialAnswer(res)
 }
 
-func needOf(m pluginhost.Material) machine.NeedParams {
-	return machine.NeedParams{Plugin: m.PluginID, Works: m.Works(), Adopt: m.Adoption(), Damaged: m.Damaged(), Retry: m.Retry()}
+func (a *App) needOf(m pluginhost.Material) machine.NeedParams {
+	floor := diskFloorOf(a.configSnapshot())
+	return machine.NeedParams{Plugin: m.PluginID, Works: m.Works(), Adopt: m.Adoption(), Damaged: m.Damaged(), Retry: m.Retry(), DiskFloor: &floor}
 }
 
 func materialAnswer(res machine.NeedResult) error {
@@ -126,6 +127,9 @@ func (a *App) linkWait(ctx context.Context, c *machine.Client, err error) error 
 			}
 			return &pluginhost.MaterialWait{Cause: cause, Remedy: remedy, After: 30 * time.Second}
 		case machine.StateDown:
+			if s.Remedy != "" {
+				return &pluginhost.MaterialWait{Cause: s.Error, Remedy: s.Remedy, After: 5 * time.Second}
+			}
 			return &pluginhost.MaterialWait{Cause: "the machine service is not running", Remedy: a.machineRemedy(), After: 5 * time.Second}
 		}
 		return &pluginhost.MaterialWait{Cause: "this identity is linking to the machine service", After: 2 * time.Second}
@@ -210,7 +214,7 @@ func (a *App) reconcileStoreRefs(ctx context.Context, installed map[string]bool,
 					continue
 				}
 				asked[key] = true
-				if _, err := c.Need(ctx, needOf(m)); err != nil {
+				if _, err := c.Need(ctx, a.needOf(m)); err != nil {
 					logsink.Warn("plugins.error", "plugin %s: its reference to the plugin store's %s was not recorded: %v", id, e, err)
 				}
 			}

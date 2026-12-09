@@ -150,12 +150,13 @@ func TestDescriptorProofCannotBorrowTheServingBroker(t *testing.T) {
 	for _, worker := range []string{"", workerBin} {
 		t.Run(worker, func(t *testing.T) {
 			st := newBrokerStore(t)
-			h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
+			pkg := describingPkgWith(t, id, account, wasm, "ring4.kv")
+			h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true})}})
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			ap, err := Activate(t.Context(), describingPkgWith(t, id, account, wasm, "ring4.kv"), newRegistry(t), &Options{Broker: h, WorkerBinary: worker, ReadyTimeout: map[string]time.Duration{id: 2 * time.Minute}})
+			ap, err := Activate(t.Context(), pkg, newRegistry(t), &Options{Broker: h, WorkerBinary: worker, ReadyTimeout: map[string]time.Duration{id: 2 * time.Minute}})
 			if err != nil {
 				t.Fatal(err)
 			}

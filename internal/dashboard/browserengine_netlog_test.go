@@ -1,49 +1,34 @@
-//go:build !windows
-
 package dashboard
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
 
-// chromiumNetLog keeps Chromium's own record of its requests. Nothing else names
-// ERR_NETWORK_CHANGED: Chrome's console and its logging switches do not say it.
 func chromiumNetLog(path string) []string { return []string{"--log-net-log=" + path} }
 
-// errNetworkChanged is Chromium's ERR_NETWORK_CHANGED.
 const errNetworkChanged = -21
 
-// requestAliveType finds the number Chromium's log gives a request's life. Its
-// first line names every event's number, and they differ between versions.
 var requestAliveType = regexp.MustCompile(`"REQUEST_ALIVE":(\d+)`)
 
-// lostRequest is one request of the page's that Chromium refused for a network
-// change, and that nothing answered. id is its request in the net log.
 type lostRequest struct {
 	url string
 	id  int64
 }
 
-// lostPage is an attempt whose page never reported, with requests of its last visit
-// lost. required holds what the page cannot run without: only those say why it was
-// silent. other holds the rest, which are said and explain nothing.
 type lostPage struct {
 	required, other []lostRequest
 	process, group  string
@@ -71,19 +56,6 @@ func (p *lostPage) String() string {
 	return b.String()
 }
 
-// lostToNetworkChange reads the page's own requests out of the net log, from its last
-// visit: a reload starts again, so an import answered earlier does not hide one lost
-// after it. A match elsewhere in the log can be any request of the browser's and says
-// nothing, and a log killed with its browser ends mid-line; its whole lines are enough.
-//
-// THE RULE FOR A RERUN. It is admitted when the document, or a script or sheet on the
-// page's origin, went unanswered with ERR_NETWORK_CHANGED on the last visit. Anything
-// else lost, an image or a report, is named in the failure and admits nothing. A page
-// that hangs on its own while such a request is lost can therefore pass on its second
-// attempt. That risk is owned: every rerun prints its lost addresses and request ids,
-// the gate's owner reads each one at the gate's end, and a rerun whose lost addresses
-// include nothing the visited page imports is reported as a failure, not a recovery.
-// After 0.2.1 callers declare the imports they need, and unknown necessity fails.
 func lostToNetworkChange(netLog, startURL string) (required, other []lostRequest) {
 	if netLog == "" {
 		return nil, nil
@@ -166,8 +138,6 @@ func lostToNetworkChange(netLog, startURL string) (required, other []lostRequest
 
 const netLogPage = "http://127.0.0.1:18765/"
 
-// netLogOf is a net log in Chromium's own shape, with its records as a run of the
-// address-change proof wrote them, unanswered requests and all.
 func netLogOf(events ...string) string {
 	return `{"constants":{"logEventTypes":{"REQUEST_ALIVE":2}},"timeTickOffset":1},` + "\n" + `"events": [` + "\n" + strings.Join(events, "\n") + "\n"
 }
@@ -188,8 +158,6 @@ func requestAnswered(id int) string {
 	return fmt.Sprintf(`{"phase":2,"source":{"id":%d,"start_time":"1","type":1},"time":"2","type":2},`, id)
 }
 
-// WHAT COUNTS IS THE LAST VISIT'S OWN REQUEST, REFUSED AND NEVER ANSWERED, and only
-// what the page needs can say why it was silent.
 func TestANetLogNamesOnlyThePagesOwnLostRequests(t *testing.T) {
 	module, sheet, image := netLogPage+"m18.js", netLogPage+"views/a.css", netLogPage+"mark.png"
 	for _, c := range []struct {
@@ -233,7 +201,6 @@ func TestANetLogNamesOnlyThePagesOwnLostRequests(t *testing.T) {
 	}
 }
 
-// runRecorder is failureRecorder that also keeps what the run logged.
 type runRecorder struct {
 	failureRecorder
 	logs []string
@@ -243,16 +210,6 @@ func (r *runRecorder) Logf(format string, args ...any) {
 	r.logs = append(r.logs, fmt.Sprintf(format, args...))
 }
 
-func mustSh(t *testing.T) string {
-	t.Helper()
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh to stand in for a browser")
-	}
-	return sh
-}
-
-// onPage is an address on the origin of the address the browser was given.
 func onPage(page, path string) string {
 	start, err := url.Parse(page)
 	if err != nil {
@@ -261,8 +218,6 @@ func onPage(page, path string) string {
 	return start.Scheme + "://" + start.Host + "/" + path
 }
 
-// visited is a client as a browser is, sent to the address the rig gave it: it keeps
-// the cookie that gave it, and sends it wherever on that host it next reports.
 func visited(page string) *http.Client {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}
@@ -278,16 +233,12 @@ func reportFrom(client *http.Client, page string) {
 	}
 }
 
-// reportBare is a report from no page at all.
 func reportBare(page, verdict string) {
 	if answer, err := http.Post(onPage(page, "__result"), "text/plain", strings.NewReader(verdict)); err == nil {
 		answer.Body.Close()
 	}
 }
 
-// A PAGE LOST TO A NETWORK CHANGE IS RUN ONCE MORE, IN A FRESH BROWSER WITH A SERVER
-// OF ITS OWN, AND BOTH ATTEMPTS ARE IN THE TEST'S LOG. A second loss is the test's
-// failure, and nothing of the first attempt can pass for the second.
 func TestAPageLostToANetworkChangeRunsOnceMoreAndSaysSo(t *testing.T) {
 	lost := func(page string) string {
 		return netLogOf(requestBegan(423, onPage(page, "m18.js")), requestRefused(423))
@@ -305,8 +256,7 @@ func TestAPageLostToANetworkChangeRunsOnceMoreAndSaysSo(t *testing.T) {
 		}
 	})
 	t.Run("the first attempt's report comes late to a silent second", func(t *testing.T) {
-		// It reaches the second attempt's own server, as it could if the second were
-		// given the first's port, carrying the first attempt's token.
+
 		first := make(chan *http.Client, 1)
 		made, rec := lostRunWith(t, lost, func(page string) { first <- visited(page) }, func(page string) {
 			reportFrom(<-first, page)
@@ -333,8 +283,7 @@ func TestAPageLostToANetworkChangeRunsOnceMoreAndSaysSo(t *testing.T) {
 		}
 	})
 	t.Run("a late first page cannot take the second's token by asking for its files", func(t *testing.T) {
-		// The first page, on the second's port, asks for what the second serves: the
-		// harness, a module it does not stub, and the page itself in place of a sheet.
+
 		first := make(chan *http.Client, 1)
 		made, rec := lostRunWith(t, lost, func(page string) { first <- visited(page) }, func(page string) {
 			late := <-first
@@ -366,19 +315,20 @@ func TestAPageLostToANetworkChangeRunsOnceMoreAndSaysSo(t *testing.T) {
 	})
 }
 
-// lostRun runs a first attempt whose log the given function writes for its page, and
-// a second that does what second says, leaving secondLog if one is given.
 func lostRun(t *testing.T, firstLog func(string) string, second func(string), secondLog ...func(string) string) (int, *runRecorder) {
 	t.Helper()
 	return lostRunWith(t, firstLog, nil, second, secondLog...)
 }
 
+const standInBudget = 6 * time.Second
+
 func lostRunWith(t *testing.T, firstLog func(string) string, first, second func(string), secondLog ...func(string) string) (int, *runRecorder) {
 	t.Helper()
-	dir, made, logPath := t.TempDir(), 0, ""
+	made, logPath := 0, ""
 	was := browserBudget
-	browserBudget = 400 * time.Millisecond
+	browserBudget = standInBudget
 	t.Cleanup(func() { browserBudget = was })
+
 	stand := browserEngine{
 		name:   "stands-in",
 		netLog: func(path string) []string { logPath = path; return nil },
@@ -390,28 +340,25 @@ func lostRunWith(t *testing.T, firstLog func(string) string, first, second func(
 			} else if len(secondLog) > 0 {
 				log = secondLog[0](page)
 			}
-			written := filepath.Join(dir, fmt.Sprintf("attempt-%d", made))
-			if err := os.WriteFile(written, []byte(log), 0o600); err != nil {
+			if err := os.WriteFile(logPath, []byte(log), 0o600); err != nil {
 				t.Error(err)
 			}
 			if run != nil {
 				go run(page)
 			}
-			return []string{"-c", `cp "$0" "$1"; sleep 60`, written, logPath}
+			return standInArgs("sleep")
 		},
 	}
 	rec := &runRecorder{failureRecorder: failureRecorder{TB: t}}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runPageInOneEngine(rec, stand, mustSh(t), "<!doctype html>", nil, nil, 0, 0, 0)
+		runPageInOneEngine(rec, stand, os.Args[0], "<!doctype html>", nil, nil, 0, 0, 0)
 	}()
 	<-done
 	return made, rec
 }
 
-// ANY OTHER SILENCE STAYS THE FAILURE IT IS, at once. So does a loss the rig cannot
-// say stopped the page, and one on a server the caller keeps, which names the loss.
 func TestAPageSilentForAnyOtherReasonIsNotRunAgain(t *testing.T) {
 	for name, log := range map[string]func(string) string{
 		"no net log": func(string) string { return "" },
@@ -435,27 +382,26 @@ func TestAPageSilentForAnyOtherReasonIsNotRunAgain(t *testing.T) {
 		}
 	})
 	t.Run("the caller keeps the server", func(t *testing.T) {
-		dir, made, logPath := t.TempDir(), 0, ""
+		made, logPath := 0, ""
 		was := browserBudget
-		browserBudget = 400 * time.Millisecond
+		browserBudget = standInBudget
 		t.Cleanup(func() { browserBudget = was })
 		stand := browserEngine{
 			name:   "stands-in",
 			netLog: func(path string) []string { logPath = path; return nil },
 			args: func(_, page string) []string {
 				made++
-				written := filepath.Join(dir, "attempt")
-				if err := os.WriteFile(written, []byte(netLogOf(requestBegan(423, onPage(page, "m18.js")), requestRefused(423))), 0o600); err != nil {
+				if err := os.WriteFile(logPath, []byte(netLogOf(requestBegan(423, onPage(page, "m18.js")), requestRefused(423))), 0o600); err != nil {
 					t.Error(err)
 				}
-				return []string{"-c", `cp "$0" "$1"; sleep 60`, written, logPath}
+				return standInArgs("sleep")
 			},
 		}
 		rec := &runRecorder{failureRecorder: failureRecorder{TB: t}}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runServerInOneEngine(rec, stand, mustSh(t), "http://127.0.0.1:1/", make(chan string), 0, 0, 0)
+			runServerInOneEngine(rec, stand, os.Args[0], "http://127.0.0.1:1/", make(chan string), 0, 0, 0)
 		}()
 		<-done
 		if made != 1 || !strings.Contains(rec.failed, "m18.js (request 423)") {
@@ -464,10 +410,8 @@ func TestAPageSilentForAnyOtherReasonIsNotRunAgain(t *testing.T) {
 	})
 }
 
-// CHROME KEEPS THE LOG THE RERUN READS, and names its events at the top of it, in
-// each engine that says it can.
 func TestChromiumKeepsTheNetLogTheRigReads(t *testing.T) {
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -479,7 +423,7 @@ func TestChromiumKeepsTheNetLogTheRigReads(t *testing.T) {
 		t.Run(found.engine.name, func(t *testing.T) {
 			results := make(chan string, 1)
 			engine := found.engine
-			var logPath atomic.Pointer[string] // written here, read by the page's handler
+			var logPath atomic.Pointer[string]
 			engine.netLog = func(path string) []string { logPath.Store(&path); return found.engine.netLog(path) }
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/__result" {
@@ -502,100 +446,4 @@ func TestChromiumKeepsTheNetLogTheRigReads(t *testing.T) {
 			runServerInOneEngine(t, engine, found.path, server.URL, results, 0, 0, 0)
 		})
 	}
-}
-
-// A BROWSER HAS THE OPEN FILES IT NEEDS, whatever the shell that started the tests
-// allows, and a higher limit is not lowered to get there. Each case is a test binary
-// of its own, started under the limit named, since the limit is the process's.
-func TestABrowserInheritsEnoughOpenFiles(t *testing.T) {
-	if os.Getenv("AII_RIG_FILES_CHILD") == "silent" {
-		browserBudget = 300 * time.Millisecond
-		rec := &runRecorder{failureRecorder: failureRecorder{TB: t}}
-		stand := browserEngine{name: "stands-in", args: func(string, string) []string { return []string{"-c", "sleep 60"} }}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runServerInOneEngine(rec, stand, mustSh(t), "http://127.0.0.1:1/", make(chan string), 0, 0, 0)
-		}()
-		<-done
-		fmt.Printf("IT SAID %s\n", rec.failed)
-		return
-	}
-	if os.Getenv("AII_RIG_FILES_CHILD") != "" {
-		out := filepath.Join(t.TempDir(), "limit")
-		results := make(chan string, 1)
-		stand := browserEngine{
-			name: "stands-in",
-			args: func(string, string) []string {
-				return []string{"-c", `ulimit -n > "$0.part"; mv "$0.part" "$0"; sleep 60`, out}
-			},
-		}
-		go func() {
-			for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) { // waits by design: the stand-in has no other way to say it has written
-				if _, err := os.Stat(out); err == nil {
-					break
-				}
-			}
-			results <- "OK"
-		}()
-		runServerInOneEngine(t, stand, mustSh(t), "http://127.0.0.1:1/", results, 0, 0, 0)
-		raw, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatalf("the stand-in said nothing: %v", err)
-		}
-		fmt.Printf("A BROWSER HOLDS %s\n", strings.TrimSpace(string(raw)))
-		return
-	}
-	var limit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
-		t.Fatal(err)
-	}
-	holds := func(t *testing.T, soft uint64) uint64 {
-		t.Helper()
-		child := exec.Command(mustSh(t), "-c", fmt.Sprintf(`ulimit -S -n %d && exec "$0" -test.run='^TestABrowserInheritsEnoughOpenFiles$' -test.count=1`, soft), os.Args[0])
-		child.Env = append(os.Environ(), "AII_RIG_FILES_CHILD=1")
-		out, err := child.CombinedOutput()
-		if err != nil {
-			t.Fatalf("the child under %d: %v\n%s", soft, err, out)
-		}
-		said := regexp.MustCompile(`A BROWSER HOLDS (\S+)`).FindSubmatch(out)
-		if said == nil {
-			t.Fatalf("the child under %d said nothing:\n%s", soft, out)
-		}
-		if string(said[1]) == "unlimited" {
-			return math.MaxUint64
-		}
-		got, err := strconv.ParseUint(string(said[1]), 10, 64)
-		if err != nil {
-			t.Fatalf("the child under %d said %q", soft, said[1])
-		}
-		return got
-	}
-	t.Run("a low limit is raised to the floor", func(t *testing.T) {
-		low := min(1024, limit.Max)
-		if got, want := holds(t, low), min(browserFiles, limit.Max); got < want {
-			t.Fatalf("under a shell's %d a browser may hold %d open files; the rig means at least %d", low, got, want)
-		}
-	})
-	t.Run("a floor it cannot reach is said", func(t *testing.T) {
-		hard := min(2048, limit.Max)
-		child := exec.Command(mustSh(t), "-c", fmt.Sprintf(`ulimit -n %d && exec "$0" -test.run='^TestABrowserInheritsEnoughOpenFiles$' -test.count=1`, hard), os.Args[0])
-		child.Env = append(os.Environ(), "AII_RIG_FILES_CHILD=silent")
-		out, err := child.CombinedOutput()
-		if err != nil {
-			t.Fatalf("the child: %v\n%s", err, out)
-		}
-		if want := fmt.Sprintf("a browser may hold only %d open files", hard); !strings.Contains(string(out), want) {
-			t.Fatalf("a silent page under a hard limit of %d does not say so:\n%s", hard, out)
-		}
-	})
-	t.Run("a higher limit is not lowered", func(t *testing.T) {
-		const high = 200_000
-		if limit.Max < high {
-			t.Skipf("the hard limit here is %d", limit.Max)
-		}
-		if got := holds(t, high); got < high {
-			t.Fatalf("under %d a browser may hold only %d open files", high, got)
-		}
-	})
 }

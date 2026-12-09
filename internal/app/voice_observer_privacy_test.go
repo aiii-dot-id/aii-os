@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,17 +11,12 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost/pluginhosttest"
 )
 
-// Exercise the actual framed-notification -> supervisor -> VoiceSession ->
-// application observer path. Calling voiceEngineEvent directly misses the
-// separate telemetry consumer used by real partial transcripts.
 func observerWire(t *testing.T, a *App) (func(string, int64), <-chan struct{}) {
 	t.Helper()
 	frames := make(chan []byte, 16)
 	c := pluginhosttest.SessionClientFrames(frames, io.Discard, 32)
 	v := pluginhost.NewVoiceSession(c)
-	// The session the wire's events name is one this application opened
-	// (OpenVoiceSession records it before its open is sent): only such a
-	// session's words are the operator's (C1).
+
 	a.noteVoiceOpened("vs-wire", v)
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone, observed := make(chan struct{}), make(chan struct{})
@@ -68,8 +62,7 @@ func TestRestrictedPartialsAreWithheldOnTheRealTelemetryRoute(t *testing.T) {
 			a.voiceEventSink = page.enqueue
 			send, _ := observerWire(t, a)
 			send("transcript_partial", 1)
-			// Same telemetry lane: seeing this proves the partial preceding it
-			// was consumed, without a timing-based assertion of absence.
+
 			send("vad_probability", 2)
 			holdWait(t, "the telemetry barrier", func() bool { return page.find("vad_probability", 2) != nil })
 			got := page.find("transcript_partial", 1)
@@ -111,17 +104,20 @@ func TestVoiceObserverRetiresAndReportsADeadTransport(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("transport ended but the application's voice observer never retired or reported failure")
 	}
-	failed := page.find("failed", 0)
-	if failed == nil || !strings.Contains(failed.Reason, "transport ended") {
-		t.Fatalf("lost transport must not be reported as healthy idle: %+v", failed)
+
+	lost := page.find("host_fault", 0)
+	if lost == nil || lost.Reason != "the host lost its connection to the engine" {
+		t.Fatalf("lost transport must not be reported as healthy idle: %+v", lost)
+	}
+	if page.find("failed", 0) != nil {
+		t.Fatal("transport loss was reported as the engine's failure")
 	}
 	if page.find("closed", 0) != nil {
 		t.Fatal("transport loss was reported as a clean close")
 	}
-	// The last telemetry must be delivered before the terminal; nothing can
-	// be queued after the observer has retired.
+
 	types := page.types()
-	if len(types) != 3 || types[0] != "transcript_partial" || types[1] != "vad_probability" || types[2] != "failed" {
+	if len(types) != 3 || types[0] != "transcript_partial" || types[1] != "vad_probability" || types[2] != "host_fault" {
 		t.Fatalf("observer drain order = %v", types)
 	}
 }
@@ -165,7 +161,7 @@ func TestTelemetryUsesTheCurrentPolicyAndNeverReplaysWithheldWords(t *testing.T)
 	send("transcript_partial", 1)
 	send("vad_probability", 2)
 	holdWait(t, "unrestricted partial", func() bool { return page.find("vad_probability", 2) != nil })
-	set("only") // an empty list deliberately hears nobody
+	set("only")
 	send("transcript_partial", 3)
 	send("vad_probability", 4)
 	holdWait(t, "restricted partial", func() bool { return page.find("vad_probability", 4) != nil })

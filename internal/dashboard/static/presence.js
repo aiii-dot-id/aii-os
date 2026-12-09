@@ -11,7 +11,7 @@ export function phoneAsleep(connected, stats, hostname) {
 export function renderPresence() {
   const mode = S.cont ? (S.cont.mode || 'normal') : 'normal';
   if (S.renderTopBar) S.renderTopBar();
-  else $('p-name').textContent = S.identityExists && S.stats.name !== 'Unnamed' ? S.stats.name : 'AII OS';
+  else $('p-name').textContent = S.identityExists && S.stats.name ? S.stats.name : 'AII OS';
   const st = $('p-state');
   const connecting = S.firstConnect || (S.connected && !S.stats);
   st.className = 'p-state' + (S.firstConnect ? ' connecting' : mode === 'safe' ? ' safe' : mode === 'degraded_witness' || mode === 'degraded_ring5' ? ' degraded' : '');

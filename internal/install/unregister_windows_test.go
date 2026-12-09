@@ -83,10 +83,18 @@ func TestTheStartupApprovedRecordGoesWithItsRunValue(t *testing.T) {
 }
 
 // fakeSchtasks puts a schtasks first on PATH that holds a task while its
-// marker exists: /Query answers 0 while it does; /Delete removes it unless
-// outlive is set (a task the scheduler kept), and answers 0 either way.
+// marker exists: its list of tasks (/Query /FO CSV /NH) names the
+// account's task while it does, beside another, and fails when
+// AII_TEST_SCHTASKS_LIST is "fail"; /Delete removes it unless outlive is
+// set (a task the scheduler kept), and answers 0 either way.
 func fakeSchtasks(t *testing.T, present, outlive bool) string {
 	t.Helper()
+	name, err := machineTaskName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AII_TEST_TASK", name)
+	t.Setenv("AII_TEST_SCHTASKS_LIST", "")
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "task")
 	if present {
@@ -99,7 +107,9 @@ func fakeSchtasks(t *testing.T, present, outlive bool) string {
 		del = "rem the scheduler keeps it"
 	}
 	script := "@echo off\r\n" +
-		"if /I \"%1\"==\"/Query\" (if exist \"" + marker + "\" (exit /b 0) else (echo ERROR: The system cannot find the file specified. 1>&2 & exit /b 1))\r\n" +
+		"if /I \"%1\"==\"/Query\" if \"%AII_TEST_SCHTASKS_LIST%\"==\"fail\" (echo ERROR: Access is denied. 1>&2 & exit /b 1)\r\n" +
+		"if /I \"%1\"==\"/Query\" (echo \"\\Another task\",\"N/A\",\"Ready\"& if exist \"" + marker + "\" echo \"\\%AII_TEST_TASK%\",\"N/A\",\"Ready\")\r\n" +
+		"if /I \"%1\"==\"/Query\" exit /b 0\r\n" +
 		"if /I \"%1\"==\"/Delete\" (" + del + " & exit /b 0)\r\n" +
 		"exit /b 0\r\n"
 	if err := os.WriteFile(filepath.Join(bin, "schtasks.cmd"), []byte(script), 0o600); err != nil {
@@ -124,6 +134,22 @@ func TestATaskThatOutlivesItsDeleteIsReported(t *testing.T) {
 	fakeSchtasks(t, false, false)
 	if err := deleteMachineTask(); err != nil {
 		t.Fatalf("no task at all: %v", err)
+	}
+}
+
+// A REMOVAL IS CONFIRMED ONLY BY A LIST THAT WAS READ: a delete the
+// scheduler answered, then a list of its tasks that could not be read, is
+// not "gone". Before, any failed /Query of the one name was read as gone,
+// whatever made it fail.
+func TestARemovalTheSchedulerCouldNotListIsNotConfirmed(t *testing.T) {
+	fakeSchtasks(t, true, false)
+	t.Setenv("AII_TEST_SCHTASKS_LIST", "fail")
+	err := deleteMachineTask()
+	if err == nil || !strings.Contains(err.Error(), "its removal is not confirmed") {
+		t.Fatalf("a delete whose list could not be read: %v, want its removal not confirmed", err)
+	}
+	if err := MachineGone(); err == nil || !strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("MachineGone with a list that could not be read: %v, want an error", err)
 	}
 }
 

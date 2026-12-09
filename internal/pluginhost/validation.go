@@ -20,11 +20,74 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
+var errLaneDeadline = errors.New("lane call deadline exceeded")
+
+type callBound struct {
+	Limit         time.Duration
+	WorkerDefault bool
+}
+
+type timeoutReason uint8
+
+const (
+	timeoutLaneBound timeoutReason = iota
+	timeoutCallerDeadline
+	timeoutCallerCanceled
+)
+
+type laneTimeoutError struct {
+	Bound  callBound
+	Reason timeoutReason
+	Err    error
+}
+
+func (e *laneTimeoutError) Error() string { return e.Err.Error() }
+func (e *laneTimeoutError) Unwrap() error { return e.Err }
+
+func classifyCallTimeout(callCtx context.Context, err error) timeoutReason {
+	if callCtx != nil {
+		switch cause := context.Cause(callCtx); {
+		case errors.Is(cause, errLaneDeadline):
+			return timeoutLaneBound
+		case errors.Is(cause, context.Canceled):
+			return timeoutCallerCanceled
+		case errors.Is(cause, context.DeadlineExceeded):
+			return timeoutCallerDeadline
+		}
+	}
+	return classifyTimeoutError(err)
+}
+
+func classifyTimeoutError(err error) timeoutReason {
+	if errors.Is(err, context.Canceled) {
+		return timeoutCallerCanceled
+	}
+	return timeoutLaneBound
+}
+
 type CheckLanes struct {
 	Operation func(ctx context.Context, operation string, args map[string]any) (tools.Result, error)
 	Embed     func(ctx context.Context, kind, text string) ([]float32, error)
 
-	Session func(ctx context.Context, id string, c packagefmt.Check) (SessionAnswer, error)
+	Session        func(ctx context.Context, id string, c packagefmt.Check) (SessionAnswer, error)
+	OperationBound time.Duration
+	EmbedBound     func(kind string) time.Duration
+}
+
+func (l CheckLanes) operationBound() callBound {
+	if l.OperationBound > 0 {
+		return callBound{Limit: l.OperationBound}
+	}
+	return callBound{Limit: bbb.DefaultInvokeTimeout, WorkerDefault: true}
+}
+
+func (l CheckLanes) embedBound(kind string) callBound {
+	if l.EmbedBound != nil {
+		if d := l.EmbedBound(kind); d > 0 {
+			return callBound{Limit: d}
+		}
+	}
+	return callBound{Limit: bbb.DefaultInvokeTimeout, WorkerDefault: true}
 }
 
 type CheckResult struct {
@@ -87,7 +150,7 @@ func runCheck(ctx context.Context, n int, c packagefmt.Check, lanes CheckLanes, 
 		}
 		got, err := lanes.Embed(ctx, c.Kind, c.Text)
 		r.Took = now().Sub(sent)
-		judgeVector(&r, c, got, err)
+		judgeVector(&r, c, got, err, lanes.embedBound(c.Kind))
 	case packagefmt.LaneOperation:
 		if lanes.Operation == nil {
 			r.Outcome, r.Words = pluginfacility.CheckUnanswered, "not asked: this activation answers no operation lane"
@@ -95,7 +158,7 @@ func runCheck(ctx context.Context, n int, c packagefmt.Check, lanes CheckLanes, 
 		}
 		res, err := lanes.Operation(ctx, c.Operation, argsCopy(c.Arguments))
 		r.Took = now().Sub(sent)
-		judgeAnswer(&r, c, res, err)
+		judgeAnswer(&r, c, res, err, lanes.operationBound())
 	case packagefmt.LaneSession:
 		if lanes.Session == nil {
 			r.Outcome, r.Words = pluginfacility.CheckUnanswered, "not asked: this activation answers no session lane"
@@ -116,7 +179,7 @@ func runCheck(ctx context.Context, n int, c packagefmt.Check, lanes CheckLanes, 
 	return r
 }
 
-func judgeVector(r *CheckResult, c packagefmt.Check, got []float32, err error) {
+func judgeVector(r *CheckResult, c packagefmt.Check, got []float32, err error, bound callBound) {
 	var reply *EmbedReplyError
 	var call *EmbedCallError
 	switch {
@@ -135,7 +198,22 @@ func judgeVector(r *CheckResult, c packagefmt.Check, got []float32, err error) {
 		r.Words = "answered with something that is not a vector: " + reply.Detail
 	case errors.As(err, &call) && call.Kind == EmbedTimedOut:
 		r.Outcome, r.Err = pluginfacility.CheckTimedOut, err
-		r.Words = fmt.Sprintf("did not answer within the %s a call is given", millis(r.Took))
+		reason := classifyTimeoutError(err)
+		var lt *laneTimeoutError
+		if errors.As(err, &lt) {
+			bound, reason = lt.Bound, lt.Reason
+		} else {
+			if call.Bound > 0 {
+				bound = callBound{Limit: call.Bound}
+			}
+			switch {
+			case call.CallerCanceled:
+				reason = timeoutCallerCanceled
+			case call.CallerDeadline:
+				reason = timeoutCallerDeadline
+			}
+		}
+		r.Words = fixedCallBoundWords(bound, r.Took, reason)
 	default:
 		r.Outcome, r.Err = pluginfacility.CheckUnanswered, err
 		r.Words = "not answered: " + err.Error()
@@ -170,13 +248,18 @@ func judgeSessionCheck(r *CheckResult, c packagefmt.Check, ans SessionAnswer, er
 	}
 }
 
-func judgeAnswer(r *CheckResult, c packagefmt.Check, res tools.Result, err error) {
+func judgeAnswer(r *CheckResult, c packagefmt.Check, res tools.Result, err error, bound callBound) {
 	var timeout *supervisor.InvokeTimeoutError
 	var contract *ResponseContractError
 	switch {
 	case errors.As(err, &timeout):
 		r.Outcome, r.Err = pluginfacility.CheckTimedOut, err
-		r.Words = fmt.Sprintf("did not answer within the %s a call is given", millis(r.Took))
+		reason := classifyTimeoutError(err)
+		var lt *laneTimeoutError
+		if errors.As(err, &lt) {
+			bound, reason = lt.Bound, lt.Reason
+		}
+		r.Words = fixedCallBoundWords(bound, r.Took, reason)
 		return
 	case errors.As(err, &contract):
 		r.Outcome, r.Err = pluginfacility.CheckWrong, err
@@ -258,6 +341,36 @@ func excerptText(s string) string {
 }
 
 func millis(d time.Duration) string { return fmt.Sprintf("%d ms", d.Milliseconds()) }
+
+func boundWords(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return fmt.Sprintf("%d s", d/time.Second)
+	}
+	return millis(d)
+}
+
+func fixedCallBoundWords(bound callBound, took time.Duration, reason timeoutReason) string {
+	if bound.Limit <= 0 {
+		bound = callBound{Limit: bbb.DefaultInvokeTimeout, WorkerDefault: true}
+	}
+	switch reason {
+	case timeoutCallerCanceled:
+		return fmt.Sprintf("did not answer because the caller cancelled the call (elapsed %s)", millis(took))
+	case timeoutCallerDeadline:
+		if bound.WorkerDefault {
+			return fmt.Sprintf("did not answer before the caller's deadline expired (elapsed %s; lane fixed bound is %s: %s broker HTTP ceiling plus %s allowance)",
+				millis(took), boundWords(bound.Limit), boundWords(bbb.MaxHTTPTimeout), boundWords(bbb.DefaultInvokeTimeout-bbb.MaxHTTPTimeout))
+		}
+		return fmt.Sprintf("did not answer before the caller's deadline expired (elapsed %s; lane fixed bound is %s)",
+			millis(took), boundWords(bound.Limit))
+	default:
+		if bound.WorkerDefault {
+			return fmt.Sprintf("did not answer within the fixed %s invocation bound (%s broker HTTP ceiling plus %s allowance; elapsed %s)",
+				boundWords(bound.Limit), boundWords(bbb.MaxHTTPTimeout), boundWords(bbb.DefaultInvokeTimeout-bbb.MaxHTTPTimeout), millis(took))
+		}
+		return fmt.Sprintf("did not answer within the fixed %s call bound (elapsed %s)", boundWords(bound.Limit), millis(took))
+	}
+}
 
 type ValidationError struct {
 	PluginID string
@@ -374,27 +487,50 @@ func (ap *ActivePlugin) checkLanes(embedDeadline func(kind string) time.Duration
 		}
 		return nil
 	}
-	call := func(ctx context.Context, operation string, args map[string]any, deadline time.Duration) (tools.Result, error) {
+	call := func(ctx context.Context, operation string, args map[string]any, bound callBound) (tools.Result, error) {
 		t := tool(operation)
 		if t == nil {
 			return tools.Result{}, fmt.Errorf("plugin %s: %q is not an operation this release answers", ap.ID, operation)
 		}
-		ctx, cancel := context.WithTimeout(ctx, deadline)
+		callCtx, cancel := context.WithTimeoutCause(ctx, bound.Limit, errLaneDeadline)
 		defer cancel()
-		return t.check(ctx, args)
+		res, err := t.check(callCtx, args)
+		var timeout *supervisor.InvokeTimeoutError
+		if err != nil && errors.As(err, &timeout) {
+			err = &laneTimeoutError{
+				Bound:  bound,
+				Reason: classifyCallTimeout(callCtx, err),
+				Err:    err,
+			}
+		}
+		return res, err
 	}
-	lanes := CheckLanes{Operation: func(ctx context.Context, operation string, args map[string]any) (tools.Result, error) {
-		return call(ctx, operation, args, bbb.DefaultInvokeTimeout)
-	}}
+	lanes := CheckLanes{
+		Operation: func(ctx context.Context, operation string, args map[string]any) (tools.Result, error) {
+			return call(ctx, operation, args, callBound{Limit: bbb.DefaultInvokeTimeout, WorkerDefault: true})
+		},
+		EmbedBound: embedDeadline,
+	}
 	lanes.Session = ap.sessionLane()
 	if src := ap.Embeddings; src != nil {
 		lanes.Embed = func(ctx context.Context, kind, text string) ([]float32, error) {
-			deadline := bbb.DefaultInvokeTimeout
-			if embedDeadline != nil {
-				deadline = embedDeadline(kind)
-			}
-			res, err := call(ctx, MethodEmbed, map[string]any{"kind": kind, "text": text}, deadline)
+			bound := lanes.embedBound(kind)
+			res, err := call(ctx, MethodEmbed, map[string]any{"kind": kind, "text": text}, bound)
 			got, err := src.answer(ctx, res, err, utf8.RuneCountInString(text))
+			var ce *EmbedCallError
+			var lt *laneTimeoutError
+			if errors.As(err, &ce) && ce.Kind == EmbedTimedOut && errors.As(err, &lt) {
+				switch lt.Reason {
+				case timeoutLaneBound:
+					if ce.Bound == 0 {
+						ce.Bound = bound.Limit
+					}
+				case timeoutCallerDeadline:
+					ce.CallerDeadline = true
+				case timeoutCallerCanceled:
+					ce.CallerCanceled = true
+				}
+			}
 			return got.Vector, err
 		}
 	}

@@ -50,9 +50,10 @@ func (s componentSet) profile(model string) pluginhost.AcceleratorProfile {
 // the bytes.
 var signedComponentSets = struct {
 	sync.Mutex
-	role  *packagetest.Role
-	roots packagefmt.TrustRoots
-	raw   map[string][]byte
+	role   *packagetest.Role
+	roots  packagefmt.TrustRoots
+	status []byte
+	raw    map[string][]byte
 }{raw: map[string][]byte{}}
 
 // componentSetsPackage is a native T3 package for this host with two
@@ -73,6 +74,7 @@ func componentSetsPackage(t *testing.T, version string, full, small componentSet
 			t.Fatal(err)
 		}
 		s.roots = packagefmt.TrustRoots{PlatformRelease: role.Env}
+		s.status = status
 		s.roots.Revocation = packagefmt.LoadRevocationStatus(trust, s.roots, nil)
 		s.role = role
 	}

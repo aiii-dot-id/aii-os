@@ -3,6 +3,17 @@ set -e
 
 . /usr/share/aii-os/aii-units.sh
 
+aa_dir="${DPKG_ROOT:-}/etc/apparmor.d"
+if [ "$1" = configure ] && [ -f "$aa_dir/aii-os" ]; then
+  if [ ! -e "$aa_dir/local/aii-os" ]; then
+    install -d "$aa_dir/local"
+    install -m 0644 /dev/null "$aa_dir/local/aii-os"
+  fi
+  if [ -z "${DPKG_ROOT:-}" ] && aa-enabled --quiet 2>/dev/null; then
+    apparmor_parser -r -T -W "$aa_dir/aii-os" || true
+  fi
+fi
+
 case "$1" in
   configure|abort-upgrade|abort-deconfigure|abort-remove)
     systemctl --global daemon-reload >/dev/null 2>&1 || true
@@ -26,8 +37,21 @@ case "$1" in
 
 AII OS is installed.
 
-  aii init      create an identity slot and start it
-  aii slots     list your slots
+On a desktop (first identity):
+  Open "AII OS" from your applications menu (or run `aii-app`).
+  It creates your first identity slot, starts it, and opens the dashboard
+  already signed in so you can begin.
+
+From the terminal (without a desktop, or to add another slot):
+  aii init                               create the next identity slot, start it, and print its directory and port
+  aii dashboard-link -dir "<slot-dir>"   print a one-time sign-in link for that slot (valid for two minutes by default)
+  aii slots                              list your slots (name, port, and label)
+
+The dashboard listens on 127.0.0.1 on this machine. Over SSH, forward the
+slot's port to your local browser (for example:
+`ssh -L <port>:127.0.0.1:<port> <host>`), then open the one-time sign-in
+link that `aii dashboard-link -dir "<slot-dir>"` prints (using the slot
+directory printed by `aii init`).
 
 Your identities live in ~/.aii/, which this package does not own and
 will never remove. apt remove stops the program and keeps everything;

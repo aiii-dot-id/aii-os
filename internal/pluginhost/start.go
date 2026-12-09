@@ -60,11 +60,7 @@ func (s *Staged) start(ctx context.Context, reg *tools.Registry, registerNow boo
 		}
 	}
 
-	declared := []string{SettingsFile, WebhooksFile, ScheduleFile, SubscriptionsFile, EmbeddingsFile, ModelsFile, packagefmt.ValidationFile}
-	for _, decl := range append(append([]packagefmt.InterfaceDecl{}, m.Interfaces.Core...), m.Interfaces.Optional...) {
-		declared = append(declared, descriptorFile(decl))
-	}
-	held := walkMembers(pkgPath, res, nil, declared...)
+	held := heldDeclarations(pkgPath, res)
 	schemaBound := 0
 	if opts != nil {
 		schemaBound = opts.MaxInputSchemaBytes
@@ -106,21 +102,11 @@ func (s *Staged) start(ctx context.Context, reg *tools.Registry, registerNow boo
 	}
 
 	envelope := signedCapabilitySurface(m, variant, res)
-	privateDir := ""
-	if opts.PluginDataDir != "" {
-		privateDir = filepath.Join(opts.PluginDataDir, sanitizeToken(m.ID))
-		if res.Tier.PublisherProven() {
-			privateDir = pluginStorageDir(opts.PluginDataDir, m.ID)
-			if variant.ExecutionRuntime == "native_t3_component" || slices.Contains(envelope, broker.PrivateFilesCapability) {
-				var err error
-				privateDir, err = opts.upgradeStorageDir(ctx, opts.PluginDataDir, m.ID)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
+	privateDir, err := s.preparePluginPrivateDir(ctx, envelope)
+	if err != nil {
+		return nil, err
 	}
-	binding := opts.Broker.BindRelease(m.ID, res.Tier, envelope, broker.Release{Version: m.Version, PackageHash: res.PackageHash})
+	binding := opts.Broker.BindRelease(m.ID, res.Tier, envelope, broker.Release{Version: m.Version, PackageHash: res.PackageHash, PublisherID: res.PublisherID})
 
 	ap := &ActivePlugin{
 		ID: m.ID, Version: m.Version, Tier: res.Tier, VariantID: variant.VariantID,
@@ -185,7 +171,7 @@ func (s *Staged) start(ctx context.Context, reg *tools.Registry, registerNow boo
 			}
 			if seen[name] {
 				return abort(&ToolNameError{PluginID: m.ID, Name: name,
-					Reason: "two declared methods sanitize to the same tool name; refusing to guess which operation the identity would call"})
+					Reason: "two declared methods sanitize to the same tool name; refusing to guess which operation the identity would call", Duplicate: true})
 			}
 			seen[name] = true
 			desc := descs.ops[method]
@@ -218,6 +204,31 @@ func (s *Staged) start(ctx context.Context, reg *tools.Registry, registerNow boo
 	}
 
 	return ap, nil
+}
+
+func (s *Staged) preparePluginPrivateDir(ctx context.Context, envelope []string) (string, error) {
+	opts, res, variant := s.opts, s.res, s.sel.variant
+	m := res.Manifest
+	if opts != nil && opts.PreparePublisherStorage != nil {
+		if err := opts.PreparePublisherStorage(ctx, m.ID, res.Tier, res.PublisherID, res.PackageHash); err != nil {
+			return "", err
+		}
+	}
+	if opts == nil || opts.PluginDataDir == "" {
+		return "", nil
+	}
+	privateDir := filepath.Join(opts.PluginDataDir, sanitizeToken(m.ID))
+	if res.Tier.PublisherProven() {
+		privateDir = pluginStorageDir(opts.PluginDataDir, m.ID)
+		if variant.ExecutionRuntime == "native_t3_component" || slices.Contains(envelope, broker.PrivateFilesCapability) {
+			var err error
+			privateDir, err = opts.upgradeStorageDir(ctx, opts.PluginDataDir, m.ID)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	return privateDir, nil
 }
 
 func (s *Staged) bind(ap *ActivePlugin, binding *broker.Binding, descs *descriptorSet, held map[string][]byte, privateDir string) error {
@@ -311,6 +322,7 @@ func (s *Staged) startNativeT3(ctx context.Context, ap *ActivePlugin, binding *b
 		return nil, perr
 	}
 	ap.pins = pins
+	ap.markVerifiedFiles(s.verified.models)
 	var rt *runtimeBinding
 	if decl != nil {
 		entry := material.entry
@@ -322,8 +334,9 @@ func (s *Staged) startNativeT3(ctx context.Context, ap *ActivePlugin, binding *b
 		var cleanup *supervisor.ContainmentCleanupError
 		if !errors.As(serr, &cleanup) {
 			ap.releasePins()
+			return nil, serr
 		}
-		return nil, serr
+		return nil, retryThen(cleanup, ap.releasePins)
 	}
 	ap.sup, ap.artifactDir, ap.Contained = sup, dir, contained
 	if profile != nil {

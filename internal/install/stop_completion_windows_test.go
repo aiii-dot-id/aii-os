@@ -218,3 +218,21 @@ func TestUnregisterRequiresConfirmedStopBeforeRemovingOnlyItsEntry(t *testing.T)
 		t.Fatalf("removal error lost: %v", err)
 	}
 }
+
+// A STOP ON WINDOWS IS BOUNDED BY -WAIT, AND A CHANNEL STILL HELD WHEN IT
+// ENDS IS STILL RUNNING. The daemon holds its stop channel until it
+// exits; a stand-in holds it here and never lets go. The stop is asked, the
+// wait it was given ends, and the answer is ErrStillRunning, never success.
+func TestAStopOnWindowsIsBoundedByTheWaitAndSaysStillRunning(t *testing.T) {
+	dir := t.TempDir()
+	h := stopTestEvent(t, dir, "")
+	defer windows.CloseHandle(h)
+	started := time.Now()
+	err := stopWithin(dir, time.Second)
+	if took := time.Since(started); took > 4*time.Second {
+		t.Fatalf("a 1s wait took %s", took)
+	}
+	if !errors.Is(err, ErrStillRunning) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want ErrStillRunning with the deadline", err)
+	}
+}

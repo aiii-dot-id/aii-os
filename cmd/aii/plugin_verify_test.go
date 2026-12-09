@@ -18,21 +18,18 @@ import (
 // -platform-key, and the root's (empty) revocation snapshot.
 func t3Package(t *testing.T) (pkg, rootFile string, status []byte) {
 	t.Helper()
+	return t3PackageWith(t, []byte(`{"interface":"speech.session","v":1}`), nil)
+}
+
+// t3PackageWith is t3Package with the interface descriptor given and any
+// further install files named in more.
+func t3PackageWith(t *testing.T, descriptor []byte, more map[string][]byte) (pkg, rootFile string, status []byte) {
+	t.Helper()
 	root, status, err := packagetest.NewPlatformRelease("aiii_platform_release_verify_cli")
 	if err != nil {
 		t.Fatal(err)
 	}
-	vid := packagefmt.HostPlatform() + "-" + packagefmt.HostArch() + "-native"
-	files := map[string][]byte{
-		"interfaces/speech.session.v1.schema.json": []byte(`{"interface":"speech.session","v":1}`),
-		"variants/" + vid + "/plugin":              []byte("#!/bin/sh\nexit 0\n"),
-	}
-	manifest := packagetest.BuildManifestJSON("org.example.t3", "0.1.0",
-		[]packagetest.InterfaceSpec{{ID: "speech.session", Version: 1, SchemaFile: "interfaces/speech.session.v1.schema.json", Methods: []string{"speech.session.open"}}},
-		[]packagetest.VariantSpec{{ID: vid, Platform: packagefmt.HostPlatform(), Arch: packagefmt.HostArch(), Topology: packagefmt.HostTopology(),
-			Runtime: "native_t3_component", Profile: "platform_reserved", Entrypoint: "variants/" + vid + "/plugin"}},
-		files, map[string]any{"plugin_family": "voice_interface"})
-	spec := packagetest.PackageSpec{Root: "org.example.t3-0.1.0", Manifest: manifest, InstallFiles: files}
+	spec := t3Spec(descriptor, more)
 	if err := root.SignT3(&spec); err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +49,37 @@ func t3Package(t *testing.T) (pkg, rootFile string, status []byte) {
 	return pkg, rootFile, status
 }
 
+// t3Spec is t3PackageWith's package before it is signed: one native
+// variant for this host, the interface descriptor given and any further
+// install files named in more.
+func t3Spec(descriptor []byte, more map[string][]byte) packagetest.PackageSpec {
+	vid := packagefmt.HostPlatform() + "-" + packagefmt.HostArch() + "-native"
+	files := map[string][]byte{
+		"interfaces/speech.session.v1.schema.json": descriptor,
+		"variants/" + vid + "/plugin":              []byte("#!/bin/sh\nexit 0\n"),
+	}
+	for rel, b := range more {
+		files[rel] = b
+	}
+	manifest := packagetest.BuildManifestJSON("org.example.t3", "0.1.0",
+		[]packagetest.InterfaceSpec{{ID: "speech.session", Version: 1, SchemaFile: "interfaces/speech.session.v1.schema.json", Methods: []string{"speech.session.open"}}},
+		[]packagetest.VariantSpec{{ID: vid, Platform: packagefmt.HostPlatform(), Arch: packagefmt.HostArch(), Topology: packagefmt.HostTopology(),
+			Runtime: "native_t3_component", Profile: "platform_reserved", Entrypoint: "variants/" + vid + "/plugin"}},
+		files, map[string]any{"plugin_family": "voice_interface"})
+	return packagetest.PackageSpec{Root: "org.example.t3-0.1.0", Manifest: manifest, InstallFiles: files}
+}
+
+// `aii plugin verify` WITHOUT -trust-dir READS THE STATUS THIS PROGRAM
+// SHIPS. The usage says the verb checks a package "against the pinned
+// AIII trust roots", and the roots are the program's own; their status
+// files were not, and the released 0.1.17 refused a good T3 package with
+// "no platform_release revocation snapshot loaded" until it was handed
+// the six shipped files by hand.
+// Now: with no flags, each shipped root is answered by the snapshot it
+// shipped with, and the verb says so. A root named by path is not one
+// this program carries a snapshot for, and the refusal says exactly that
+// and where the snapshot must come from; with that directory named, the
+// same package verifies T3.
 func TestPluginVerifyWithNoTrustDirectoryReadsTheShippedStatus(t *testing.T) {
 	pkg, rootFile, status := t3Package(t)
 

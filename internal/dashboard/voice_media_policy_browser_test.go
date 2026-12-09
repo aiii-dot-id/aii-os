@@ -1,15 +1,14 @@
-//go:build !windows
-
 package dashboard
 
 import (
-	"strings"
 	"testing"
 )
 
 const mediaProbeModule = `
-import { report } from '/__harness.js';
+import { report, until } from '/__harness.js';
 
+// A real, short, decodable WAV — the shape the host answers /speech/say
+// with: 16-bit little-endian samples at 24 kHz, mono.
 function wav() {
   const samples = 480, header = 44;
   const buf = new ArrayBuffer(header + samples * 2), v = new DataView(buf);
@@ -22,17 +21,24 @@ function wav() {
   return new Uint8Array(buf);
 }
 
-const url = URL.createObjectURL(new Blob([wav()], { type: 'audio/wav' }));
+// SRC 'mse' is a MediaSource that is never fed: the element neither loads
+// nor fails, so it is the probe's own timeout that is exercised.
+const url = SRC === 'mse' ? URL.createObjectURL(new MediaSource()) : URL.createObjectURL(new Blob([wav()], { type: 'audio/wav' }));
 const el = new Audio();
-const outcome = await new Promise(resolve => {
-  el.addEventListener('loadedmetadata', () => resolve('loaded'));
-  el.addEventListener('error', () => resolve('refused'));
-  // waits by design: this is the failure deadline for the competing loaded or refused events.
-  setTimeout(() => resolve('timeout'), 4000);
-  el.src = url;
-  el.load();
-});
-report(WANT === outcome ? 'OK' : 'FAIL wanted ' + WANT + ', got ' + outcome);
+let outcome = '';
+el.addEventListener('loadedmetadata', () => { outcome = outcome || 'loaded'; });
+el.addEventListener('error', () => { outcome = outcome || 'refused'; });
+const began = performance.now();
+el.src = url;
+el.load();
+await until(() => outcome !== '', 4000);
+if (outcome === '') {
+  const err = el.error ? 'code ' + el.error.code + (el.error.message ? ' ' + el.error.message : '') : 'none';
+  outcome = 'timeout (networkState ' + el.networkState + ', readyState ' + el.readyState +
+    ', error ' + err + ', ' + Math.round(performance.now() - began) + ' ms waited)';
+}
+const wanted = WANT.startsWith('re:') ? new RegExp(WANT.slice(3)).test(outcome) : outcome === WANT;
+report(wanted ? 'OK' : 'FAIL wanted ' + WANT + ', got ' + outcome);
 `
 
 const mediaProbePage = `<!doctype html><html><head><meta charset="utf-8"></head><body>
@@ -43,21 +49,23 @@ func TestTheIdentitysVoiceCanPlayUnderTheUIPolicy(t *testing.T) {
 	if testing.Short() {
 		t.Skip("browser engines are not run in -short")
 	}
-	probe := func(want string) map[string][]byte {
-		return map[string][]byte{"/probe.js": []byte("const WANT = '" + want + "';" + mediaProbeModule)}
+	probeOf := func(src, want string) map[string][]byte {
+		return map[string][]byte{"/probe.js": []byte("const SRC = '" + src + "'; const WANT = '" + want + "';" + mediaProbeModule)}
 	}
+	probe := func(want string) map[string][]byte { return probeOf("wav", want) }
+
 	t.Run("under-uiCSP-the-voice-loads", func(t *testing.T) {
 		runPageInEnginesWithHeaders(t, mediaProbePage, probe("loaded"),
 			map[string]string{"Content-Security-Policy": uiCSP})
 	})
+
+	t.Run("a-load-that-never-ends-says-how-far-it-got", func(t *testing.T) {
+		runPageInEnginesWithHeaders(t, mediaProbePage, probeOf("mse", `re:^timeout \\(networkState \\d+, readyState \\d+, error none, \\d+ ms waited\\)$`),
+			map[string]string{"Content-Security-Policy": uiCSP})
+	})
+
 	t.Run("without-media-src-it-is-refused", func(t *testing.T) {
 		runPageInEnginesWithHeaders(t, mediaProbePage, probe("refused"),
 			map[string]string{"Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'"})
 	})
-}
-
-func TestTheUIPolicyAllowsTheVoiceItPlays(t *testing.T) {
-	if !strings.Contains(uiCSP, "media-src") || !strings.Contains(uiCSP, "blob:") {
-		t.Fatalf("uiCSP does not admit the audio the page plays: %s", uiCSP)
-	}
 }

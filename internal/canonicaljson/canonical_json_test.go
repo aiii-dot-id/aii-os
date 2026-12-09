@@ -3,7 +3,9 @@ package canonicaljson
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -142,4 +144,31 @@ func FuzzCanonicalizeV1(f *testing.F) {
 			t.Fatalf("meaning changed:\n  in  %q → %v\n  can %q → %v", data, a, canonical, b)
 		}
 	})
+}
+
+// A DUPLICATE MEMBER IS REFUSED BY ITS DEPTH, NEVER ITS NAME: the name may be a secret. The refusal is ErrDuplicateMember and ErrCanonicalJSONInvalid
+// both, and its text holds no byte of the name, at the top and nested; nor does a refused number
+// carry its digits.
+func TestADuplicateMemberIsRefusedByItsDepthNeverItsName(t *testing.T) {
+	name := "sk-ant-api03-" + strings.Repeat("Dup", 10) // synthetic, built at run time
+	for _, c := range []struct {
+		in    string
+		depth string
+	}{
+		{`{"` + name + `":1,"` + name + `":2}`, "at depth 1"},
+		{`{"a":{"` + name + `":1,"` + name + `":2}}`, "at depth 2"},
+		{`{"a":[{"` + name + `":1,"` + name + `":2}]}`, "at depth 3"},
+	} {
+		_, err := CanonicalizeV1([]byte(c.in))
+		if !errors.Is(err, ErrDuplicateMember) || !errors.Is(err, ErrCanonicalJSONInvalid) {
+			t.Fatalf("%s: %v", c.in, err)
+		}
+		if !strings.Contains(err.Error(), c.depth) || strings.Contains(err.Error(), "Dup") || strings.Contains(err.Error(), "sk-") {
+			t.Errorf("the refusal says %q", err)
+		}
+	}
+	_, err := CanonicalizeV1([]byte(`{"a":4111111111111111e0}`))
+	if !errors.Is(err, ErrCanonicalJSONInvalid) || errors.Is(err, ErrDuplicateMember) || strings.Contains(err.Error(), "4111") {
+		t.Errorf("a refused number: %v", err)
+	}
 }

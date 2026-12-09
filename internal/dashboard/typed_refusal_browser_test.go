@@ -1,5 +1,3 @@
-//go:build !windows
-
 // Runs only through the unix browser-engine rig (browserengine_test.go,
 // same tag) — this file calls its helpers, so it shares its build row.
 
@@ -47,9 +45,28 @@ run(() => {
  const p2=document.querySelector('.chat-pending[data-request-id="'+second.request_id+'"] summary').textContent;
  assert(p2==='Not accepted: fixture: the identity is stopping — your text is kept below' && window.__think==='running' && (window.__toasts||[]).length===0,'a refusal with no receipt before it was not said beside its message: '+p2);
 
- // The turn's own error still ends the thinking state.
- socket.recv({type:'error',message:'identity error: fixture'});
- assert(window.__think===false,'the turn\'s own error no longer ended the thinking state');
+ // A refused binary voice frame has neither a request ID nor turn_failure.
+ const voice='voice frame carried no audio';
+ let wakes=0;
+ S.interactionWake=()=>{wakes++;};
+ socket.recv({type:'error',message:voice});
+ assert(window.__think==='running','a voice refusal ended the chat turn');
+ assert(wakes===0,'a voice refusal woke turn-history readback');
+ const notices=document.querySelectorAll('#chat-error [role=alert]');
+ assert(notices.length===1 && notices[0].textContent===voice,'the voice refusal was not shown once');
+
+ // The host marks a terminal error even when it also carries a request ID.
+ const ref={identity:'fixture',source:'recorded',incarnation:'recorded',id:'entry1'};
+ let failure;
+ S.turnFailed=(text,at)=>{failure={text,at};};
+ for (const id of ['', 'constrained-chat']) {
+   socket.recv({type:'response',stream:true});
+   const before=wakes;
+   failure=null;
+   socket.recv({type:'error',request_id:id,turn_failure:'turn',turn_ref:ref,message:'fixture terminal error'});
+   assert(window.__think===false && wakes===before+1,'a turn failure did not finish the active turn');
+   assert(failure?.text==='fixture terminal error' && JSON.stringify(failure.at)===JSON.stringify(ref),'turn failure lost its message or recorded reference');
+ }
 });
 </script>`
 

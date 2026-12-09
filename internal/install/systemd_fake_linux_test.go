@@ -31,7 +31,7 @@ echo "systemctl $*" >> "$S/calls"
 action=; now=; units=
 for a in "$@"; do
   case "$a" in
-    --user|--quiet) ;;
+    --user|--quiet|--no-block) ;;
     --now) now=1 ;;
     enable|disable|stop|start|is-active|daemon-reload|try-restart)
       if [ -z "$action" ]; then action=$a; else units="$units $a"; fi ;;

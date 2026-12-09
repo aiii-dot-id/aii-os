@@ -1,5 +1,6 @@
 import { S } from '../../state.js';
 import { esc, fill } from '../../util.js';
+import { morphElement, patchChildren, markClean } from '../../dom.js';
 import { send } from '../../ws.js';
 import { notifyState, turnNotify } from '../../waiting.js';
 import { markNow } from '../../shell/mark-place.js';
@@ -8,12 +9,7 @@ import { limitRowsHTML, savebarHTML, sendConfigChanges, disableOwing, renderSett
 import W from '../../strings/settings-app.js';
 import C from '../../strings/components.js';
 
-if (!document.querySelector('link[data-app-css]')) {
-  document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./app.css', import.meta.url).href }));
-  document.head.lastElementChild.setAttribute('data-app-css', '');
-}
-
-const nameOf = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+const nameOf = () => (S.stats && S.stats.name) || '';
 const named = (withName, unnamed) => { const n = nameOf(); return n ? fill(withName, { name: n }) : unnamed; };
 
 const relative = new Intl.RelativeTimeFormat([], { numeric: 'auto' });
@@ -113,7 +109,7 @@ export function updatesHTML(u, c) {
     warningsHTML(u) +
     (u && u.enabled ? '<label class="settings-app__switch"><span class="settings-app__switch-words"><span>' + esc(W.installReady) + '</span>' +
       '<span id="app-updates-hint" class="settings-app__hint">' + esc(hint) + '</span></span>' +
-      '<input type="checkbox" role="switch" class="settings-app__sw" id="cfg-uauto" data-update-auto' + (automatic(u, c) ? ' checked' : '') + (configBusy() ? ' disabled' : '') + '></label>'
+      '<input type="checkbox" role="switch" class="settings-app__sw" id="cfg-uauto" data-update-auto data-authoritative' + (automatic(u, c) ? ' checked' : '') + (configBusy() ? ' disabled' : '') + '></label>'
       : '<p id="app-updates-hint" class="settings-app__hint">' + esc(W.installReadyHint) + '</p>') +
     '<p class="settings-app__said" data-update-auto-said role="status">' + configSaidHTML(AUTO) + '</p>' +
     '<div class="settings-app__acts">' +
@@ -141,7 +137,7 @@ let markAsked = '', markSaid = '', markHeld = false;
 function markHTML() {
   const look = lookOf(getComputedStyle(document.documentElement));
   const slider = ([k, label, step]) => { const [, lo, hi] = LOOK[k];
-    return '<label class="settings-app__slider">' + esc(W[label]) + '<input type="range" data-mark-look="' + k + '" min="' + lo + '" max="' + hi + '" step="' + step + '" value="' + look[k] + '"' + (k === 'folds' && !look.shape ? ' disabled' : '') + '></label>'; };
+    return '<label class="settings-app__slider">' + esc(W[label]) + '<input type="range" name="mark-look-' + k + '" data-mark-look="' + k + '" min="' + lo + '" max="' + hi + '" step="' + step + '" value="' + look[k] + '"' + (k === 'folds' && !look.shape ? ' disabled' : '') + '></label>'; };
   return '<section class="settings-app__part" data-mark-part aria-labelledby="app-mark" aria-describedby="app-mark-hint">' +
     '<h3 id="app-mark" class="settings-app__h3">' + esc(named(W.mark, W.markUnnamed)) + '</h3>' +
     '<div class="settings-app__mark"><div class="settings-app__preview" data-mark-preview></div><div class="settings-app__sliders">' + MARK.map(slider).join('') + '</div></div>' +
@@ -158,7 +154,7 @@ function wireMark(root) {
   const part = root.querySelector('[data-mark-part]');
   if (!part) return;
   const inputs = [...part.querySelectorAll('[data-mark-look]')], look = () => Object.fromEntries(inputs.map(i => [i.dataset.markLook, Number(i.value)]));
-  const draw = () => { inputs[3].disabled = !Number(inputs[0].value); const n = markNow(); if (n) part.querySelector('[data-mark-preview]').replaceChildren(n.mark.render({ born: n.born, hours: n.hours, state: n.state, size: 160, look: look() })); };
+  const draw = () => { inputs[3].disabled = !Number(inputs[0].value); const n = markNow(); if (n) patchChildren(part.querySelector('[data-mark-preview]'), n.mark.render({ born: n.born, hours: n.hours, state: n.state, size: 160, look: look() })); };
   S.markPreview = () => {
     if (!part.isConnected) { S.markPreview = null; return; }
     if (!markHeld && !markAsked) { const l = lookOf(getComputedStyle(document.documentElement)); for (const i of inputs) i.value = l[i.dataset.markLook]; }
@@ -182,7 +178,7 @@ export function notifyHTML() {
     '<h3 id="app-notify" class="settings-app__h3">' + esc(W.notifications) + '</h3>' +
     '<label class="settings-app__switch"><span class="settings-app__switch-words"><span>' + esc(named(W.notifySwitch, W.notifySwitchUnnamed)) + '</span>' +
       '<span id="app-notify-hint" class="settings-app__hint">' + esc(W.notifyHint) + '</span></span>' +
-      '<input type="checkbox" role="switch" class="settings-app__sw" data-notify-asks' + (state === 'on' ? ' checked' : '') + (state === 'unavailable' ? ' disabled' : '') + '></label>' +
+      '<input type="checkbox" role="switch" class="settings-app__sw" data-notify-asks data-authoritative' + (state === 'on' ? ' checked' : '') + (state === 'unavailable' ? ' disabled' : '') + '></label>' +
     '<p class="settings-app__said" data-notify-said role="status"' + (said ? '' : ' hidden') + '>' + esc(said) + '</p>' +
     '</section>';
 }
@@ -211,12 +207,14 @@ function wireNotify(root) {
       box.disabled = true;
       turnNotify(box.checked).then(() => {
         if (!part.isConnected) return;
-        const fresh = document.createElement('div');
-        fresh.innerHTML = notifyHTML();
-        const next = fresh.firstElementChild;
-        part.replaceWith(next);
-        wireNotify(next);
-        next.querySelector('[data-notify-asks]')?.focus();
+        markClean(part);
+        morphElement(part, notifyHTML(), next => {
+          if (!next) return;
+          wireNotify(next);
+          const sw = next.querySelector('[data-notify-asks]');
+          const cur = document.activeElement;
+          if (sw && (!cur || cur === document.body)) sw.focus();
+        });
       });
     };
   });

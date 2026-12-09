@@ -432,7 +432,10 @@ type stubPublisher struct {
 
 func newStubPublisher() *stubPublisher { return &stubPublisher{records: map[string]map[string]bool{}} }
 
-func (p *stubPublisher) Publish(_ context.Context, name, txt string) error {
+func (p *stubPublisher) Publish(ctx context.Context, name, txt string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.records[name] == nil {
@@ -443,7 +446,10 @@ func (p *stubPublisher) Publish(_ context.Context, name, txt string) error {
 	return nil
 }
 
-func (p *stubPublisher) Unpublish(_ context.Context, name, txt string) error {
+func (p *stubPublisher) Unpublish(ctx context.Context, name, txt string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.records[name], txt)

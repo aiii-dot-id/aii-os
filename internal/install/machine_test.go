@@ -51,3 +51,23 @@ func TestOnlyTheInstalledProgramRegistersTheMachineService(t *testing.T) {
 		}
 	}
 }
+
+// RegisteredMachineImage must
+// keep read errors (and blank registered entries) distinct from the
+// intentional unregistered-service fallback ("", nil), and preserve a known
+// registered image path.
+func TestRegisteredMachineImageDistinguishesReadErrorUnregisteredAndKnownImage(t *testing.T) {
+	readErr := errors.New("registry read denied")
+	if got, err := registeredMachineImage(func() (string, bool, error) { return "", false, readErr }); !errors.Is(err, readErr) || got != "" {
+		t.Fatalf("read error: got (%q, %v), want empty image wrapping %v", got, err, readErr)
+	}
+	if got, err := registeredMachineImage(func() (string, bool, error) { return "", false, nil }); err != nil || got != "" {
+		t.Fatalf("unregistered fallback: got (%q, %v), want (\"\", nil)", got, err)
+	}
+	if got, err := registeredMachineImage(func() (string, bool, error) { return "   ", true, nil }); err == nil || got != "" {
+		t.Fatalf("registered blank program must fail closed: got (%q, %v)", got, err)
+	}
+	if got, err := registeredMachineImage(func() (string, bool, error) { return "/opt/aii/aii", true, nil }); err != nil || got != "/opt/aii/aii" {
+		t.Fatalf("known registered image: got (%q, %v), want (\"/opt/aii/aii\", nil)", got, err)
+	}
+}

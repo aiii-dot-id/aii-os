@@ -104,14 +104,14 @@ var peImages = sync.OnceValues(func() (withResources, bare []byte) {
 			goBin = "go"
 		}
 		if resources {
-			gen := exec.Command(goBin, "run", "./packaging/icon", "syso", "-arch", "amd64", "-version", testVersion,
+			gen := exec.Command(goBin, "run", "-buildvcs=false", "./packaging/icon", "syso", "-arch", "amd64", "-version", testVersion,
 				"-file", "aii.exe", "-description", "a test program", "-o", filepath.Join(dir, "rsrc_windows_amd64.syso"))
 			gen.Dir = filepath.Join("..", "..")
 			out, err := gen.CombinedOutput()
 			must(err, out)
 		}
 		exe := filepath.Join(dir, "p.exe")
-		cmd := exec.Command(goBin, "build", "-o", exe, ".")
+		cmd := exec.Command(goBin, "build", "-buildvcs=false", "-o", exe, ".")
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
 		out, err := cmd.CombinedOutput()
@@ -210,10 +210,7 @@ var haveDpkgDeb = sync.OnceValue(func() bool { _, err := exec.LookPath("dpkg-deb
 // package root), as packaging/deb/build-deb.sh builds the real one.
 func writeDeb(t *testing.T, path, arch string, files []member) {
 	t.Helper()
-	stage := t.TempDir()
-	if err := os.Chmod(stage, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	stage := filepath.Join(t.TempDir(), "package")
 	control := "Package: aii-os\nVersion: " + testVersion + "\nArchitecture: " + arch + "\nMaintainer: test <noreply@example.invalid>\nDescription: a test package\n"
 	for _, m := range append([]member{{"DEBIAN/control", []byte(control)}}, files...) {
 		full := filepath.Join(stage, filepath.FromSlash(m.name))
@@ -223,6 +220,18 @@ func writeDeb(t *testing.T, path, arch string, files []member) {
 		if err := os.WriteFile(full, m.body, 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The fixture describes archive modes independently of the test runner's mask.
+	if err := filepath.WalkDir(stage, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.Chmod(p, 0755)
+		}
+		return os.Chmod(p, 0644)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if out, err := exec.Command("dpkg-deb", "--build", "--root-owner-group", stage, path).CombinedOutput(); err != nil {
 		t.Fatalf("dpkg-deb --build: %v: %s", err, out)

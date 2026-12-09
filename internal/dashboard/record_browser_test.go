@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -19,11 +17,9 @@ const recordPageShell = `<!doctype html><html lang="en"><head><meta charset="utf
 <link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/layout.css"></head>
 <body><div class="views" id="views"></div><script type="module" src="/__driver.js"></script></body></html>`
 
-// itself would set and the page key its sign-in would answer, kept where the
-// page keeps it.
 func runRecordInEngines(t *testing.T, s *Server, start, driver string, w, h int) {
 	t.Helper()
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		skipWithoutEngines(t)
 	}
@@ -124,20 +120,6 @@ func recordBrowserFixture(t *testing.T) (*Server, string, string) {
 	return s, big, note
 }
 
-// THE RECORD PAGE SHOWS THE RECORD AS IT IS, IN A REAL BROWSER. In
-// every engine on this host, over the dashboard's own routes with its token
-// asked for:
-//   - the page says in one sentence that every entry is as it was recorded,
-//     a password included; an entry opened says, as written, its envelope
-//     (sequence, time, type, ring and bytes) above its payload;
-//   - a payload larger than the first view says its size, and opened it is
-//     the mirror's bytes, byte for byte: 30.0 and 1e3 as written, a character
-//     outside the Basic Multilingual Plane, 300 KiB, read in ranges that cut
-//     characters in two;
-//   - a note written with the old private member is shown whole;
-//   - Indented is a labelled copy that adds only spaces and line breaks;
-//   - Older entries reaches seq 1; a word only in a payload finds its row; an
-//     address of one row opens the page at it, opened.
 func TestTheRecordPageShowsEveryRowWholeInABrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("browser engines are not run in -short")

@@ -19,7 +19,29 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
 )
 
-const corpusManifestSHA256 = "6b8326fd41f86c1041a15c4e458f3139a94092c69bdc96dfb4a5db3e5a517539"
+// corpus_test.go — the payload corpus.
+//
+// testdata/corpus/<type>/<shape>.jsonl holds, for each payload shape a
+// ledger is known to hold, synthetic records: invented values of the
+// kinds the shape names, never an identity's words. A file's last line is
+// the record of its shape, of its directory's type, and its name is that
+// shape's digest (ledger.ShapeOf); the lines before it are what that
+// record needs to stand on (an experience a belief rests on, a belief a
+// promotion names). Each line is {"type", "ring", "payload"}; the test
+// makes the envelope (seq, links, content hashes, a fixed clock).
+//
+// testdata/corpus/MANIFEST lists every file, one per line, with what the
+// shape is:
+//
+//	<type>/<shape>.jsonl written     a writer of this tree writes it
+//	<type>/<shape>.jsonl recorded    only an earlier release wrote it
+//
+// The corpus only grows. Its files are the vectors "every payload ever
+// admitted still materializes" is proved against, and the vector a second
+// implementation is written against. The manifest's digest is held here, so a
+// line taken out (and its file) is a change to this test, seen in review; a
+// file the manifest does not list, or a line whose file is gone, fails.
+const corpusManifestSHA256 = "b29952617e91a999e28f19d55c1125f1d3bb3993c925ef2e0619ba78b3304c91"
 
 // corpusEntry is one line of the manifest.
 type corpusEntry struct {

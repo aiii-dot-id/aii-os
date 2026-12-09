@@ -3,7 +3,7 @@
 package tools
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"syscall"
 )
@@ -20,7 +20,7 @@ func openForReplace(path string, perm os.FileMode, extra int) (*os.File, os.File
 	}
 	if !st.Mode().IsRegular() {
 		f.Close()
-		return nil, nil, fmt.Errorf("%s is not a regular file — write refused", path)
+		return nil, nil, errors.New("the path is not a regular file — write refused")
 	}
 	return f, st, nil
 }
@@ -57,10 +57,10 @@ func noFollowError(path string, err error) error {
 	if pe, ok := err.(*os.PathError); ok {
 		switch pe.Err {
 		case syscall.ELOOP:
-			return fmt.Errorf("%s is a symlink — writes go to real files only (symlink targets can move between check and use)", path)
+			return errors.New("the path is a symlink — writes go to real files only (symlink targets can move between check and use)")
 		case syscall.ENXIO:
 
-			return fmt.Errorf("%s is not a regular file — write refused", path)
+			return errors.New("the path is not a regular file — write refused")
 		}
 	}
 	return err

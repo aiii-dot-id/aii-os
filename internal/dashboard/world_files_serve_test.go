@@ -10,12 +10,6 @@ import (
 	"testing"
 )
 
-// THE CHAT'S FILE ROUTE STANDS BEHIND THE PROJECT ROUTE'S WALLS, AND ASKS
-// THE APP WHICH FILES. An image is drawn; a taken file that is no image is
-// handed over and never drawn; a type that is neither, a path the app's
-// rule refuses, a link out of the directory it named, a directory and a
-// caller without the token are one 404; a file over the cap is the one
-// declared 413. Each row would pass a byte it must not if its wall fell.
 func TestTheChatsFileRouteStandsBehindTheProjectRoutesWalls(t *testing.T) {
 	world, outside := t.TempDir(), t.TempDir()
 	write := func(dir, name string, body []byte) {
@@ -37,17 +31,17 @@ func TestTheChatsFileRouteStandsBehindTheProjectRoutesWalls(t *testing.T) {
 	linked := os.Symlink(filepath.Join(outside, "secret.png"), filepath.Join(world, "leak.png")) == nil
 
 	maxBytes := int64(0)
+
+	admit := func(p string) (string, string, bool) {
+		if p == "" || p != filepath.Base(p) || p == "refused.png" {
+			return "", "", false
+		}
+		return world, p, true
+	}
 	h := &WSHandler{
-		// The app's rule, stood in for: a bare name is a file of the
-		// world, anything else is refused. The rule itself is the app's
-		// to prove (internal/app, the same hook).
-		AdmitFile: func(p string) (string, string, bool) {
-			if p == "" || p != filepath.Base(p) || p == "refused.png" {
-				return "", "", false
-			}
-			return world, p, true
-		},
-		Files: func() FilePolicy { return FilePolicy{MaxBytes: maxBytes} },
+		AdmitFile: admit,
+		OpenFile:  openAdmitted(admit),
+		Files:     func() FilePolicy { return FilePolicy{MaxBytes: maxBytes} },
 	}
 	s := New("127.0.0.1", 0, h)
 	get := func(path string, download bool) *httptest.ResponseRecorder {
@@ -61,7 +55,6 @@ func TestTheChatsFileRouteStandsBehindTheProjectRoutesWalls(t *testing.T) {
 		return rr
 	}
 
-	// Controls first: what must serve, serves, or the refusals prove nothing.
 	if rr := get("proof.png", false); rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "image/png" ||
 		rr.Header().Get("Content-Disposition") != "inline" || !strings.Contains(rr.Header().Get("Content-Security-Policy"), "sandbox") ||
 		rr.Header().Get("X-Content-Type-Options") != "nosniff" || rr.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
@@ -94,8 +87,7 @@ func TestTheChatsFileRouteStandsBehindTheProjectRoutesWalls(t *testing.T) {
 			t.Errorf("%s: got %d, want the uniform 404", c.name, rr.Code)
 		}
 	}
-	// A file that is there and is not a kind handed over says so to the
-	// press that asked for it: the kind, where the file is, the setting.
+
 	for _, name := range []string{"page.html", "tool.exe"} {
 		rr := get(name, true)
 		if rr.Code != http.StatusUnsupportedMediaType || !strings.Contains(rr.Body.String(), "stays in the identity's folder at "+name) ||
@@ -112,12 +104,6 @@ func TestTheChatsFileRouteStandsBehindTheProjectRoutesWalls(t *testing.T) {
 		}
 	}
 
-	// Another site's page is not the caller: where no token is required
-	// the cookie is no wall, and a load that succeeds tells that page the
-	// file exists. What a browser says of the request's origin is held to.
-	// It is refused before the file is looked at, so a file that is there
-	// and one that is not answer alike, and it says why: the one who
-	// reads it is the operator who pressed a link on another page.
 	for site, want := range map[string]int{"same-origin": http.StatusOK, "none": http.StatusOK, "": http.StatusOK,
 		"cross-site": http.StatusForbidden, "same-site": http.StatusForbidden} {
 		for _, path := range []string{"proof.png", "absent.png"} {
@@ -136,14 +122,12 @@ func TestTheChatsFileRouteStandsBehindTheProjectRoutesWalls(t *testing.T) {
 		}
 	}
 
-	// The cap is the policy's, declared when it refuses.
 	maxBytes = 32
 	if rr := get("big.png", false); rr.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rr.Body.String(), "32") {
 		t.Errorf("a file over the configured cap: %d %q, want 413 naming the cap", rr.Code, rr.Body.String())
 	}
 	maxBytes = 0
 
-	// No hook, no route.
 	bare := New("127.0.0.1", 0, &WSHandler{})
 	rr := httptest.NewRecorder()
 	bare.handleWorldFile(rr, httptest.NewRequest(http.MethodGet, "/w?p=proof.png", nil))
@@ -168,9 +152,6 @@ func TestTheChatsFileRouteStandsBehindTheProjectRoutesWalls(t *testing.T) {
 	}
 }
 
-// THE TYPES TAKEN BESIDE IMAGES ARE THE OPERATOR'S LIST. The default is
-// documents and text; a configured list replaces it, and an image is taken
-// under either.
 func TestTheTypesTakenBesideImagesAreTheOperatorsList(t *testing.T) {
 	configured := []string(nil)
 	s := New("127.0.0.1", 0, &WSHandler{Files: func() FilePolicy { return FilePolicy{Types: configured} }})
@@ -192,11 +173,6 @@ func TestTheTypesTakenBesideImagesAreTheOperatorsList(t *testing.T) {
 	}
 }
 
-// A MESSAGE THAT NAMES A FILE THAT IS NOT THERE IS NOT SENT. The paths a
-// chat frame carries are asked again at Send, of the app's rule and of the
-// folder: a file removed since its upload, a path the rule refuses, and
-// more files than one message carries each stop the message with the
-// reason; files that are there do not.
 func TestAMessageThatNamesAFileThatIsNotThereIsNotSent(t *testing.T) {
 	world := t.TempDir()
 	for _, name := range []string{"a.txt", "b.txt"} {
@@ -236,14 +212,6 @@ func TestAMessageThatNamesAFileThatIsNotThereIsNotSent(t *testing.T) {
 	}
 }
 
-// THE PATH A MESSAGE CARRIES IS THE HOST'S READING OF IT. The rule cleans
-// a path before it judges it, so text that only cleans to a file is
-// admitted as that file. What is carried to the record, and so told to
-// the identity inside the substrate's bracket, is the admitted file's
-// path and never the text the frame sent: a forged line after the path is
-// not carried, a long path is not carried, a file named twice is carried
-// once, and a file whose own name would close that bracket stops the
-// message with the reason, said without echoing what is not drawn.
 func TestTheAttachedPathCarriedIsTheHostsReadingNotTheFramesText(t *testing.T) {
 	world := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(world, "uploads"), 0o700); err != nil {
@@ -255,8 +223,7 @@ func TestTheAttachedPathCarriedIsTheHostsReadingNotTheFramesText(t *testing.T) {
 		}
 	}
 	h := &WSHandler{
-		// The app's rule, stood in for by what it does to a path: clean
-		// it, then answer the directory and the path inside it.
+
 		AdmitFile: func(p string) (string, string, bool) { return world, filepath.Clean(p), true },
 		ToldPath:  func(root, rel string) string { return rel },
 	}
@@ -292,8 +259,6 @@ func clipped(texts []string) []string {
 	return out
 }
 
-// THE FILES RIDE THE MESSAGE'S OWN CONTEXT, and a copy: what the page
-// sent after is not what was attached.
 func TestAttachmentsRideTheMessagesContext(t *testing.T) {
 	paths := []string{"uploads/a.txt"}
 	ctx := WithAttachments(t.Context(), paths)
@@ -303,5 +268,19 @@ func TestAttachmentsRideTheMessagesContext(t *testing.T) {
 	}
 	if got := Attachments(WithAttachments(t.Context(), nil)); got != nil {
 		t.Fatalf("no files is no value: %q", got)
+	}
+}
+
+func openAdmitted(admit func(string) (string, string, bool)) func(string) (*os.File, os.FileInfo, string, string) {
+	return func(p string) (*os.File, os.FileInfo, string, string) {
+		root, rel, ok := admit(p)
+		if !ok {
+			return nil, nil, "", ""
+		}
+		f, st, ok := OpenIn(root, rel)
+		if !ok {
+			return nil, nil, "", ""
+		}
+		return f, st, root, rel
 	}
 }

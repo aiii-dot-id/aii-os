@@ -4,10 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -163,12 +166,84 @@ type Witness struct {
 	mu        sync.Mutex
 	rows      map[string]*row
 	Bookmarks int
+	asked     []int64
 	statuses  int
 	during    func()
 
 	refuseStatus int
 	refuseBody   string
 	refuseJSON   bool
+
+	features   []string
+	limit      json.RawMessage
+	targetHash string
+	bodies     [][]byte
+	statusDown bool
+
+	strictFirst bool
+
+	refuseNext map[string]any
+}
+
+func (w *Witness) RefusesNextWith(code string, receipt *witness.WitnessReceipt) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.refuseNext = map[string]any{"error": "refused by the test", "code": code}
+	if receipt != nil {
+		w.refuseNext["receipt"] = *receipt
+	}
+}
+
+func (w *Witness) Rotate(t testing.TB, p *Platform) {
+	t.Helper()
+	kp, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	keyID := "aiii_witness_test_" + kp.Fingerprint()[:16]
+	env := &witness.PublicKeyEnvelope{
+		V: 1, Kind: witness.PublicKeyEnvelopeKind, KeyID: keyID, KeyType: "witness", Profile: witness.ProfileRoot,
+		CreatedAt: now.Format(time.RFC3339), NotBefore: now.Add(-time.Hour).Format(time.RFC3339), ExpiresAt: now.Add(24 * time.Hour).Format(time.RFC3339),
+		Keys: []witness.PublicKeyMaterial{{
+			Alg: witness.AlgMLDSA87, PublicKeyB64: kp.PublicKeyB64(),
+			PublicKeyFingerprint: sigenvelope.PublicKeyFingerprint(witness.AlgMLDSA87, keyID, kp.PublicKeyB64()),
+		}},
+	}
+	manifest := p.SignManifest(t, env)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	*w.Env = *env
+	w.KeyID, w.kp, w.manifest = keyID, kp, manifest
+	w.targetHash = sigenvelope.SHA256Prefixed(envCanonicalOf(env))
+}
+
+func (w *Witness) RequireContextForFirstEnrolment(strict bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.strictFirst = strict
+}
+
+func (w *Witness) StatusDown(down bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.statusDown = down
+}
+
+func (w *Witness) SaysStatus(features []string, limit json.RawMessage) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.features, w.limit = features, limit
+}
+
+func (w *Witness) SpeaksContext(n int64) {
+	w.SaysStatus([]string{witness.FeatureContextV1}, json.RawMessage(strconv.FormatInt(n, 10)))
+}
+
+func (w *Witness) Bodies() [][]byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([][]byte{}, w.bodies...)
 }
 
 func (w *Witness) Refuses(status int, body string) {
@@ -221,24 +296,25 @@ func NewWitness(t testing.TB, p *Platform) *Witness {
 			PublicKeyFingerprint: sigenvelope.PublicKeyFingerprint(witness.AlgMLDSA87, keyID, kp.PublicKeyB64()),
 		}},
 	}
-	w := &Witness{Env: env, KeyID: keyID, kp: kp, rows: map[string]*row{}}
+
+	w := &Witness{Env: env, KeyID: keyID, kp: kp, rows: map[string]*row{},
+		features: []string{"error_code", "refusal_receipt", witness.FeatureContextV1}, limit: json.RawMessage("131072")}
+	w.targetHash = sigenvelope.SHA256Prefixed(envCanonicalOf(env))
 	if p != nil {
 		w.manifest = p.SignManifest(t, env)
 	}
-	envRaw, err := json.Marshal(env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envCanonical, err := canonicaljson.CanonicalizeV1(envRaw)
-	if err != nil {
-		t.Fatal(err)
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/witness/pubkey/hash", func(rw http.ResponseWriter, r *http.Request) {
-		writeJSON(rw, map[string]string{"witness_public_key_hash": sigenvelope.SHA256Prefixed(envCanonical), "key_id": keyID})
+		w.mu.Lock()
+		current, id := *w.Env, w.KeyID
+		w.mu.Unlock()
+		writeJSON(rw, map[string]string{"witness_public_key_hash": sigenvelope.SHA256Prefixed(envCanonicalOf(&current)), "key_id": id})
 	})
 	mux.HandleFunc("/witness/pubkey", func(rw http.ResponseWriter, r *http.Request) {
-		writeJSON(rw, env)
+		w.mu.Lock()
+		current := *w.Env
+		w.mu.Unlock()
+		writeJSON(rw, &current)
 	})
 	mux.HandleFunc("/witness/pubkey/manifest", func(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
@@ -254,8 +330,20 @@ func NewWitness(t testing.TB, p *Platform) *Witness {
 	mux.HandleFunc("/status", func(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
 		w.statuses++
+		if w.statusDown {
+			w.mu.Unlock()
+			http.Error(rw, "status unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		st := map[string]any{"min_periodic_cadence": 0}
+		if w.features != nil {
+			st["protocol_features"] = w.features
+		}
+		if w.limit != nil {
+			st["max_request_body_bytes"] = w.limit
+		}
 		w.mu.Unlock()
-		writeJSON(rw, map[string]any{"min_periodic_cadence": 0})
+		writeJSON(rw, st)
 	})
 	mux.HandleFunc("/witness/bookmark", w.handleBookmark)
 	w.server = httptest.NewServer(mux)
@@ -281,6 +369,15 @@ func (w *Witness) Holds() (ordinal int64, identities int) {
 	return ordinal, len(w.rows)
 }
 
+func (w *Witness) HeldReceipt() (witness.WitnessReceipt, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, st := range w.rows {
+		return st.receipt, true
+	}
+	return witness.WitnessReceipt{}, false
+}
+
 func (w *Witness) Forget() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -288,8 +385,23 @@ func (w *Witness) Forget() {
 }
 
 func (w *Witness) handleBookmark(rw http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		http.Error(rw, "malformed", http.StatusBadRequest)
+		return
+	}
+	w.mu.Lock()
+	w.bodies = append(w.bodies, body)
+	limit := w.limit
+	w.mu.Unlock()
+	if n, perr := strconv.ParseInt(strings.TrimSpace(string(limit)), 10, 64); perr == nil && int64(len(body)) > n {
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusRequestEntityTooLarge)
+		writeJSON(rw, map[string]string{"error": "request too large", "code": "too_large"})
+		return
+	}
 	var req witness.WitnessRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		http.Error(rw, "malformed", http.StatusBadRequest)
 		return
 	}
@@ -302,6 +414,19 @@ func (w *Witness) handleBookmark(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.Bookmarks++
+	w.asked = append(w.asked, req.LedgerOrdinal)
+	if next := w.refuseNext; next != nil {
+		w.refuseNext = nil
+		if _, has := next["receipt"]; !has {
+			if st, found := w.rows[req.IdentityID]; found {
+				next["receipt"] = st.receipt
+			}
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusConflict)
+		writeJSON(rw, next)
+		return
+	}
 	if w.refuseStatus != 0 {
 		if w.refuseJSON {
 			rw.Header().Set("Content-Type", "application/json")
@@ -312,7 +437,11 @@ func (w *Witness) handleBookmark(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, w.refuseBody, w.refuseStatus)
 		return
 	}
-	input := witness.RequestSignatureInput(req, req.IdentityPublicKey)
+	input, err := witness.RequestSignatureInputWithContext(req, req.IdentityPublicKey)
+	if err != nil {
+		http.Error(rw, "malformed context", http.StatusBadRequest)
+		return
+	}
 	if sigenvelope.SHA256Prefixed(input) != req.IdentitySignature.SignatureInputSHA256 {
 		http.Error(rw, "identity signature input hash mismatch", http.StatusUnauthorized)
 		return
@@ -341,7 +470,64 @@ func (w *Witness) handleBookmark(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "identity signature verification failed", http.StatusUnauthorized)
 		return
 	}
+	var digest string
+	if len(req.Context) > 0 {
+		var c struct {
+			TargetKeyHash string          `json:"target_key_hash"`
+			ExpectedHead  json.RawMessage `json:"expected_head"`
+		}
+		if err := json.Unmarshal(req.Context, &c); err != nil {
+			http.Error(rw, "malformed context", http.StatusBadRequest)
+			return
+		}
+		digest, _ = witness.ContextDigest(req.Context)
+		st, found := w.rows[req.IdentityID]
+
+		if found && st.ordinal == req.LedgerOrdinal && st.hash == req.LedgerHash && st.receipt.ContextSHA256 == digest {
+			writeJSON(rw, st.receipt)
+			return
+		}
+		if c.TargetKeyHash != w.targetHash {
+			rw.WriteHeader(http.StatusConflict)
+			writeJSON(rw, map[string]any{"error": "the context targets another witness key", "code": "target_key_mismatch"})
+			return
+		}
+		switch {
+		case found && st.ordinal == req.LedgerOrdinal && st.hash == req.LedgerHash:
+			rw.WriteHeader(http.StatusConflict)
+			writeJSON(rw, map[string]any{"error": "the same record under another context", "code": "context_mismatch", "receipt": st.receipt})
+			return
+		}
+		var want any
+		if found {
+			want = map[string]any{"ledger_ordinal": st.ordinal, "ledger_hash": st.hash}
+		}
+		wantRaw, _ := json.Marshal(want)
+		if !jsonEqual(c.ExpectedHead, wantRaw) {
+			rw.WriteHeader(http.StatusConflict)
+			ev := map[string]any{"error": "the expected head is not this witness's", "code": "expected_head_mismatch"}
+			if found {
+				ev["receipt"] = st.receipt
+			}
+			writeJSON(rw, ev)
+			return
+		}
+		prevOrdinal, prevHash, status := int64(-1), witness.ZeroLedgerHash, http.StatusCreated
+		if found {
+			prevOrdinal, prevHash, status = st.ordinal, st.hash, http.StatusOK
+		}
+		receipt := w.signContext(req, prevOrdinal, prevHash, digest)
+		w.rows[req.IdentityID] = &row{req.LedgerOrdinal, req.LedgerHash, receipt}
+		rw.WriteHeader(status)
+		writeJSON(rw, receipt)
+		return
+	}
 	st, found := w.rows[req.IdentityID]
+	if !found && w.strictFirst {
+		rw.WriteHeader(http.StatusConflict)
+		writeJSON(rw, map[string]any{"error": "a first enrolment requires a context", "code": "context_required"})
+		return
+	}
 	if !found {
 		receipt := w.sign(req, -1, witness.ZeroLedgerHash)
 		w.rows[req.IdentityID] = &row{req.LedgerOrdinal, req.LedgerHash, receipt}
@@ -369,7 +555,12 @@ func (w *Witness) handleBookmark(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (w *Witness) sign(req witness.WitnessRequest, prevOrdinal int64, prevHash string) witness.WitnessReceipt {
+	return w.signContext(req, prevOrdinal, prevHash, "")
+}
+
+func (w *Witness) signContext(req witness.WitnessRequest, prevOrdinal int64, prevHash, digest string) witness.WitnessReceipt {
 	receipt := witness.WitnessReceipt{
+		ContextSHA256:                  digest,
 		IdentityID:                     req.IdentityID,
 		PreviousWitnessedLedgerOrdinal: prevOrdinal,
 		PreviousWitnessedLedgerHash:    prevHash,
@@ -394,9 +585,33 @@ func (w *Witness) sign(req witness.WitnessRequest, prevOrdinal int64, prevHash s
 	return receipt
 }
 
+func envCanonicalOf(env *witness.PublicKeyEnvelope) []byte {
+	raw, err := json.Marshal(env)
+	if err != nil {
+		panic(err)
+	}
+	c, err := canonicaljson.CanonicalizeV1(raw)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
+func jsonEqual(a, b json.RawMessage) bool {
+	ca, err1 := canonicaljson.CanonicalizeV1(a)
+	cb, err2 := canonicaljson.CanonicalizeV1(b)
+	return err1 == nil && err2 == nil && string(ca) == string(cb)
+}
+
 func writeJSON(rw http.ResponseWriter, v any) {
 	rw.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(rw).Encode(v)
 }
 
 func DecodeB64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
+
+func (w *Witness) AskedOrdinals() []int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]int64(nil), w.asked...)
+}

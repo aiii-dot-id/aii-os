@@ -5,6 +5,7 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -34,6 +35,80 @@ func containProcess(pid int, rlimitASBytes uint64) (func() error, string, error)
 		"filesystem and network are broker-mediated, not enforced)", nil
 }
 
+const containedJobUIRestrictions = windows.JOB_OBJECT_UILIMIT_DESKTOP |
+	windows.JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+	windows.JOB_OBJECT_UILIMIT_EXITWINDOWS |
+	windows.JOB_OBJECT_UILIMIT_GLOBALATOMS |
+	windows.JOB_OBJECT_UILIMIT_HANDLES |
+	windows.JOB_OBJECT_UILIMIT_READCLIPBOARD |
+	windows.JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+	windows.JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+
+var (
+	modKernel32Job                = windows.NewLazySystemDLL("kernel32.dll")
+	procSetInformationJobObject   = modKernel32Job.NewProc("SetInformationJobObject")
+	procQueryInformationJobObject = modKernel32Job.NewProc("QueryInformationJobObject")
+)
+
+type jobBasicAccountingInfo struct {
+	UserTime, KernelTime, PeriodUserTime, PeriodKernelTime           int64
+	PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses uint32
+}
+
+func setJobInfo(job windows.Handle, class uint32, info unsafe.Pointer, size uint32) error {
+	if err := procSetInformationJobObject.Find(); err != nil {
+		return err
+	}
+	r1, _, lastErr := procSetInformationJobObject.Call(
+		uintptr(job),
+		uintptr(class),
+		uintptr(info),
+		uintptr(size),
+	)
+	if r1 == 0 {
+		return winJobCallErr(lastErr)
+	}
+	return nil
+}
+
+func queryJobInfo(job windows.Handle, class uint32, info unsafe.Pointer, size uint32, retLen *uint32) error {
+	if err := procQueryInformationJobObject.Find(); err != nil {
+		return err
+	}
+	r1, _, lastErr := procQueryInformationJobObject.Call(
+		uintptr(job),
+		uintptr(class),
+		uintptr(info),
+		uintptr(size),
+		uintptr(unsafe.Pointer(retLen)),
+	)
+	if r1 == 0 {
+		return winJobCallErr(lastErr)
+	}
+	return nil
+}
+
+func winJobCallErr(lastErr error) error {
+	if lastErr == nil || lastErr == windows.Errno(0) {
+		return syscall.EINVAL
+	}
+	return lastErr
+}
+
+func queryJobActiveProcesses(job windows.Handle) (uint32, error) {
+	var info jobBasicAccountingInfo
+	if err := queryJobInfo(
+		job,
+		windows.JobObjectBasicAccountingInformation,
+		unsafe.Pointer(&info),
+		uint32(unsafe.Sizeof(info)),
+		nil,
+	); err != nil {
+		return 0, err
+	}
+	return info.ActiveProcesses, nil
+}
+
 func newJobObject(rlimitASBytes uint64) (windows.Handle, string, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -50,27 +125,20 @@ func newJobObject(rlimitASBytes uint64) (windows.Handle, string, error) {
 		info.ProcessMemoryLimit = uintptr(rlimitASBytes)
 		envelope = fmt.Sprintf(", memory ceiling %d bytes", rlimitASBytes)
 	}
-	if _, err := windows.SetInformationJobObject(job,
+	if err := setJobInfo(job,
 		windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)),
+		unsafe.Pointer(&info),
 		uint32(unsafe.Sizeof(info))); err != nil {
 		_ = windows.CloseHandle(job)
 		return 0, "", fmt.Errorf("supervisor: set job limits: %w", err)
 	}
 
 	ui := windows.JOBOBJECT_BASIC_UI_RESTRICTIONS{
-		UIRestrictionsClass: windows.JOB_OBJECT_UILIMIT_DESKTOP |
-			windows.JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
-			windows.JOB_OBJECT_UILIMIT_EXITWINDOWS |
-			windows.JOB_OBJECT_UILIMIT_GLOBALATOMS |
-			windows.JOB_OBJECT_UILIMIT_HANDLES |
-			windows.JOB_OBJECT_UILIMIT_READCLIPBOARD |
-			windows.JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
-			windows.JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+		UIRestrictionsClass: containedJobUIRestrictions,
 	}
-	if _, err := windows.SetInformationJobObject(job,
+	if err := setJobInfo(job,
 		windows.JobObjectBasicUIRestrictions,
-		uintptr(unsafe.Pointer(&ui)),
+		unsafe.Pointer(&ui),
 		uint32(unsafe.Sizeof(ui))); err != nil {
 		_ = windows.CloseHandle(job)
 		return 0, "", fmt.Errorf("supervisor: set job UI restrictions: %w", err)
@@ -84,18 +152,15 @@ func terminateAndWaitJob(job windows.Handle) error {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		var info struct {
-			UserTime, KernelTime, PeriodUserTime, PeriodKernelTime           int64
-			PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses uint32
-		}
-		if err := windows.QueryInformationJobObject(job, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		active, err := queryJobActiveProcesses(job)
+		if err != nil {
 			return fmt.Errorf("query contained job retirement: %w", err)
 		}
-		if info.ActiveProcesses == 0 {
+		if active == 0 {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("contained job still has %d active processes", info.ActiveProcesses)
+			return fmt.Errorf("contained job still has %d active processes", active)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

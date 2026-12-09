@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -52,7 +53,7 @@ func (e *Engine) verbTools(ctx context.Context, args map[string]any) (string, er
 	case "call":
 		return "", fmt.Errorf("tools action=call runs a plugin operation, and no plugin host is beside you to run it")
 	default:
-		return "", fmt.Errorf("tools: unknown action %q — organs, brief, search, show, call", action)
+		return "", errors.New("tools: unknown action — organs, brief, search, show, call")
 	}
 
 	var lines []string

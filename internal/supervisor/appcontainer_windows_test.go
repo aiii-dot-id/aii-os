@@ -18,11 +18,17 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/audio"
+	"github.com/aiii-dot-id/aii-os/internal/helpertest"
 )
 
 func buildWallProbe(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	if bin, prebuilt, err := helpertest.Copy("wallprobe", dir); err != nil {
+		t.Fatalf("pre-built wallprobe: %v", err)
+	} else if prebuilt {
+		return bin
+	}
 	bin := filepath.Join(dir, "wallprobe.exe")
 	out, err := exec.Command("go", "build", "-o", bin, "./testdata/wallprobe").CombinedOutput()
 	if err != nil {

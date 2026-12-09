@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/audio"
 	"github.com/coder/websocket"
@@ -385,6 +386,21 @@ func decodeVoiceStream(data []byte) (audio.Format, audio.Frame, error) {
 
 var voiceConnSeq atomic.Uint64
 
+type voiceOpenAttempt struct {
+	cancel  context.CancelFunc
+	settled chan struct{}
+}
+
+func (cl *wsClient) finishVoiceOpen(attempt *voiceOpenAttempt) bool {
+	cl.vmu.Lock()
+	defer cl.vmu.Unlock()
+	if cl.opening != attempt {
+		return false
+	}
+	cl.opening = nil
+	return true
+}
+
 func (s *Server) handleVoiceSession(ctx context.Context, conn carrier, req *VoiceRequest) {
 	h := s.currentHandler()
 	if req == nil {
@@ -412,77 +428,28 @@ func (s *Server) handleVoiceSession(ctx context.Context, conn carrier, req *Voic
 		}
 
 		cl.vmu.Lock()
-		if cl.voice != nil && !voiceSessionOver(cl.voice.session) {
+		if cl.opening != nil || (cl.voice != nil && !voiceSessionOver(cl.voice.session)) {
 			cl.vmu.Unlock()
 			s.sendVoiceState(ctx, conn, VoiceSessionState{State: "refused", Reason: "this page already holds a session"})
 			return
 		}
+		openCtx, cancel := context.WithCancel(ctx)
+		attempt := &voiceOpenAttempt{cancel: cancel, settled: make(chan struct{})}
+		cl.opening = attempt
 		cl.vmu.Unlock()
-		n := voiceConnSeq.Add(1)
-		cv := &connVoice{spkID: fmt.Sprintf("browser:%d:spk", n), format: f, controls: newVoiceControls()}
-		plane := h.AudioPlane()
-
-		if mode != voiceOutputMode {
-			cv.mic, cv.micID = newBrowserSource(f), fmt.Sprintf("browser:%d:mic", n)
-			if err := plane.Register(&audio.Endpoint{ID: cv.micID, Label: "browser", Source: cv.mic}); err != nil {
-				s.sendVoiceState(ctx, conn, VoiceSessionState{State: "refused", Reason: err.Error()})
-				return
-			}
-		}
-		unregister := func() {
-			if cv.micID != "" {
-				_ = plane.Unregister(cv.micID)
-			}
-			_ = plane.Unregister(cv.spkID)
-		}
-		if err := plane.Register(&audio.Endpoint{ID: cv.spkID, Label: "browser", Sink: &browserSink{s: s, conn: conn, f: f}}); err != nil {
-			if cv.micID != "" {
-				_ = plane.Unregister(cv.micID)
-			}
-			s.sendVoiceState(ctx, conn, VoiceSessionState{State: "refused", Reason: err.Error()})
-			return
-		}
-		openCtx := ctx
-		if req.Gesture {
-			openCtx = WithOperatorGesture(ctx)
-		}
-		sess, err := h.VoiceSessionOpen(openCtx, cv.micID, cv.spkID, mode, req.Processing)
-		if err != nil {
-			unregister()
-			reason := voiceOpenRefusal(cl.addr, mode, err)
-
-			if errors.Is(err, ErrVoiceEngineRefused) {
-				if other := s.voiceHolderOtherThan(conn); other != "" {
-					reason += " " + voiceHeldElsewhere(cl.addr, other)
-				}
-			}
-			s.sendVoiceState(ctx, conn, VoiceSessionState{State: "refused", Reason: reason})
-			return
-		}
-		cv.session = sess
-		if cv.mic != nil {
-			cv.mic.named(sess.ID())
-		}
-
-		started := make(chan struct{})
+		stop := context.AfterFunc(s.serverTurnCtx(), cancel)
 		if !s.runJob(func() {
-			s.watchVoiceSession(ctx, conn, cl, cv, started, unregister)
+			defer close(attempt.settled)
+			defer stop()
+			defer cancel()
+			s.openPageVoice(ctx, openCtx, conn, cl, h, req, f, mode, attempt)
 		}) {
-			if cv.mic != nil {
-				cv.mic.end()
-			}
-			_ = sess.Close(s.serverTurnCtx(), "abort")
-			unregister()
+			stop()
+			cancel()
+			close(attempt.settled)
+			cl.finishVoiceOpen(attempt)
 			s.sendVoiceState(ctx, conn, VoiceSessionState{State: "refused", Reason: "identity is stopping"})
-			return
 		}
-		cl.vmu.Lock()
-		cl.voice = cv
-		cl.vmu.Unlock()
-
-		logsink.Info("voice.session", "session %s opened by the page at %s (%s; mode %s; endpoints %s, %s)", sess.ID(), cl.addr, clip(cl.agent, 60), mode, cv.micID, cv.spkID)
-		s.sendVoiceState(ctx, conn, VoiceSessionState{SessionID: sess.ID(), State: "open", Label: sess.Label(), Malformed: sess.Malformed()})
-		close(started)
 	case "interrupt":
 		cl.vmu.Lock()
 		cv := cl.voice
@@ -527,6 +494,13 @@ func (s *Server) handleVoiceSession(ctx context.Context, conn carrier, req *Voic
 		}
 	case "close", "abort":
 		cl.vmu.Lock()
+		if pending := cl.opening; pending != nil {
+			cl.opening = nil
+			pending.cancel()
+			cl.vmu.Unlock()
+			s.sendVoiceState(ctx, conn, VoiceSessionState{State: "closed"})
+			return
+		}
 		cv := cl.voice
 		cl.vmu.Unlock()
 		if cv == nil {
@@ -547,7 +521,112 @@ func (s *Server) handleVoiceSession(ctx context.Context, conn carrier, req *Voic
 	}
 }
 
-func (s *Server) watchVoiceSession(ctx context.Context, conn carrier, cl *wsClient, cv *connVoice, started <-chan struct{}, unregister func()) {
+func (s *Server) openPageVoice(ctx, openCtx context.Context, conn carrier, cl *wsClient, h *WSHandler, req *VoiceRequest, f audio.Format, mode string, attempt *voiceOpenAttempt) {
+
+	var openedID string
+	refuse := func(reason string) {
+		if cl.finishVoiceOpen(attempt) {
+
+			if openedID != "" {
+				s.beginVoiceRefusal(openedID)
+			}
+			told := s.sendMsg(ctx, conn, ServerMessage{Type: "voice_session", VoiceSession: &VoiceSessionState{State: "refused", Reason: reason}}) == nil
+			if hook := refusalWritten.Load(); hook != nil && openedID != "" {
+				(*hook)(openedID)
+			}
+			if openedID != "" {
+				s.endVoiceRefusal(openedID, reason, told)
+			}
+		}
+	}
+	if openCtx.Err() != nil {
+		refuse("voice open was cancelled")
+		return
+	}
+	n := voiceConnSeq.Add(1)
+	cv := &connVoice{spkID: fmt.Sprintf("browser:%d:spk", n), format: f, controls: newVoiceControls()}
+	plane := h.AudioPlane()
+
+	var mic *audio.Endpoint
+	if mode != voiceOutputMode {
+		cv.mic, cv.micID = newBrowserSource(f), fmt.Sprintf("browser:%d:mic", n)
+		mic = &audio.Endpoint{ID: cv.micID, Label: "browser", Source: cv.mic}
+		if err := plane.Register(mic); err != nil {
+			refuse(err.Error())
+			return
+		}
+	}
+	spk := &audio.Endpoint{ID: cv.spkID, Label: "browser", Sink: &browserSink{s: s, conn: conn, f: f}}
+	retire := func() {
+		plane.Retire(mic)
+		plane.Retire(spk)
+	}
+	if err := plane.Register(spk); err != nil {
+		plane.Retire(mic)
+		refuse(err.Error())
+		return
+	}
+
+	if req.Gesture {
+		openCtx = WithOperatorGesture(openCtx)
+	}
+
+	openCtx = WithVoiceOpening(openCtx, func(id string) {
+		openedID = id
+		s.noteVoiceHeld(id, conn)
+	})
+	sess, err := h.VoiceSessionOpen(openCtx, cv.micID, cv.spkID, mode, req.Processing)
+	if err != nil {
+		retire()
+		reason := voiceOpenRefusal(cl.addr, mode, err)
+
+		if errors.Is(err, ErrVoiceEngineRefused) {
+			if other := s.voiceHolderOtherThan(conn); other != "" {
+				reason += " " + voiceHeldElsewhere(cl.addr, other)
+			}
+		}
+		refuse(reason)
+		return
+	}
+	cv.session = sess
+	if cv.mic != nil {
+		cv.mic.named(sess.ID())
+	}
+
+	started := make(chan struct{})
+
+	cl.vmu.Lock()
+	owned := cl.opening == attempt
+	watching := owned && openCtx.Err() == nil && s.runJob(func() {
+		s.watchVoiceSession(ctx, conn, cl, cv, started, retire)
+	})
+	var forgotten []string
+	if watching {
+		cl.opening = nil
+		cl.voice = cv
+		forgotten = cl.noteOpenedLocked(sess.ID())
+	}
+	cl.vmu.Unlock()
+	s.forgetVoiceSessions(forgotten)
+	if !watching {
+
+		s.forgetVoiceSessions([]string{sess.ID()})
+		if cv.mic != nil {
+			cv.mic.end()
+		}
+		retire()
+		abortPageVoice(ctx, sess)
+		refuse("identity is stopping")
+		return
+	}
+
+	logsink.Info("voice.session", "session %s opened by the page at %s (%s; mode %s; endpoints %s, %s)", sess.ID(), cl.addr, clip(cl.agent, 60), mode, cv.micID, cv.spkID)
+	s.sendVoiceState(ctx, conn, VoiceSessionState{SessionID: sess.ID(), State: "open", Label: sess.Label(), Malformed: sess.Malformed()})
+	close(started)
+}
+
+func (s *Server) watchVoiceSession(ctx context.Context, conn carrier, cl *wsClient, cv *connVoice, started <-chan struct{}, retire func()) {
+	defer retire()
 	life := s.serverTurnCtx()
 
 	select {
@@ -591,7 +670,6 @@ func (s *Server) watchVoiceSession(ctx context.Context, conn carrier, cl *wsClie
 	case <-life.Done():
 		return
 	}
-	unregister()
 	cl.vmu.Lock()
 	if cl.voice == cv {
 		cl.voice = nil
@@ -652,15 +730,37 @@ func (s *Server) dropVoiceSession(cl *wsClient) {
 		return
 	}
 	cl.vmu.Lock()
+	pending := cl.opening
+	if pending != nil {
+		cl.opening = nil
+		pending.cancel()
+	}
 	cv := cl.voice
 	cl.vmu.Unlock()
+	if pending != nil {
+
+		select {
+		case <-pending.settled:
+		case <-s.serverTurnCtx().Done():
+		}
+	}
 	if cv == nil {
 		return
 	}
 	if cv.mic != nil {
 		cv.mic.end()
 	}
-	_ = cv.session.Close(s.serverTurnCtx(), "abort")
+	abortPageVoice(s.serverTurnCtx(), cv.session)
+}
+
+const pageAbortBound = 5 * time.Second
+
+func abortPageVoice(ctx context.Context, session VoiceSession) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pageAbortBound)
+	defer cancel()
+	if err := session.Close(ctx, "abort"); err != nil {
+		logsink.Warn("voice.error", "session %s refused page cleanup abort: %v", session.ID(), err)
+	}
 }
 
 func (s *Server) client(conn carrier) *wsClient {
@@ -711,6 +811,10 @@ func (s *Server) sendVoiceEvent(ctx context.Context, conn carrier, ev VoiceEvent
 }
 
 func (s *Server) BroadcastVoiceEvent(ev VoiceEvent) {
+	if key, kept := s.keptNotice(ev); kept {
+		s.sayKeptNotice(key, ev)
+		return
+	}
 	s.broadcast(ServerMessage{Type: "voice_event", VoiceEvent: &ev})
 }
 

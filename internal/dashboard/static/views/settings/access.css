@@ -51,7 +51,7 @@ input.settings-access__input, .settings-access__select { box-sizing:border-box; 
 .settings-access__table code { font-family:var(--font-code); }
 
 .settings-access__radio input:focus-visible, .settings-access__check input:focus-visible, .settings-access__more > summary:focus-visible, .settings-access__own > summary:focus-visible, .settings-access__link:focus-visible, .settings-access__input:focus-visible, .settings-access__select:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .settings-access__panel { padding:var(--s-4); }
   .settings-access__radio, .settings-access__check, input.settings-access__input, .settings-access__select { min-height:var(--target-phone); }
   .settings-access__qr { width:176px; }

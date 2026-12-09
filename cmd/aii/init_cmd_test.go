@@ -127,6 +127,9 @@ func TestInitFailsWhenTheHomeCannotBeWritten(t *testing.T) {
 	}
 }
 
+// A NEW INSTALL IS TOLD HOW TO SIGN IN. init mints nothing and
+// prints shell-quoted dashboard-link (primary) and dashboard-token (secondary)
+// commands using the running aii path plus the SSH port-forward command.
 func TestInitTellsHowToReadTheAccessToken(t *testing.T) {
 	home := tempHome(t)
 	var out strings.Builder
@@ -134,50 +137,51 @@ func TestInitTellsHowToReadTheAccessToken(t *testing.T) {
 		t.Fatalf("aii init exited %d", code)
 	}
 	slot := filepath.Join(home, install.Dir, install.SlotName(0))
-	for _, want := range []string{
-		"dashboard asks for its access token, once in each browser",
-		tokenLines(slot),
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("aii init does not say %q:\n%s", want, out.String())
-		}
+	aii := initAiiPath()
+	port := install.ConfiguredPort(slot, 0)
+	want := signInWords(aii, slot, port, false)
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("aii init does not say %q:\n%s", want, out.String())
 	}
 }
 
-func tokenLines(dir string) string {
-	if runtime.GOOS == "windows" {
-		ps, _ := install.PowerShell.Command("aii", "dashboard-token", "-dir", dir)
-		lines := "Print the token with this, in PowerShell:\n  " + ps + "\n"
-		if c, ok := install.Cmd.Command("aii", "dashboard-token", "-dir", dir); ok {
-			lines += "or in Command Prompt:\n  " + c + "\n"
-		}
-		return lines
-	}
-	sh, _ := install.POSIX.Command("aii", "dashboard-token", "-dir", dir)
-	return "Print the token with this, in sh, bash or zsh:\n  " + sh + "\n"
+func testSignInBlock(aii, dir, portText string) string {
+	link := shellVerbLines(aii, "dashboard-link", dir,
+		"Once it runs, print a one-time sign-in link for this slot (valid for two minutes by default)", true)
+	tok := shellVerbLines(aii, "dashboard-token", dir,
+		"Or print the permanent access token to paste into the Access code box", false)
+	return "\n" + link +
+		"Open the printed link in your browser (over SSH, forward loopback port " + portText +
+		" first with `ssh -L " + portText + ":127.0.0.1:" + portText + " <host>`).\n\n" +
+		tok
 }
 
-// THE INIT WORDS ARE TYPED INTO THE SHELL THEY NAME (I4). For a slot whose
-// path holds a space, a quote and a dollar, each printed line is the shell's
-// own form; on this system's POSIX shell it is read back as its words.
+// THE INIT WORDS ARE TYPED INTO THE SHELL THEY NAME. For a binary and
+// slot path holding spaces, quotes and dollars, each printed command is the
+// shell's own form; on POSIX shells both dashboard-link and dashboard-token
+// read back as their exact words.
 func TestTheInitWordsAreForTheShellTheyName(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "it's $HOME", "identity-0")
-	words := tokenWords(dir, "The")
-	if !strings.Contains(words, tokenLines(dir)) {
-		t.Fatalf("the words are not each shell's own form:\n%s\nwant\n%s", words, tokenLines(dir))
-	}
+	base := t.TempDir()
+	aii := filepath.Join(base, "my aii's $DIR", "aii")
+	dir := filepath.Join(base, "it's $HOME", "identity-0")
+	words := signInWords(aii, dir, 8180, true)
 	if runtime.GOOS == "windows" {
 		if !strings.Contains(words, "in PowerShell:") || !strings.Contains(words, "or in Command Prompt:") {
 			t.Fatalf("Windows words do not name both shells:\n%s", words)
 		}
 		return
 	}
-	line := strings.TrimPrefix(strings.Split(words, "\n")[3], "  ")
-	out, err := exec.Command("/bin/sh", "-c", "set -- "+line+`; printf '%s\n' "$@"`).Output()
-	if err != nil {
-		t.Fatalf("sh refused %s: %v", line, err)
-	}
-	if want := "aii\ndashboard-token\n-dir\n" + dir + "\n"; string(out) != want {
-		t.Fatalf("sh reads %s as\n%s\nwant\n%s", line, out, want)
+	for _, verb := range []string{"dashboard-link", "dashboard-token"} {
+		cmdLine, _ := install.POSIX.Command(aii, verb, "-dir", dir)
+		if !strings.Contains(words, "  "+cmdLine+"\n") {
+			t.Fatalf("missing %s command %q in:\n%s", verb, cmdLine, words)
+		}
+		out, err := exec.Command("/bin/sh", "-c", "set -- "+cmdLine+`; printf '%s\n' "$@"`).Output()
+		if err != nil {
+			t.Fatalf("sh refused %s: %v", cmdLine, err)
+		}
+		if want := aii + "\n" + verb + "\n-dir\n" + dir + "\n"; string(out) != want {
+			t.Fatalf("sh reads %s as\n%s\nwant\n%s", cmdLine, out, want)
+		}
 	}
 }

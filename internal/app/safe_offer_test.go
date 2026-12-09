@@ -451,8 +451,15 @@ func TestASafePromptOpensAsSafeAndPointsAtItsSection(t *testing.T) {
 			if !strings.HasPrefix(p.Text, opening+"\n\n") {
 				t.Fatalf("the system text does not begin with the opening:\n%.300s", p.Text)
 			}
-			if opening != prompt.SafeOpening && !(strings.HasPrefix(opening, "You are ") && strings.HasSuffix(opening, ".\n\n"+prompt.SafeOpening)) {
-				t.Fatalf("in SAFE the opening must be the name and SAFE's own words, and is:\n%s", opening)
+			// The name line is the one this boot can support, and SAFE's own words follow it.
+			nameLine, rest, _ := strings.Cut(opening, "\n\n")
+			supported := false
+			for _, lead := range []string{"You are ", "Your record holds no name.", "Your record could not be verified on this boot. The copy kept from before holds the name ",
+				"This boot stopped before it took a name from your record.", "Whether your record holds a name could not be read."} {
+				supported = supported || strings.HasPrefix(nameLine, lead)
+			}
+			if opening != prompt.SafeOpening && !(supported && rest == prompt.SafeOpening) {
+				t.Fatalf("in SAFE the opening must be a name line this boot supports and SAFE's own words, and is:\n%s", opening)
 			}
 			whole := p.Text + "\n" + p.Turn
 			for _, said := range ordinary {

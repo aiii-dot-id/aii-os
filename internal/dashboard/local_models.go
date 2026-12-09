@@ -13,6 +13,8 @@ type LocalModelState struct {
 	Model string `json:"model,omitempty"`
 
 	Problem string `json:"problem,omitempty"`
+
+	Unchecked bool `json:"unchecked,omitempty"`
 }
 
 type LocalServerFound struct {
@@ -70,7 +72,7 @@ func (s *Server) wsLocalAdd(ctx context.Context, conn carrier, msg ClientMessage
 			s.fanOut(context.Background(), s.conns(func(c carrier, _ *wsClient) bool { return c != conn }), providersMessage("", d))
 		}
 		if h.GetConfig != nil {
-			s.sendMsg(ctx, conn, ServerMessage{RequestID: reqID, Type: "config", Config: h.GetConfig()})
+			s.sendConfig(ctx, conn, reqID, h.GetConfig)
 		}
 		s.BroadcastStatus()
 		s.BroadcastConfig()

@@ -37,7 +37,7 @@ func buildVerify(t *testing.T) string {
 		// extension, so the probe binary is unreachable without it.
 		bin += ".exe"
 	}
-	cmd := exec.Command("go", "build", "-o", bin, "../cmd/verify")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "../cmd/verify")
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build cmd/verify: %v\n%s", err, out)

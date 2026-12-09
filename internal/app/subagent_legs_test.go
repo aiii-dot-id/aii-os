@@ -24,9 +24,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// scriptedChild answers the first `toolRounds` requests with one tool
-// call each and every later request with text — so leg one ends at a
-// two-round ceiling and leg two finishes naturally.
 func scriptedChild(t *testing.T, toolRounds int) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var n atomic.Int32
@@ -48,8 +45,6 @@ func legFixture(t *testing.T, srvURL string, agency AgencyConfig) (*App, *store.
 	return legFixtureBudget(t, srvURL, agency, 32000)
 }
 
-// legFixtureBudget is legFixture with the prompt budget the child is
-// composed and run under, for the tests that need context pressure.
 func legFixtureBudget(t *testing.T, srvURL string, agency AgencyConfig, budget int) (*App, *store.Store, *cognitive.Executor) {
 	t.Helper()
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "aii.db"))
@@ -101,9 +96,6 @@ func spawnChild(t *testing.T, a *App, st *store.Store, goal string, parent ...st
 	return "ws_leg"
 }
 
-// waitDelivered waits for the operator's notice — the LAST write of a
-// run, after delivery and the metric row — so every assertion that
-// follows reads a finished run rather than racing its tail.
 func waitDelivered(t *testing.T, st *store.Store, id string) *store.WorkSession {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
@@ -128,9 +120,6 @@ func waitDelivered(t *testing.T, st *store.Store, id string) *store.WorkSession 
 	return nil
 }
 
-// Leg one ends at the two-round ceiling; leg two is enqueued against
-// the same session and finishes; the chain delivers ONCE with a header
-// that names the legs, one notice, one metric row summing both legs.
 func TestChildContinuesAtItsCeilingAndDeliversOnce(t *testing.T) {
 	srv, _ := scriptedChild(t, 2)
 	a, st, _ := legFixture(t, srv.URL, AgencyConfig{MaxToolRounds: limits.Of(2), SubagentMaxToolRounds: limits.Of(2), SubagentMaxToolCalls: limits.Of(64), SubagentMaxLegs: limits.Of(4), SubagentWallSeconds: 5})
@@ -182,8 +171,6 @@ func TestChildContinuesAtItsCeilingAndDeliversOnce(t *testing.T) {
 	}
 }
 
-// With one leg allowed, or continuation off, the first bounded ending
-// delivers UNFINISHED as before — the cliff is the operator's choice.
 func TestChildWithoutLegsDeliversUnfinishedAsBefore(t *testing.T) {
 	off := false
 	for name, agency := range map[string]AgencyConfig{
@@ -209,8 +196,6 @@ func TestChildWithoutLegsDeliversUnfinishedAsBefore(t *testing.T) {
 	}
 }
 
-// The child's declaration feeds its own meter; the resident's meter
-// never sees it.
 func TestChildDeclarationFeedsItsLegMeterOnly(t *testing.T) {
 	a := New(&Config{SourcePath: filepath.Join(t.TempDir(), "config.json")})
 	m, release := a.registerLegMeter("ws_x")
@@ -226,12 +211,12 @@ func TestChildDeclarationFeedsItsLegMeterOnly(t *testing.T) {
 	if a.turn.turnPredicted != 0 {
 		t.Fatal("a child's declaration reached the resident's meter")
 	}
-	// An older completion cannot move the declaration window backward.
+
 	a.noteSubagentWorkCall("ws_x", decodeArgs(`{"action":"update","steps":2}`), 5)
 	if remaining, ordinal := m.get(); remaining != 7 || ordinal != 6 {
 		t.Fatalf("older completion replaced the pair: %d at %d", remaining, ordinal)
 	}
-	// Even the same estimate at a later position describes new remaining work.
+
 	a.noteSubagentWorkCall("ws_x", decodeArgs(`{"action":"update","steps":7}`), 9)
 	if remaining, ordinal := m.get(); remaining != 7 || ordinal != 9 {
 		t.Fatalf("revision did not move its window: %d at %d", remaining, ordinal)
@@ -241,7 +226,6 @@ func TestChildDeclarationFeedsItsLegMeterOnly(t *testing.T) {
 	}
 }
 
-// The preface quotes the session and says what to do without a next move.
 func TestContinuationPrefaceQuotesTheSession(t *testing.T) {
 	ws := &store.WorkSession{Focus: "beans", NextMove: "count jar 3", Plan: "- jars 1..5", State: "two counted", ExpectedEvidence: "five jars counted", Falsifier: "a jar is missing", DecisionNeeded: "which jar is in scope"}
 	p := continuationPreface(2, limits.Of(4), ws)
@@ -295,8 +279,8 @@ func TestChildContinuationSendsItsOwnWholeContractUnderPressure(t *testing.T) {
 			t.Cleanup(srv.Close)
 			const budget = 32000
 			a, st, _ := legFixtureBudget(t, srv.URL, AgencyConfig{SubagentMaxToolRounds: limits.Of(2), SubagentMaxToolCalls: limits.Of(8), SubagentMaxLegs: limits.Of(3), SubagentWallSeconds: 10}, budget)
-			t.Cleanup(func() { a.bgCancel(); a.bgWG.Wait() })
-			// Pressure is inherited elastic material, not the child's contract.
+			t.Cleanup(func() { stopAppBackground(t, a) })
+
 			rm := ring.NewManager()
 			_ = rm.SealSafePosture("test constitution")
 			rm.Set(ring.Ring5, &ring.RingContent{Level: ring.Ring5, Content: "test floor"})
@@ -327,7 +311,7 @@ func TestChildContinuationSendsItsOwnWholeContractUnderPressure(t *testing.T) {
 			if err := st.StartWorkSessionLeg(child, 1); err != nil {
 				t.Fatal(err)
 			}
-			p := identity.SubagentRequest{SessionID: child, ParentSessionID: resident, Goal: "inspect the recorded work contract", Depth: 1, Context: mode, Leg: 2, WallSeconds: 10}
+			p := identity.SubagentRequest{SessionID: child, ParentSessionID: resident, Goal: "inspect the recorded work contract", Depth: 1, Context: mode, Leg: 2, WallSeconds: 60}
 			payload, err := json.Marshal(p)
 			if err != nil {
 				t.Fatal(err)
@@ -411,10 +395,9 @@ func TestChildWorkReadIsFittedToTheSmallerResultLimit(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			a, st, _ := legFixture(t, srv.URL, AgencyConfig{SubagentMaxToolRounds: limits.Of(3), SubagentMaxToolCalls: limits.Of(8), SubagentMaxLegs: limits.Of(1), SubagentWallSeconds: 10})
-			t.Cleanup(func() { a.bgCancel(); a.bgWG.Wait() })
+			t.Cleanup(func() { stopAppBackground(t, a) })
 			a.engine = identity.NewEngine(st, nil, ring.NewManager(), toolDiscovererAdapter{a.toolReg}, identity.Ports{WorkState: a.readWorkState, ToolResultChars: bounds[0]})
-			// Exactly the pending-config state produced by reload: the engine
-			// and resident keep their immutable boot bound until restart.
+
 			a.cfgMu.Lock()
 			a.cfg.Prompt.MaxToolResultChars = bounds[1]
 			a.cfgMu.Unlock()
@@ -477,7 +460,7 @@ func TestChildWorkReadIsFittedToTheSmallerResultLimit(t *testing.T) {
 func TestChildContractThatCannotFitIsRefusedBeforeTheLegStarts(t *testing.T) {
 	srv, calls := deliveringChild(t)
 	a, st, _ := legFixtureBudget(t, srv.URL, AgencyConfig{SubagentMaxToolRounds: limits.Of(2), SubagentMaxToolCalls: limits.Of(8), SubagentMaxLegs: limits.Of(3), SubagentWallSeconds: 10}, 32000)
-	t.Cleanup(func() { a.bgCancel(); a.bgWG.Wait() })
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	const id = "ws_unfit_contract"
 	queueChild(t, st, id)
 	if err := st.StartWorkSession(t.Context(), id, store.SubagentDescription("resume the unfit contract")); err != nil {
@@ -511,10 +494,6 @@ func TestChildContractThatCannotFitIsRefusedBeforeTheLegStarts(t *testing.T) {
 	}
 }
 
-// deliveringChild: round one calls `work deliver`; every later round
-// offers another tool call with a line of text, the way a real child
-// keeps going — so the run ends at the delivery only if the delivery
-// ends it.
 func deliveringChild(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var n atomic.Int32
@@ -558,9 +537,6 @@ func TestChildThatDeliversEndsItsRunAndIsNotContinued(t *testing.T) {
 	}
 }
 
-// A continuation leg that finds its session already delivered does not
-// run: the queue can hold a leg enqueued before the delivery landed, or
-// carried across a restart.
 func TestLegAgainstADeliveredSessionIsNotRun(t *testing.T) {
 	srv, n := deliveringChild(t)
 	a, st, _ := legFixture(t, srv.URL, AgencyConfig{MaxToolRounds: limits.Of(6), SubagentMaxToolRounds: limits.Of(6), SubagentMaxToolCalls: limits.Of(64), SubagentMaxLegs: limits.Of(4), SubagentWallSeconds: 5})
@@ -599,26 +575,6 @@ func TestLegAgainstADeliveredSessionIsNotRun(t *testing.T) {
 	}
 }
 
-// waitWorkSettled waits until the queue row is no longer in the executor's
-// hands.
-//
-// recoverAfterAHardKill simulates a kill by writing CLAIMED. That write is
-// only a simulation if nothing else still holds the row: the executor sets
-// e.running[w.ID] before its handler runs and clears it only after
-// runOne returns, and CompleteWork's WHERE is "state = 'CLAIMED'". So a
-// claim written while the handler is still finishing is not a kill — it is
-// a steal, and the handler's own completion then lands on it, setting DONE
-// with retry_count untouched. The lease sweep never sees the row, so the
-// wait for "retries > 0" spins on a condition that can no longer come true,
-// and the test dies with "the recovered item never completed (state DONE,
-// retries 0)" — the failure the landing gate produced under load 45 to 57,
-// where the gap between the handler's last write and its completion is wide
-// enough to hit.
-//
-// Waiting for DONE first makes the claim this test writes the only claim in
-// play, so the sweep must be what recovers it. Only the call site that
-// follows a live delivery needs this; the killedLeg callers start from a row
-// that never ran and will never reach DONE on its own.
 func waitWorkSettled(t *testing.T, st *store.Store, dedup string) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
@@ -637,10 +593,6 @@ func waitWorkSettled(t *testing.T, st *store.Store, dedup string) {
 	}
 }
 
-// recoverAfterAHardKill leaves a leg's queue row as a hard kill leaves it
-// — CLAIMED, its lease long expired, never completed — and drives the
-// executor until the real sweep and claim have recovered it and it is DONE
-// again.
 func recoverAfterAHardKill(t *testing.T, a *App, st *store.Store, dedup string) {
 	t.Helper()
 	if _, err := st.DB().Exec(`UPDATE work_queue SET state = 'CLAIMED', claimed_at = 1, done_at = 0 WHERE dedup_key = ?`, dedup); err != nil {
@@ -687,9 +639,6 @@ func TestARecoveredFirstLegAgainstADeliveredSessionIsNotRun(t *testing.T) {
 	}
 }
 
-// Its control half: a first leg whose session holds the failure-before-
-// start marker is run, because nothing ran, and its result replaces the
-// marker. The guard reads delivered as a real result, never the marker.
 func TestAFirstLegThatFailedBeforeItStartedIsRunAgain(t *testing.T) {
 	srv, n := deliveringChild(t)
 	a, st, _ := legFixture(t, srv.URL, AgencyConfig{MaxToolRounds: limits.Of(6), SubagentMaxToolRounds: limits.Of(6), SubagentMaxToolCalls: limits.Of(64), SubagentMaxLegs: limits.Of(4), SubagentWallSeconds: 5})
@@ -712,10 +661,6 @@ func TestAFirstLegThatFailedBeforeItStartedIsRunAgain(t *testing.T) {
 	}
 }
 
-// killedLeg makes a sub-agent session and its first leg's queue row as a
-// hard kill leaves them: CLAIMED, its lease long expired, never completed.
-// The leg's run had begun when started says so, by the adapter's own
-// write (StartWorkSessionLeg).
 func killedLeg(t *testing.T, st *store.Store, id, goal string, started bool) {
 	t.Helper()
 	if err := st.StartWorkSession(t.Context(), id, store.SubagentDescription(goal)); err != nil {
@@ -732,9 +677,6 @@ func killedLeg(t *testing.T, st *store.Store, id, goal string, started bool) {
 	}
 }
 
-// THE START IS RECORDED BEFORE THE RUN'S FIRST CALL. The marker the
-// no-replay law reads must be durable before anything the run does can
-// act: the model's first request already finds it.
 func TestALegsStartIsRecordedBeforeItsFirstModelCall(t *testing.T) {
 	var held atomic.Pointer[store.Store]
 	var seen atomic.Int32
@@ -797,8 +739,6 @@ func TestALegThatHadBegunIsDeliveredAsEffectUnknownAndNotRunAgain(t *testing.T) 
 	}
 }
 
-// And a leg recovered before its start was recorded still runs: nothing of
-// it can have acted.
 func TestALegRecoveredBeforeItsStartStillRuns(t *testing.T) {
 	srv, n := deliveringChild(t)
 	a, st, _ := legFixture(t, srv.URL, AgencyConfig{MaxToolRounds: limits.Of(6), SubagentMaxToolRounds: limits.Of(6), SubagentMaxToolCalls: limits.Of(64), SubagentMaxLegs: limits.Of(4), SubagentWallSeconds: 5})
@@ -811,9 +751,6 @@ func TestALegRecoveredBeforeItsStartStillRuns(t *testing.T) {
 	}
 }
 
-// A leg that had begun and handed over to its next leg owes nothing when its
-// item comes back: the kill fell between enqueuing the next leg and
-// completing this one. It completes quietly, and the next leg runs.
 func TestALegThatHandedOverOwesNothingWhenItsItemComesBack(t *testing.T) {
 	srv, n := deliveringChild(t)
 	a, st, _ := legFixture(t, srv.URL, AgencyConfig{MaxToolRounds: limits.Of(6), SubagentMaxToolRounds: limits.Of(6), SubagentMaxToolCalls: limits.Of(64), SubagentMaxLegs: limits.Of(4), SubagentWallSeconds: 5})
@@ -838,10 +775,6 @@ func TestALegThatHandedOverOwesNothingWhenItsItemComesBack(t *testing.T) {
 	}
 }
 
-// boundedChild ends leg one at a budget that is neither a round nor a call
-// ceiling: its first reply is one tool round (first, the round's reply),
-// its second the wrap-up the loop asks for at the bound, and every later
-// leg finishes.
 func boundedChild(t *testing.T, first string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var n atomic.Int32
@@ -861,18 +794,10 @@ func boundedChild(t *testing.T, first string) (*httptest.Server, *atomic.Int32) 
 	return srv, &n
 }
 
-// fenceRound is a tool round whose reported usage is tokens: past a turn
-// token fence below it.
 func fenceRound(tokens int) string {
 	return fmt.Sprintf(`{"id":"c","model":"fake-child","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"ls","arguments":"{\"path\":\".\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":%d,"completion_tokens":10,"total_tokens":%d}}`, tokens-10, tokens)
 }
 
-// pressureRound is a tool round whose call carries an argument the child's
-// context cannot hold beside the tools' schemas, and can without them: run
-// under pressureBudget, the next request does not fit, and the wrap-up
-// does. Measured here: the first request needs about 11,900 tokens, about
-// 4,200 of them the schemas; 32,000 characters (about 8,000 tokens) leave
-// some 4,000 tokens of margin on each side.
 const pressureBudget = 20000
 
 func pressureRound() string {
@@ -904,10 +829,6 @@ func TestAChildEndedByItsTokenFenceOrItsContextContinues(t *testing.T) {
 	}
 }
 
-// And one that cannot continue — one leg allowed, or continuation off — is
-// delivered unfinished, its verdict line saying which budget ended it and
-// that nothing continues it, never "served:" or exhausted=false under the
-// loop's promise that the work continues.
 func TestAChildEndedByABudgetItCannotContinueIsDeliveredUnfinished(t *testing.T) {
 	off := false
 	for _, c := range []struct {

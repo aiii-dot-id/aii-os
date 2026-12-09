@@ -1,4 +1,8 @@
 export default Object.freeze({
+  formattedOptionDiffers: "Requests use the configured format for {fields}. The stored value for this field differs.",
+  formattedOptionsDiffer: "Requests use the configured formats for {fields}. The stored values for these fields differ.",
+  changeFormattedOptions: "To change the values used for requests, edit client_version or credential_option_formats in providers.json.",
+
   panels: Object.freeze({
     verification: "Verification",
     helpers: "Helpers",
@@ -38,7 +42,12 @@ export default Object.freeze({
     none: "No receipt yet. The first comes within the hour.",
     noServer: "No verification server is set, so no receipts are made.",
     unreachable: "The server has not answered since {time}. Entries since then are not yet verified.",
-    recordState: "The state of their record"
+    recordState: "The state of their record",
+    witnessForm: "How receipts are asked for now:",
+    requestBytes: "Largest request",
+    requestBytesHint: "From 65,536 to 1,048,576 bytes; the server's own limit applies too. Left blank, the usual {usual}.",
+    bytes: "bytes",
+    requestBytesUnread: "The value kept for this does not read, so no request for a receipt is sent until it is set again or left blank: {why}"
   }),
 
   helpers: Object.freeze({
@@ -65,6 +74,8 @@ export default Object.freeze({
     experiencesPerPassHint: "Fewer leaves more room for the beliefs each pass weighs.",
     changesPerPass: "Changes per pass",
     changesPerPassHint: "If a pass proposes more, none are made and the next pass reads half as many experiences.",
+    facilityMaxOutput: "Maximum reply tokens per model call",
+    facilityMaxOutputHint: "Caps each background model call without widening a smaller model cap. Not enforced on ChatGPT subscription accounts.",
     outcomeWindow: "How far back to look for outcomes",
     outcomeWindowHint: "The number of entries in their own record one pass reads to see what became of an intention.",
     toolPatternAt: "Look at tool trouble after",
@@ -114,7 +125,8 @@ export default Object.freeze({
     reads: "One pass may read",
     readsDerived: "{tokens} tokens",
     readsFallback: "{tokens} tokens. Set the provider's context length to use all of the model's context window.",
-    readsCeiling: "{tokens} tokens. This model's context window is not known.",
+    readsFallbackNoRoom: "{tokens} tokens, the default. The context length of {window} tokens leaves no room once the maximum output and a safety margin are set aside. Check the provider's context length and maximum output.",
+    readsCeiling: "{tokens} tokens, the ceiling set for the conversation (prompt.max_tokens).",
     readsUnknown: "Not known yet",
     lastPasses: "Recent passes",
     facilities: Object.freeze({ consolidate: "Consolidation", dream: "Dreaming", self_model: "Portrait", outcomes: "Outcome review", tools: "Tool use review", brief: "Morning brief", operator_note: "The note to you" })
@@ -143,7 +155,7 @@ export default Object.freeze({
   }),
 
   storage: Object.freeze({
-    heading: "Choose how {name}'s database is stored, and download a copy.",
+    heading: "Choose how {name}'s database is stored.",
     format: "Database format",
     formatHint: "Applies at the next normal start. The running database stays as it is until then.",
     formatPlain: "Standard",
@@ -151,9 +163,6 @@ export default Object.freeze({
     advanced: "Advanced",
     optimize: "Let maintenance tune compression",
     optimizeHint: "These run at the next maintenance pass.",
-    export: "Download a copy",
-    exportHint: "A plain, unencrypted SQLite file. It is not a full backup of {name}.",
-    exportUnavailable: "Download is not available now.",
     saved: "Saved. The format changes at the next normal start, and tuning runs at the next maintenance pass.",
     formatKeep: "Keep the current format",
     active: "Current format: {format}.",
@@ -163,7 +172,6 @@ export default Object.freeze({
     optimizeCost: "They use more CPU and disk, and can pause the database.",
     dictionary: "Dictionary in the database: {bytes}.",
     recovery: "Kept from a conversion, in case it is needed:",
-    unavailableNow: "Download unavailable"
   }),
 
   limits: Object.freeze({
@@ -187,8 +195,9 @@ export default Object.freeze({
     continuationWall: "Longest continued turn",
     continuationWallHint: "A turn that reaches this is stopped and does not continue on its own.",
     alarmWall: "Longest alarm turn",
-    alarmWallHint: "An alarm can wait any length of time for {name} to be free.",
+    alarmWallHint: "Waits until {name} is free. At the limit, streaming stops. If retries remain, a new turn starts with earlier delivery outcomes available.",
     harvestWall: "Longest turn taking in a helper's work",
+    harvestWallHint: "At this limit, an active model stream is cut and the helper's delivery stays for the next turn.",
     maxRounds: "Rounds in a turn",
     maxRoundsHint: "On the last round, {name} is asked for their answer.",
     maxToolCalls: "Tool calls in a turn",
@@ -237,7 +246,12 @@ export default Object.freeze({
     speechControlWait: "Wait for a speech engine to respond",
     speechControlWaitHint: "This covers stopping, interrupting and closing. After this, the result is treated as unknown.",
     pluginRestarts: "Plugin restarts in ten minutes",
-    pluginRestartsHint: "After this many, a failing plugin stays stopped and says why.",
+    pluginRestartsHint: "Restarts back off 250ms–8s in a fixed 10m window. Refused starts use a 30s–10m jittered base or window deadline; the card shows the time.",
+    pluginDiskFloorPercent: "Disk kept free for this identity's records, as a share",
+    pluginDiskFloorPercentHint: "A plugin is not installed if it would leave less than this share of the disk free, or the most below, whichever is less.",
+    pluginDiskFloorCap: "Most disk kept free for this identity's records, in MiB",
+    pluginDiskFloorCapHint: "Identities that share a plugin store each keep their own amount free, so the disk keeps the smallest of them.",
+    pluginDiskFloorNotRead: "The machine service on this computer is an older version: it keeps 2 GiB free when it saves a plugin's files, until it is updated.",
     updateCheckMinutes: "Minutes between update checks",
     updateCheckMinutesHint: "Each check also learns of withdrawn releases.",
     groupTurn: "A turn",

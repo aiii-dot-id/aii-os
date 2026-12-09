@@ -20,7 +20,7 @@ func TestTheCeilingCountsWhatIsStillOnItsWay(t *testing.T) {
 	arrived, release := make(chan struct{}, 8), make(chan struct{})
 	var once sync.Once
 	let := func() { once.Do(func() { close(release) }) }
-	defer let() // a failure before the release must not leave the service hanging under Close
+	defer let()
 	var asked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
@@ -39,7 +39,7 @@ func TestTheCeilingCountsWhatIsStillOnItsWay(t *testing.T) {
 	a.cfg.Speech.TTS = TTSConfig{Provider: "my-voice", Model: "m", Voice: "v", MonthlyCharacters: 10}
 	ceiling := func(err error) bool { return err != nil && strings.Contains(err.Error(), "ceiling for spoken replies") }
 
-	first, err := a.speakMint(dashboard.SpeakText{Text: "12345678"}) // 8 of 10
+	first, err := a.speakMint(dashboard.SpeakText{Text: "12345678"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,15 +50,14 @@ func TestTheCeilingCountsWhatIsStillOnItsWay(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first reply never reached the service")
 	}
-	// EIGHT ON THEIR WAY AND EIGHT MORE DO NOT FIT UNDER TEN: refused before
-	// the request, and the reason names what is in flight.
+
 	if _, err := a.speakMint(dashboard.SpeakText{Text: "abcdefgh"}); !ceiling(err) || !strings.Contains(err.Error(), "on their way") {
 		t.Fatalf("a second reply was admitted past the ceiling while the first was on its way: %v", err)
 	}
 	if asked.Load() != 1 {
 		t.Fatalf("a refused reply reached the service: %d requests", asked.Load())
 	}
-	// TWO MORE FIT EXACTLY, and are held in turn.
+
 	second, err := a.speakMint(dashboard.SpeakText{Text: "ab"})
 	if err != nil {
 		t.Fatalf("a reply that fits beside what is on its way was refused: %v", err)
@@ -67,15 +66,14 @@ func TestTheCeilingCountsWhatIsStillOnItsWay(t *testing.T) {
 	if err := <-played; err != nil {
 		t.Fatal(err)
 	}
-	if spent, _ := a.speechSpent("tts"); spent != 8 {
+	if spent, _, _ := a.speechSpent("tts"); spent != 8 {
 		t.Fatalf("the first reply was not metered as spoken: %d", spent)
 	}
-	// THE HOLD FOLLOWS THE METER: eight recorded, two still held, nothing
-	// counted twice — so three more do not fit.
+
 	if _, err := a.speakMint(dashboard.SpeakText{Text: "abc"}); !ceiling(err) {
 		t.Fatalf("what is held and what is metered were not both counted: %v", err)
 	}
-	// A REPLY NOBODY PLAYED GIVES ITS HOLD BACK when it is swept.
+
 	a.spokenMu.Lock()
 	a.spoken[second].born = time.Now().Add(-sayFresh - time.Minute)
 	a.sweepSpoken()
@@ -87,7 +85,7 @@ func TestTheCeilingCountsWhatIsStillOnItsWay(t *testing.T) {
 	if _, err := a.spokenAudio(context.Background(), third); err != nil {
 		t.Fatal(err)
 	}
-	if spent, _ := a.speechSpent("tts"); spent != 10 {
+	if spent, _, _ := a.speechSpent("tts"); spent != 10 {
 		t.Fatalf("the month's spend is not exact: %d", spent)
 	}
 	if _, err := a.speakMint(dashboard.SpeakText{Text: "z"}); !ceiling(err) {
@@ -95,8 +93,6 @@ func TestTheCeilingCountsWhatIsStillOnItsWay(t *testing.T) {
 	}
 }
 
-// LISTENING IS HELD THE SAME WAY: an utterance admitted against the
-// month's minutes counts until it is metered.
 func TestListeningStillOnItsWayCountsAgainstTheCeiling(t *testing.T) {
 	a := newVoiceApp(t)
 	a.cfg.Speech.STT.MonthlyMinutes = 1

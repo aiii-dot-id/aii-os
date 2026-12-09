@@ -20,11 +20,11 @@ import (
 // turns, and returns the backups directory and the snapshot.
 func signedSnapshot(t *testing.T) (*testApp, string, keptSnapshot) {
 	t.Helper()
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	dir := a.backupsDir(a.configSnapshot())
 	live(t, a, 2)
 	appendFixtureEvent(t, a, keyPath, "signed_a")
-	a.continuity.runMaintenance(t.Context())
+	makeEarlierPlainSnapshot(t, a)
 	kept, _ := keptSnapshots(dir)
 	if len(kept) != 1 || kept[0].Encrypted {
 		t.Fatalf("rig: one plaintext snapshot: %v", kept)

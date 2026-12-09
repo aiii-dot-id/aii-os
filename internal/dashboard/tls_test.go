@@ -83,7 +83,8 @@ func TestAChangedHostGetsACertificateThatCoversIt(t *testing.T) {
 	if _, err := ensureTLS(dir, "127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
-	m, err := ensureTLS(dir, "192.0.2.2")
+	// An address the root's constraints permit.
+	m, err := ensureTLS(dir, "192.168.7.2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestAChangedHostGetsACertificateThatCoversIt(t *testing.T) {
 		t.Fatal("the host changed and the certificate did not")
 	}
 	leaf := parseLeaf(t, m.LeafCert)
-	if err := leaf.VerifyHostname("192.0.2.2"); err != nil {
+	if err := leaf.VerifyHostname("192.168.7.2"); err != nil {
 		t.Fatalf("the new certificate does not cover the new host: %v", err)
 	}
 	// And still covers loopback: the operator may reach the same

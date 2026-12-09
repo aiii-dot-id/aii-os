@@ -1,22 +1,26 @@
 import { S } from '../../state.js';
 import { $, h, fill, composing } from '../../util.js';
+import { reportPartFailure, clearPartFailure } from '../../shell/part-failure.js';
+import { morphHTML, patchChildren } from '../../dom.js';
 import { query } from '../../ws.js';
 import * as beliefRow from '../../components/belief-row/belief-row.js';
 import * as whyTrail from '../../components/why-trail/why-trail.js';
 import { openTrail, trailNow, revisionOf } from './trail.js';
-import { copyText, linkTo, showAddress, putInReply } from './page.js';
+import { copyText, linkTo, showAddress, putInReply, quoteWords } from './page.js';
 import { recallHTML } from '../memory.js';
 import W from '../../strings/identity.js';
 import WC from '../../strings/chat.js';
 import WH from '../../strings/home.js';
 
-let filter = '', selected = '', addressRead = false, show, asked;
-const nameOf = () => { const n = (S.stats && S.stats.name) || ''; return n === 'Unnamed' ? '' : n; };
+let filter = '', selected = '', addressRead = false, show, asked, tries = 0;
+let askedCue = null;
+const nameOf = () => (S.stats && S.stats.name) || '';
 const them = () => nameOf() || 'them', subject = () => nameOf() || WH.yourIdentity;
 const find = id => [...(S.identity?.beliefs || []), ...(S.identity?.retired || [])].find(b => b.id === id);
 function shown() {
-  asked ||= import('./beliefs-show.js').then(m => { show = m; renderBeliefs(); },
-    err => { asked = null; import('../../recovery.js').then(r => r.partFailed(W.tabs.beliefs, err), () => {}); });
+  asked ||= (tries ? import('./beliefs-show.js?retry=' + tries) : import('./beliefs-show.js'))
+    .then(m => { show = m; clearPartFailure('beliefs'); renderBeliefs(); },
+      err => { asked = null; tries++; reportPartFailure('beliefs', W.tabs.beliefs, err); });
   return show;
 }
 
@@ -36,8 +40,7 @@ function addressed() {
 }
 
 function quote(b) {
-  const prefix = nameOf() ? WC.quotePrefix.replace('{name}', nameOf()) : WC.quotePrefix.replace('{name}, ', '');
-  putInReply(prefix.replace('{statement}', () => String(b.statement || '')));
+  putInReply(quoteWords(WC.quotePrefix, nameOf(), b.statement));
 }
 
 function trailFor(b) {
@@ -50,7 +53,7 @@ function trailFor(b) {
 
 export function renderBeliefs() {
   const host = $('beliefs-view');
-  if (!host || host.composing) return;
+  if (!host) return;
   if (S.identity && !addressRead) {
     addressRead = true;
     const at = addressed();
@@ -59,18 +62,16 @@ export function renderBeliefs() {
   const name = nameOf();
   const id = S.identity, more = shown();
   const beliefs = (id && id.beliefs) || [];
-  let search = host.querySelector('#mem-search');
-  if (!search) {
-    search = h('input', { type: 'search', id: 'mem-search', class: 'beliefs__search-field', autocomplete: 'off' });
-    search.addEventListener('input', () => { filter = search.value; renderBeliefs(); });
-    search.addEventListener('compositionstart', () => { host.composing = true; });
-    search.addEventListener('compositionend', () => { host.composing = false; filter = search.value; renderBeliefs(); });
-    search.addEventListener('keydown', e => { if (composing(e) || host.composing || e.key !== 'Enter') return; e.preventDefault(); recall(); });
-  }
   const placeholder = name ? fill(W.searchBeliefs, { name }) : W.searchBeliefsUnnamed;
-  if (search.placeholder !== placeholder) { search.placeholder = placeholder; search.setAttribute('aria-label', placeholder); }
-  const ask = h('button', { type: 'button', class: 'c-button c-button--secondary beliefs__recall' }, fill(W.askRecall, { name: them() }));
-  ask.onclick = recall;
+  const search = h('input', {
+    type: 'search', id: 'mem-search', class: 'beliefs__search-field', autocomplete: 'off',
+    placeholder, 'aria-label': placeholder, value: filter, 'data-keep-asked': askedCue,
+    oninput: e => { filter = e.currentTarget.value; renderBeliefs(); },
+    oncompositionstart: () => { host.composing = true; },
+    oncompositionend: e => { host.composing = false; filter = e.currentTarget.value; renderBeliefs(); },
+    onkeydown: e => { if (composing(e) || host.composing || e.key !== 'Enter') return; e.preventDefault(); recall(); },
+  });
+  const ask = h('button', { type: 'button', class: 'c-button c-button--secondary beliefs__recall', onclick: recall }, fill(W.askRecall, { name: them() }));
   const f = filter.trim().toLowerCase();
   const match = b => !f || String(b.statement || '').toLowerCase().includes(f);
   const rows = beliefs.filter(b => match(b) && (!more || more.kept(b.changed_at))).map(b => beliefRow.render({ belief: b, name: them(), subject: subject(), selected: b.id === selected, onWhy: x => openBelief(x.id), onQuote: quote }));
@@ -81,7 +82,7 @@ export function renderBeliefs() {
   let side = null;
   if (open) {
     const at = rows.findIndex(r => r.dataset.beliefId === open.id);
-    if (at >= 0) rows.splice(at + 1, 0, h('li', { class: 'beliefs__trail-row' }, trailFor(open)));
+    if (at >= 0) rows.splice(at + 1, 0, h('li', { class: 'beliefs__trail-row', 'data-key': 'trail-' + open.id }, trailFor(open)));
     else side = trailFor(open);
   }
   const empty = !id || rows.length ? '' : !beliefs.length && !(more && id.retired?.length) ? fill(W.beliefsNone, { name: subject() }) : f ? fill(W.recallNoneLoaded, { name: them() }) : more.none(name);
@@ -90,25 +91,22 @@ export function renderBeliefs() {
   const recalled = r && h('section', { class: 'beliefs__recalled' },
     h('h3', { class: 'beliefs__recalled-title' }, fill(W.recalled, { name: subject(), cue: r.query })),
     r.text ? h('pre', { class: 'beliefs__recalled-text', id: 'mem-recall' }) : h('p', { class: 'beliefs__empty' }, fill(W.recallNothing, { name: subject() })));
-  if (recalled && r.text) recalled.querySelector('pre').innerHTML = recallHTML(r.text);
-  const was = document.activeElement, sel = was === search && [search.selectionStart, search.selectionEnd, search.selectionDirection];
-  host.replaceChildren(...[
-    h('div', { class: 'beliefs__search' }, search, ask),
+  if (recalled && r.text) morphHTML(recalled.querySelector('pre'), recallHTML(r.text));
+  patchChildren(host, ...[
+    h('div', { class: 'beliefs__search', 'data-key': 'beliefs-search' }, search, ask),
     chips,
     recalled,
-    h('div', { class: 'beliefs__body' + (side ? ' beliefs__body--open' : '') },
+    h('div', { class: 'beliefs__body' + (side ? ' beliefs__body--open' : ''), 'data-key': 'beliefs-body' },
       h('div', {}, empty ? h('p', { class: 'beliefs__empty' }, empty) : h('ul', { class: 'beliefs__list', 'aria-label': W.tabs.beliefs }, rows), chips && more.more(id)),
       side && h('div', { class: 'beliefs__trail' }, side))].filter(Boolean));
-  if (search.value !== filter) search.value = filter;
-  if (was?.isConnected && was !== document.activeElement) was.focus({ preventScroll: true });
-  if (sel) search.setSelectionRange(...sel);
 }
 S.renderBeliefs = renderBeliefs;
 
 function recall() {
   const search = $('mem-search'), q = (search?.value || '').trim();
   if (!q) return;
-  search.dataset.keepAsked = search.value;
+  askedCue = search.value;
+  search.dataset.keepAsked = askedCue;
   query('recall', { q });
 }
-window.matchMedia?.('(max-width: 767px)').addEventListener?.('change', () => { if (selected) renderBeliefs(); });
+window.matchMedia?.('not all and (min-width: 768px)').addEventListener?.('change', () => { if (selected) renderBeliefs(); });

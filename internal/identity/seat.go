@@ -43,7 +43,12 @@ var workerSeatTable = map[string]seatRule{
 		child, _ := ctx.Value(SubagentWorkSession{}).(string)
 		return fmt.Sprintf("rejected_before_effect (start.worker_session): no effect — your work session is already %s; use work update or work deliver on that session", child), nil
 	},
-	"work update": anySeat,
+	"work update": func(_ *Engine, _ context.Context, args map[string]any) (string, error) {
+		if _, sets := args["standing"]; sets {
+			return standingIsTheMainSeats, nil
+		}
+		return "", nil
+	},
 	"work deliver": func(_ *Engine, _ context.Context, args map[string]any) (string, error) {
 		if class, _ := args["evidence"].(string); store.EvidenceVerifiedTier(class) {
 			return fmt.Sprintf("deliver: a worker seat cannot declare %q — deliver worker_report_only; the primary seat verifies from its own reads", class), nil
@@ -55,9 +60,9 @@ var workerSeatTable = map[string]seatRule{
 	"work alarm.cancel":     anySeat,
 	"work project.create":   anySeat,
 	"work project.update":   anySeat,
-	"work project.close":    anySeat,
-	"work project.select":   anySeat,
-	"work project.deselect": anySeat,
+	"work project.close":    primaryOnly(openProjectIsTheMainSeats),
+	"work project.select":   primaryOnly(openProjectIsTheMainSeats),
+	"work project.deselect": primaryOnly(openProjectIsTheMainSeats),
 	"work project.evidence": func(_ *Engine, _ context.Context, args map[string]any) (string, error) {
 		class, _ := args["class"].(string)
 		if class = strings.TrimSpace(class); store.EvidenceVerifiedTier(class) {
@@ -65,10 +70,10 @@ var workerSeatTable = map[string]seatRule{
 		}
 		return "", nil
 	},
-	"work project.waive":   anySeat,
-	"work curiosity":       anySeat,
-	"work curiosity.clear": anySeat,
-	"work voice.mode":      anySeat,
+	"work project.waive":   primaryOnly("a project's waivers are the main seat's: say in your result what should be waived and why, and the main seat decides"),
+	"work curiosity":       primaryOnly(curiosityIsTheMainSeats),
+	"work curiosity.clear": primaryOnly(curiosityIsTheMainSeats),
+	"work voice.mode":      primaryOnly("the voice mode is the main seat's: it reaches the operator's microphone — say in your result what mode is wanted, and the main seat decides"),
 	"work ask":             anySeat,
 	"work backup.take":     primaryOnly(snapshotIsTheMainSeats),
 	"work backup.verify":   primaryOnly(snapshotIsTheMainSeats),
@@ -92,6 +97,12 @@ var workerSeatTable = map[string]seatRule{
 
 const snapshotIsTheMainSeats = "a snapshot of you is yours to take, not a worker's: say in your result that one is wanted, and the main seat takes it (recall source=continuity reads the state from any seat)"
 
+const (
+	standingIsTheMainSeats    = "the standing state is the main seat's to say: a worker cannot set it — say in your result what should stand, and the main seat decides"
+	openProjectIsTheMainSeats = "which project is open, and closing one, is the main seat's: say in your result what should change, and the main seat decides"
+	curiosityIsTheMainSeats   = "curiosity is the main seat's to set: say in your result what you would follow, and the main seat decides"
+)
+
 func ring2Target(key string) seatRule {
 	return func(e *Engine, _ context.Context, args map[string]any) (string, error) {
 		id, _ := args[key].(string)
@@ -103,7 +114,7 @@ func ring2Target(key string) seatRule {
 			return "", nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("a worker seat may not remove a Ring 2 belief, and the ring of %q cannot be read to tell (%w); nothing was changed", id, err)
+			return "", fmt.Errorf("a worker seat may not remove a Ring 2 belief, and the ring of the belief given cannot be read to tell (%w); nothing was changed", err)
 		}
 		if b.Ring == 2 {
 			return fmt.Sprintf("a worker seat cannot archive or supersede a Ring 2 belief — who the identity is is the primary seat's to author; report why %q should go and let the primary seat decide", id), nil

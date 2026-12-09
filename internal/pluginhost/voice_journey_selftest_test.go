@@ -31,7 +31,7 @@ import (
 // It starts no child and reads no package. The qualification runs it before
 // its rows.
 func journeySelfTest(t *testing.T) {
-	// The host's line, as internal/broker/broker.go (noteSlowStorage) writes it.
+	// The host's line, as internal/broker/binding.go (noteSlowStorage) writes it.
 	log := "2026/10/08 01:02:03 broker.budget: plugin id.aiii.voice: fs.write took 2.512s on this machine's storage (said from 250ms: plugins.runtime.slow_storage_call_ms)\n" +
 		"2026/10/08 01:02:04 plugins.session: plugin id.aiii.voice: event=contained\n" +
 		"2026/10/08 01:02:05 broker.budget: plugin id.aiii.voice: fs.publish took 300ms on this machine's storage (said from 250ms: plugins.runtime.slow_storage_call_ms)\n" +

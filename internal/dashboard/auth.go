@@ -123,9 +123,12 @@ func scrubTokenQuery(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	q.Del("token")
-	clean := *r.URL
-	clean.RawQuery = q.Encode()
-	http.Redirect(w, r, clean.RequestURI(), http.StatusSeeOther)
+
+	loc := "/" + strings.TrimLeft(r.URL.EscapedPath(), "/")
+	if enc := q.Encode(); enc != "" {
+		loc += "?" + enc
+	}
+	http.Redirect(w, r, loc, http.StatusSeeOther)
 	return true
 }
 

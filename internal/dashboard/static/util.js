@@ -43,8 +43,12 @@ export function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [name, value] of Object.entries(attrs || {})) {
     if (value == null || value === false) continue;
-    if (name.startsWith('on') && typeof value === 'function') el.addEventListener(name.slice(2).toLowerCase(), value);
-    else el.setAttribute(name, value === true ? '' : String(value));
+    if (name.startsWith('on') && typeof value === 'function') {
+      const ev = name.slice(2).toLowerCase();
+      if (!el.__aiiOn) el.__aiiOn = Object.create(null);
+      if (!(ev in el.__aiiOn)) el.addEventListener(ev, e => el.__aiiOn[ev]?.(e));
+      el.__aiiOn[ev] = value;
+    } else el.setAttribute(name, value === true ? '' : String(value));
   }
   const add = child => {
     if (child == null || child === false) return;

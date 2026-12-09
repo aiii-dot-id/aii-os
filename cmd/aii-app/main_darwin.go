@@ -60,3 +60,9 @@ func tell(title, msg string) {
 	script := fmt.Sprintf(`display alert %q message %q giving up after 600`, title, msg)
 	_ = exec.Command("osascript", "-e", script).Run()
 }
+
+func tellStarted(title, msg string) {
+	fmt.Fprintln(os.Stderr, title+": "+msg)
+	script := fmt.Sprintf(`display alert %q message %q giving up after 600`, title, msg)
+	_ = exec.Command("osascript", "-e", script).Start()
+}

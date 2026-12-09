@@ -38,7 +38,7 @@ func TestASaveWritesNoDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Agency.MaxParallelSubagents != 5 || again.Agency.QueueWorkers != 5 || again.Agency.MaxToolRounds != defaultConfig().Agency.MaxToolRounds {
+	if again.Agency.MaxParallelSubagents != 5 || again.Agency.QueueWorkers != 6 || again.Agency.MaxToolRounds != defaultConfig().Agency.MaxToolRounds {
 		t.Fatalf("read back: parallel %d, workers %d, rounds %s", again.Agency.MaxParallelSubagents, again.Agency.QueueWorkers, again.Agency.MaxToolRounds)
 	}
 }

@@ -66,6 +66,13 @@ func Verify(pubKeyBytes []byte, message []byte, signature []byte) error {
 	return mldsa.Verify(pk, message, signature, &mldsa.Options{})
 }
 
+func ParsePublicKey(pubKeyBytes []byte) error {
+	if _, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pubKeyBytes); err != nil {
+		return fmt.Errorf("not an %s public key: %w", SigAlg, err)
+	}
+	return nil
+}
+
 func ContentHash(payload []byte) string {
 	h := sha256.Sum256(payload)
 	return hex.EncodeToString(h[:])
@@ -87,15 +94,24 @@ func SaveKeyPair(kp *KeyPair, path string) (published bool, retErr error) {
 	if kp == nil || kp.PrivateKey == nil {
 		return false, errors.New("complete keypair is required")
 	}
+	data, err := KeyFileBytes(kp)
+	if err != nil {
+		return false, err
+	}
+	return PublishKeyFile(data, path)
+}
 
+func KeyFileBytes(kp *KeyPair) ([]byte, error) {
+	if kp == nil || kp.PrivateKey == nil {
+		return nil, errors.New("complete keypair is required")
+	}
 	privBytes := kp.PrivateKey.Bytes()
 	pubBytes := kp.PublicKey
-
 	data := make([]byte, 0, 4+len(privBytes)+len(pubBytes))
 	data = append(data, byte(len(privBytes)>>24), byte(len(privBytes)>>16), byte(len(privBytes)>>8), byte(len(privBytes)))
 	data = append(data, privBytes...)
 	data = append(data, pubBytes...)
-	return PublishKeyFile(data, path)
+	return data, nil
 }
 
 func PublishKeyFile(data []byte, path string) (bool, error) {

@@ -8,7 +8,7 @@ import (
 )
 
 func CreateTempForReplacement(path string) (*os.File, error) {
-	return os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	return os.CreateTemp(filepath.Dir(path), StagingPrefix(path)+"*")
 }
 
 func RestrictToOwner(f *os.File) error {

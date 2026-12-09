@@ -32,7 +32,7 @@ func buildRewrap(t *testing.T) string {
 		// extension, so the probe binary is unreachable without it.
 		bin += ".exe"
 	}
-	cmd := exec.Command("go", "build", "-o", bin, "../cmd/rewrap")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "../cmd/rewrap")
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build cmd/rewrap: %v\n%s", err, out)

@@ -467,7 +467,7 @@ func (s *Source) adopt(raw []byte, err error) (*state, error) {
 			return nil, fmt.Errorf("invalid credential header %q", k)
 		}
 	}
-	if st.access == "" {
+	if strings.TrimSpace(st.access) == "" {
 		return nil, fmt.Errorf("%s credentials at %s carry no access token", s.kind, s.path)
 	}
 
@@ -825,10 +825,10 @@ func (s *Source) Info() Info {
 }
 
 func parseGeneric(raw []byte) (*state, error) {
-	if st, err := parseClaudeCode(raw); err == nil && st.access != "" {
+	if st, err := parseClaudeCode(raw); err == nil && strings.TrimSpace(st.access) != "" {
 		return st, nil
 	}
-	if st, err := parseCodex(raw); err == nil && st.access != "" {
+	if st, err := parseCodex(raw); err == nil && strings.TrimSpace(st.access) != "" {
 		return st, nil
 	}
 	var f struct {
@@ -854,7 +854,7 @@ func parseGeneric(raw []byte) (*state, error) {
 	if f.Scope != "" {
 		st.scopes = strings.Fields(f.Scope)
 	}
-	if st.access == "" {
+	if strings.TrimSpace(st.access) == "" {
 		return nil, fmt.Errorf("no access_token")
 	}
 

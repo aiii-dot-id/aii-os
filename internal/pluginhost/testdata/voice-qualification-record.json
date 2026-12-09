@@ -1,0 +1,101 @@
+{
+  "ended_utc": "2026-11-19T13:00:00Z",
+  "host_version": "9.9.9",
+  "package": "id.aiii.voice-9.9.9.aiiospkg",
+  "package_id": "id.aiii.voice",
+  "package_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "package_version": "9.9.9",
+  "passed": true,
+  "rows": [
+    {
+      "passed": true,
+      "row": "selftest"
+    },
+    {
+      "expected": "windows-x86_64-full",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-full, passed",
+      "row": "natural-standard",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-small",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-small, passed",
+      "row": "budget-standard",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-full",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-full, passed",
+      "row": "natural-language",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-small",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-small, passed",
+      "row": "budget-language",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-full",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-full, passed",
+      "row": "natural-replyvoice",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-small",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-small, passed",
+      "row": "budget-replyvoice",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-full",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-full, passed",
+      "row": "natural-latesettings",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-small",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-small, passed",
+      "row": "budget-latesettings",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-full",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-full, passed",
+      "row": "natural-replacement",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-small",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-small, passed",
+      "row": "budget-replacement",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-full",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-full, passed",
+      "row": "natural-storeheld",
+      "seconds": 1.5
+    },
+    {
+      "expected": "windows-x86_64-small",
+      "passed": true,
+      "receipt": "tier 3, windows-x86_64-small, passed",
+      "row": "budget-storeheld",
+      "seconds": 1.5
+    }
+  ],
+  "started_utc": "2026-11-19T12:00:00Z",
+  "system": "windows/amd64"
+}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/continuity/continuitytest"
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/escrow"
 	"github.com/aiii-dot-id/aii-os/internal/store"
@@ -31,7 +32,7 @@ func TestMakingAndCheckingAnEscrowFromThePageTurnsEncryptionOn(t *testing.T) {
 	hostSnapshotKey(t, a)
 
 	v := a.continuity.continuityView()
-	if v.Encrypting || v.Unencrypted != store.UnencryptedNoEscrow || v.UnencryptedText != "Snapshots are not encrypted: no checked recovery copy of the snapshot key is recorded. To encrypt them, make an escrow file below and check it." {
+	if v.Encrypting || v.Unencrypted != store.UnencryptedNoEscrow || v.UnencryptedText != "No new snapshot can be made yet. Make an escrow file below and check that it holds the snapshot key." {
 		t.Fatalf("before any escrow: %+v", v)
 	}
 	if strings.Contains(v.UnencryptedText, "aii ") || strings.Contains(v.UnencryptedText, home) {
@@ -119,7 +120,7 @@ func TestAnEscrowThatDoesNotCoverThisHostSignsNoReceipt(t *testing.T) {
 	}
 	otherKey, _ := os.ReadFile(otherPath)
 	snap, _ := escrow.NewSnapshotKey()
-	foreign, err := escrow.Seal(escrow.Contents{IdentityKey: otherKey, SnapshotKey: snap}, []byte(pagePass))
+	foreign, err := escrow.Seal(escrow.Contents{IdentityKey: otherKey, SnapshotKey: snap, SuccessorKey: mustSuccessor(t)}, []byte(pagePass))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,11 +199,11 @@ func dirListing(t *testing.T, root string) string {
 }
 
 func TestOnlyAnEncryptedKeptSnapshotIsHandedOverForDownload(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	dir := a.backupsDir(a.configSnapshot())
 	live(t, a, 1)
 	appendFixtureEvent(t, a, keyPath, "exp_download")
-	a.continuity.runMaintenance(t.Context())
+	makeEarlierPlainSnapshot(t, a)
 	kept, _ := keptSnapshots(dir)
 	if len(kept) != 1 || kept[0].Encrypted {
 		t.Fatalf("rig: one plaintext snapshot: %v", kept)
@@ -238,5 +239,41 @@ func TestOnlyAnEncryptedKeptSnapshotIsHandedOverForDownload(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, SnapshotWorkPrefix+"*")); len(left) != 0 {
 		t.Errorf("a download made files beside the snapshots: %v", left)
+	}
+}
+
+func mustSuccessor(t *testing.T) []byte {
+	t.Helper()
+	k, err := escrow.NewSuccessorKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// AN ESCROW THAT HOLDS NO SUCCESSOR KEY IS SAID SO. Every
+// escrow sealed before 0.2.3 is one, and checking it set nothing aside and
+// said nothing: the person who checked the file they already hold was not
+// told it gives the record no successor. The check reply says so.
+func TestACheckedEscrowWithNoSuccessorKeySaysSo(t *testing.T) {
+	a, _, keyPath := maintApp(t)
+	cfg := a.configSnapshot()
+	appendFixtureEvent(t, a, keyPath, "exp_a")
+	hostSnapshotKey(t, a)
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := os.ReadFile(a.continuity.snapshotKeyPath(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := continuitytest.SealedBeforeTheSuccessor(t, key, snap, []byte(pagePass))
+	view, err := a.continuity.escrowCheckHere(old, []byte(pagePass))
+	if err != nil {
+		t.Fatalf("an escrow sealed before the successor did not check: %v", err)
+	}
+	if view.Successor == nil || view.Successor.Checked != "no_successor" {
+		t.Fatalf("the check did not say the file holds no successor key: %+v", view.Successor)
 	}
 }

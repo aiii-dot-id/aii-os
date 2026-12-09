@@ -22,22 +22,9 @@ func MkdirOwnerOnly(path string) error {
 	if err != nil {
 		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
-	entries := make([]windows.EXPLICIT_ACCESS, 0, len(trusted))
-	for _, sid := range trusted {
-		entries = append(entries, windows.EXPLICIT_ACCESS{
-			AccessPermissions: fileAllAccess,
-			AccessMode:        windows.GRANT_ACCESS,
-			Inheritance:       windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-			Trustee: windows.TRUSTEE{
-				TrusteeForm:  windows.TRUSTEE_IS_SID,
-				TrusteeType:  windows.TRUSTEE_IS_UNKNOWN,
-				TrusteeValue: windows.TrusteeValueFromSID(sid),
-			},
-		})
-	}
-	acl, err := windows.ACLFromEntries(entries, nil)
+	acl, err := ownerOnlyDACL(trusted)
 	if err != nil {
-		return &os.PathError{Op: "mkdir", Path: path, Err: fmt.Errorf("build owner-only DACL: %w", err)}
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
 	sd, err := windows.NewSecurityDescriptor()
 	if err != nil {
@@ -61,6 +48,93 @@ func MkdirOwnerOnly(path string) error {
 	return nil
 }
 
+func ownerOnlyDACL(trusted []*windows.SID) (*windows.ACL, error) {
+	return ownerOnlyACL(trusted, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+}
+
+func ownerOnlyFileDACL(trusted []*windows.SID) (*windows.ACL, error) {
+	return ownerOnlyACL(trusted, windows.NO_INHERITANCE)
+}
+
+func ownerOnlyACL(trusted []*windows.SID, inheritance uint32) (*windows.ACL, error) {
+	entries := make([]windows.EXPLICIT_ACCESS, 0, len(trusted))
+	for _, sid := range trusted {
+		entries = append(entries, windows.EXPLICIT_ACCESS{
+			AccessPermissions: fileAllAccess,
+			AccessMode:        windows.GRANT_ACCESS,
+			Inheritance:       inheritance,
+			Trustee: windows.TRUSTEE{
+				TrusteeForm:  windows.TRUSTEE_IS_SID,
+				TrusteeType:  windows.TRUSTEE_IS_UNKNOWN,
+				TrusteeValue: windows.TrusteeValueFromSID(sid),
+			},
+		})
+	}
+	acl, err := windows.ACLFromEntries(entries, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build owner-only DACL: %w", err)
+	}
+	return acl, nil
+}
+
+func ownedThrough(h windows.Handle, path string) ([]*windows.SID, error) {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, &os.PathError{Op: "read owner", Path: path, Err: err}
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return nil, &os.PathError{Op: "read owner", Path: path, Err: err}
+	}
+	trusted, err := ownerOnlyTrustees()
+	if err != nil {
+		return nil, err
+	}
+	if owner == nil || !slices.ContainsFunc(trusted, owner.Equals) {
+		return nil, ErrOwnedByAnother
+	}
+	return trusted, nil
+}
+
+func closeThrough(h windows.Handle, path string, dir bool) error {
+	trusted, err := ownedThrough(h, path)
+	if err != nil {
+
+		return heldRead(err)
+	}
+	build := ownerOnlyDACL
+	if !dir {
+		build = ownerOnlyFileDACL
+	}
+	acl, err := build(trusted)
+	if err != nil {
+		return err
+	}
+	if err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, acl, nil); err != nil {
+		return &os.PathError{Op: "set DACL", Path: path, Err: err}
+	}
+
+	back, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return writtenThen(&os.PathError{Op: "read back", Path: path, Err: err})
+	}
+	read := ownerOnlyDescriptor
+	if !dir {
+		read = closedToOthersDescriptor
+	}
+	ok, err := read(back)
+	if err != nil {
+		return writtenThen(&os.PathError{Op: "read back", Path: path, Err: err})
+	}
+	if !ok {
+		return writtenThen(fmt.Errorf("%w: %s, read back through the handle it was closed by", errShapeNotReadBack, path))
+	}
+	return nil
+}
+
 func IsOwnerOnlyDir(path string) (bool, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -74,6 +148,10 @@ func IsOwnerOnlyDir(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return ownerOnlyDescriptor(sd)
+}
+
+func ownerOnlyDescriptor(sd *windows.SECURITY_DESCRIPTOR) (bool, error) {
 	control, _, err := sd.Control()
 	if err != nil {
 		return false, err
@@ -125,18 +203,31 @@ func IsOwnerOnlyDir(path string) (bool, error) {
 }
 
 func ownerOnlyTrustees() ([]*windows.SID, error) {
-
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	user, err := processUser()
 	if err != nil {
-		return nil, fmt.Errorf("read process user: %w", err)
+		return nil, processTrusteeNotRead{fmt.Errorf("read process user: %w", err)}
 	}
 	trusted := []*windows.SID{user.User.Sid}
 	for _, known := range []windows.WELL_KNOWN_SID_TYPE{windows.WinLocalSystemSid, windows.WinBuiltinAdministratorsSid} {
 		sid, err := windows.CreateWellKnownSid(known)
 		if err != nil {
-			return nil, err
+			return nil, processTrusteeNotRead{err}
 		}
 		trusted = append(trusted, sid)
 	}
 	return trusted, nil
 }
+
+type processTrusteeNotRead struct{ err error }
+
+func (e processTrusteeNotRead) Error() string { return e.err.Error() }
+
+func (e processTrusteeNotRead) Unwrap() error { return e.err }
+
+func (processTrusteeNotRead) ProcessTrusteeNotRead() bool { return true }
+
+var processUser = func() (*windows.Tokenuser, error) {
+	return windows.GetCurrentProcessToken().GetTokenUser()
+}
+
+func ownedByThisAccount(os.FileInfo) bool { return true }

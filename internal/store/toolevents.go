@@ -35,6 +35,13 @@ func ToolCallRecordID(turnID string, ordinal int) string {
 	return "tool_call_" + toolExecutionID(turnID, ordinal)
 }
 
+func ToolResultRecordID(turnID string, ordinal int) string {
+	if turnID == "" || ordinal <= 0 {
+		return ""
+	}
+	return "tool_result_" + toolExecutionID(turnID, ordinal)
+}
+
 func metaRecord(s string) string {
 	return fmt.Sprintf("[%d chars, sha256=%x]", len([]rune(s)), sha256.Sum256([]byte(s)))
 }

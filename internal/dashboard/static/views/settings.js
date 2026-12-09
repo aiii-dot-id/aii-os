@@ -3,15 +3,14 @@ import { dashboardHTML, dashboardWarnHTML, wirePublicName } from './settings/acc
 import { NEW_PROVIDER, SPEND_WORDS, chooseEffort, effortAnswered, effortForgotten, forgetSpeechLists, providersHTML, readySpeechService, setAboutOpen, setMoreOpen, setSpendByDayOpen, spendAsked, spendInSpan, spendSectionHTML, submittedEditor, substrateHTML, syncEffort } from './settings/model.js';
 import { setRenderSettings, wireProviderSignIn } from './settings/parts.js';
 import { contactLine, peopleHTML, wireContacts } from './settings/people.js';
-import { pluginToolNote } from './settings/permissions.js';
 import { HEARD_FIELDS, alike, asking, captureEdits, configFeedbackHTML, controlName, editorFields, fieldKey, finishEditor, focusOf, prov, provBroken, restoreEditors, saveSettings, sendConfigChanges, setConfigResult, speechAdd, wireLimits } from './settings/save.js';
-import { modelSays } from './settings/modelwords.js';
+import { modelSays, providerForField } from './settings/modelwords.js';
 import { asked, config, draft, edits } from './settings/state.js';
 import { BY_ID, heardShown, retentionSaid, speechHTML, wireSpeech } from './settings/voice.js';
-import { renderKeeping } from './settings/keep.js';
+import { renderInto } from '../announce.js';
+import { morphHTML, markClean, afterMorph } from '../dom.js';
 import { localConnectionLost } from './settings/local.js';
 import { holdReloadWhile } from '../overlay.js';
-import { sandboxCardHTML, wireSandboxCard } from '../sandbox.js';
 import { spokenAudio } from '../say.js';
 import { wireScriptsCard } from '../scripts.js';
 import { route } from '../shell/router.js';
@@ -21,8 +20,7 @@ import WVOICE from '../strings/settings-voice.js';
 import WBK from '../strings/settings-backups.js';
 import WACCESS from '../strings/settings-access.js';
 import WPEOPLE from '../strings/settings-people.js';
-import { toolsCardHTML, wireToolsCard } from '../tools.js';
-import { $, esc, fill, loadingCard } from '../util.js';
+import { $, esc, fill } from '../util.js';
 import WSHELL from '../strings/shell.js';
 import WMODEL from '../strings/settings-model.js';
 import { query, send } from '../ws.js';
@@ -47,14 +45,13 @@ export const SECTIONS = [
   ['speech', WVOICE.title, c => speechHTML(c)],
   ['dashboard', WACCESS.title, c => dashboardHTML(c)],
   ['backups', WBK.title, () => backupsHTML()],
-  ['sandbox', 'Sandbox', () => sandboxCardHTML() || loadingCard('sandbox')],
-  ['tools', 'Tools', () => toolsCardHTML(pluginToolNote)],
   ['messages', WPEOPLE.title, c => { drawnRoute = noticeRouteState(); return peopleHTML(c); }],
   ['updates', WAPP.title, c => appHTML(c)]];
 const MOVED_TO_TECHNICAL = { witness: 'verification', prompt: 'limits', agency: 'helpers', identity: 'reflection', logs: 'logs', storage: 'storage', limits: 'limits' };
 export let sec = 'substrate';
 export let provOpen = null;
 export let provResult = null;
+export let provKeyRefusal = null;
 holdReloadWhile(() => edits.size > 0 || keyDrafts.size > 0 || draft.stt !== null || draft.tts !== null);
 function showDraftNotice(root) {
   const note = root.querySelector('[data-settings-draft]');
@@ -174,14 +171,24 @@ S.openSettings = (section, focusID) => {
   if (S.view !== 'settings' && S.go) S.go('settings');
   else if (nav && S.view !== 'settings') nav.click();
   else S.requestSettingsSection();
+  focusAsked = focusID ? { id: focusID, holds: S.door ? S.door() : () => true } : null;
   renderSettings();
   const el = focusID ? $(focusID) : null;
   if (el) el.focus();
 };
+let focusAsked = null;
+function focusAskedField() {
+  if (focusAsked && !focusAsked.holds()) focusAsked = null;
+  if (!focusAsked || !$(focusAsked.id)) return;
+  const { id, holds } = focusAsked;
+  focusAsked = null;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const el = $(id), cur = document.activeElement;
+    if (holds() && el && (!cur || cur === document.body)) el.focus();
+  }));
+}
 S.renderUpdate = () => { if (S.view === 'settings' && shown('updates')) renderSettings(); };
 S.renderBackups = () => { if (S.view === 'settings' && shown('backups')) renderSettings(); };
-S.renderSandbox = () => { if (S.view === 'settings' && shown('sandbox')) renderSettings(); };
-S.renderTools = () => { if (S.view === 'settings' && shown('tools')) renderSettings(); };
 let drawnRoute = null;
 S.renderNoticeRoute = () => { if (S.view === 'settings' && shown('messages') && drawnRoute !== noticeRouteState()) renderSettings(); };
 S.renderMailRepair = () => { if (S.view === 'settings' && shown('messages')) renderSettings(); };
@@ -191,15 +198,13 @@ const GROUPS = { model: ['substrate', 'providers'], voice: ['speech'], people: [
 const groupOf = id => Object.keys(GROUPS).find(g => GROUPS[g].includes(id));
 const pageOf = id => (GROUPS[groupOf(id)] || [id])[0];
 const shown = id => (GROUPS[groupOf(sec)] || [sec]).includes(id);
-const PAGE_NAMES = { permissions: WSHELL.pluginsAndPermissions };
 function pageNameHTML(body) {
-  const g = S.settingsGroup();
-  const name = PAGE_NAMES[g] || WSHELL[g];
+  const name = WSHELL[S.settingsGroup()];
   return !name || /<h2[\s>]/.test(body) ? '' : '<h2 class="settings-access__title" data-settings-page-name>' + esc(name) + '</h2>';
 }
 function enter(id) {
   if (pageOf(id) === 'substrate' && pageOf(sec) !== 'substrate') { S.spend = null; spendAsking = false; }
-  sec = id; provOpen = null;
+  sec = id; provOpen = null; provKeyRefusal = null;
 }
 let answered = null;
 S.settingsSection = name => {
@@ -213,7 +218,7 @@ S.settingsSection = name => {
   enter(want);
   return true;
 };
-S.settingsGroup = () => groupOf(sec) || (sec === 'sandbox' || sec === 'tools' ? 'permissions' : 'technical');
+S.settingsGroup = () => groupOf(sec) || 'technical';
 S.requestSettingsSection = () => {
   if (!S.connected) return;
   if (shown('backups')) requestBackups();
@@ -258,7 +263,7 @@ function commitProvider(tag) {
     api_type: $('pv-type-' + tag).value,
     endpoint: $('pv-url-' + tag).value.trim(),
     default_model: $('pv-model-' + tag).value.trim(),
-    api_key: $('pv-key-' + tag).value.trim(),
+    api_key: $('pv-key-' + tag).value,
     has_key: !!(keepKey && keepKey.checked),
     api_key_env: base.api_key_env || '',
     credential: $('pv-cred-' + tag).value,
@@ -290,8 +295,10 @@ function commitProvider(tag) {
   if (localMark) entry.local = localMark.checked;
 
   provResult = null;
+  provKeyRefusal = null;
+  const owner = tag === 'new' ? NEW_PROVIDER : entry.name;
   const requestID = send({ type: 'provider_set', entry });
-  if (!prov.arm({ name: entry.name, sentKey: entry.api_key !== '', entry: entry, editor }, requestID)) {
+  if (!prov.arm({ name: entry.name, owner, sentKey: entry.api_key !== '', entry: entry, editor }, requestID)) {
     provResult = { kind: 'bad', text: 'Not connected — provider was not sent.' };
   }
   renderSettings();
@@ -325,6 +332,7 @@ export function acceptProviderSave(requestID) {
 
   const pending = prov.claim(requestID);
   if (!pending) return false;
+  provKeyRefusal = null;
   const got = S.providers.find(p => p.name === pending.name);
   const expectedKey = pending.sentKey || pending.entry.has_key;
   if (!got || !!got.has_key !== expectedKey) {
@@ -341,26 +349,34 @@ export function acceptProviderSave(requestID) {
   return true;
 }
 
-export function rejectProviderSave(message, requestID) {
+export function rejectProviderSave(message, requestID, keyRefused) {
   const adding = speechAdd.waiting();
   if (speechAdd.claim(requestID)) { setConfigResult({ kind: 'bad', section: adding && adding.section, text: message }); renderSettings(); return true; }
   if (provBroken.claim(requestID)) { provResult = { kind: 'bad', text: message }; renderSettings(); return true; }
   const pending = prov.claim(requestID);
   if (!pending) return false;
-  provResult = { kind: 'bad', text: message };
+  if (keyRefused) {
+    provKeyRefusal = { owner: pending.owner, text: message };
+    provResult = null;
+  } else {
+    provKeyRefusal = null;
+    provResult = { kind: 'bad', text: message };
+  }
   renderSettings();
   return true;
 }
 
 let focusOwed = null;
-document.addEventListener('focusout', e => { if (!e.relatedTarget) focusOwed = focusOf($('settings-stack'), e.target); });
+document.addEventListener('focusout', e => { if (!e.relatedTarget && (e.target.disabled || !e.target.isConnected)) focusOwed = focusOf($('settings-stack'), e.target); });
 export function disableOwing(el) {
   if (document.activeElement === el) focusOwed = focusOf($('settings-stack'), el);
   el.disabled = true;
 }
 function focusAfter(st, had) {
   focusOwed = null;
-  if (!had || st.contains(document.activeElement)) return;
+  const cur = document.activeElement;
+  if (cur && cur !== document.body && cur.disabled && st.contains(cur)) { focusOwed = focusOf(st, cur); return; }
+  if (!had || (cur && cur !== document.body)) return;
   const el = alike(st, had.tag, had.name)[had.nth];
   if (!el) return;
   el.focus({ preventScroll: true });
@@ -388,127 +404,125 @@ export function renderSettings() {
   body += configFeedbackHTML();
   SECTIONS.forEach(([id, , draw]) => { if (shown(id)) body += '<div data-section="' + id + '">' + draw(c) + '</div>'; });
   const html = pageNameHTML(body) + body;
-  const immediate = focused && st.contains(focused) && focused.hasAttribute('data-immediate') ? focused : null;
-  const keep = active && active.el.list ? [active.el, active.el.list] : immediate ? [immediate] : [];
-  const twins = renderKeeping(st, html, st.dataset.section !== pageOf(sec), keep);
+  renderInto(st, html, st.dataset.section !== pageOf(sec));
   st.dataset.section = pageOf(sec);
-  restoreEditors(st, active, twins);
-  const more = st.querySelector('[data-more]');
-  if (more) more.ontoggle = () => setMoreOpen(more.open);
-  const about = st.querySelector('[data-more-about]');
-  if (about) about.ontoggle = () => setAboutOpen(about.open);
-  const effort = st.querySelector('#model-effort');
-  if (effort) effort.onchange = () => chooseEffort(effort, st);
-  syncEffort(st);
-  st.querySelectorAll('[data-provider-editor] details').forEach(el => {
-    if (expanded.has(el.closest('[data-edit-scope]').dataset.editScope)) el.open = true;
-  });
-  st.oninput = st.onchange = e => {
-    if (e.target.hasAttribute('data-unset-hint')) syncUnsetHint(e.target);
-    captureEdits(st, e.target);
-    showDraftNotice(st);
+  afterMorph(st, () => {
+    restoreEditors(st, active);
+    const more = st.querySelector('[data-more]');
+    if (more) more.ontoggle = () => setMoreOpen(more.open);
+    const about = st.querySelector('[data-more-about]');
+    if (about) about.ontoggle = () => setAboutOpen(about.open);
+    const effort = st.querySelector('#model-effort');
+    if (effort) effort.onchange = () => chooseEffort(effort, st);
     syncEffort(st);
-  };
-  if (!st.settingsListening) {
-    st.settingsListening = true;
-    st.addEventListener('compositionstart', () => { st.settingsComposing = true; });
-    st.addEventListener('compositionend', () => {
-      st.settingsComposing = false;
-      if (st.settingsRefreshDue) {
-        st.settingsRefreshDue = false;
-        queueMicrotask(() => { if (S.view === 'settings') renderSettings(); });
-      }
+    st.querySelectorAll('[data-provider-editor] details').forEach(el => {
+      if (expanded.has(el.closest('[data-edit-scope]').dataset.editScope)) el.open = true;
     });
-  }
-
-  st.querySelectorAll('[data-save]').forEach(btn => { btn.onclick = () => { saveSettings(btn.dataset.save); renderSettings(); }; });
-  wireLimits(st);
-  if (shown('messages')) { wireMessages(st); wireNoticeRoute(st); wireContacts(st); wireMailRepair(st); }
-  wirePublicName(st);
-  wireScriptsCard(st, () => { if (S.view === 'settings' && shown('dashboard')) renderSettings(); });
-  wireUnsetHints(st);
-  wireSpeech(st);
-  wireSettingControls(st, { send, rerender: renderSettings, typing, connect: () => { if (S.go) S.go('plugins'); } });
-
-  const dHost = $('cfg-dhost'), dTLS = $('cfg-dtls');
-  if (dHost && dTLS) {
-    const sync = () => {
-      const old = $('cfg-dwarn');
-      if (old) old.remove();
-      const html = dashboardWarnHTML(dHost.value, dTLS.checked);
-      if (html) dTLS.closest('label').insertAdjacentHTML('afterend', html);
+    st.oninput = st.onchange = e => {
+      if (e.target.hasAttribute('data-unset-hint')) syncUnsetHint(e.target);
+      captureEdits(st, e.target);
+      showDraftNotice(st);
+      syncEffort(st);
     };
-    dHost.oninput = sync;
-    dTLS.onchange = sync;
-    sync();
-  }
-  st.querySelectorAll('[data-open-section]').forEach(a => { a.onclick = e => { e.preventDefault(); S.openSettings(a.dataset.openSection); }; });
-  const toggleProvider = i => {
-    const name = S.providers[i].name;
-    provOpen = provOpen === name ? null : name;
-    renderSettings();
-  };
-  st.querySelectorAll('[data-prov-row]').forEach(row => {
-    row.onclick = (e) => {
-      if (e.target.closest('input,button,label')) return;
-      toggleProvider(parseInt(row.dataset.provRow, 10));
+    if (!st.settingsListening) {
+      st.settingsListening = true;
+      st.addEventListener('compositionstart', () => { st.settingsComposing = true; });
+      st.addEventListener('compositionend', () => {
+        st.settingsComposing = false;
+        if (st.settingsRefreshDue) {
+          st.settingsRefreshDue = false;
+          queueMicrotask(() => { if (S.view === 'settings') renderSettings(); });
+        }
+      });
+    }
+
+    st.querySelectorAll('[data-save]').forEach(btn => { btn.onclick = () => { saveSettings(btn.dataset.save); renderSettings(); }; });
+    wireLimits(st);
+    if (shown('messages')) { wireMessages(st); wireNoticeRoute(st); wireContacts(st); wireMailRepair(st); }
+    wirePublicName(st);
+    wireScriptsCard(st, () => { if (S.view === 'settings' && shown('dashboard')) renderSettings(); });
+    wireUnsetHints(st);
+    wireSpeech(st);
+    wireSettingControls(st, { send, rerender: renderSettings, typing, connect: () => { if (S.go) S.go('plugins'); } });
+
+    const dHost = $('cfg-dhost'), dTLS = $('cfg-dtls');
+    if (dHost && dTLS) {
+      const sync = () => {
+        const slot = st.querySelector('[data-dwarn-slot]');
+        if (slot) morphHTML(slot, dashboardWarnHTML(dHost.value, dTLS.checked) || '');
+      };
+      dHost.oninput = sync;
+      dTLS.onchange = sync;
+      sync();
+    }
+    st.querySelectorAll('[data-open-section]').forEach(a => { a.onclick = e => { e.preventDefault(); S.openSettings(a.dataset.openSection); }; });
+    const toggleProvider = name => {
+      if (!name) return;
+      provOpen = provOpen === name ? null : name;
+      renderSettings();
     };
+    st.querySelectorAll('[data-prov-row]').forEach(row => {
+      row.onclick = (e) => {
+        if (e.target.closest('input,button,label')) return;
+        toggleProvider(row.dataset.provName || S.providers[parseInt(row.dataset.provRow, 10)]?.name);
+      };
+    });
+    st.querySelectorAll('[data-prov-manage]').forEach(btn => { btn.onclick = () => {
+      const name = btn.dataset.provName || S.providers[parseInt(btn.dataset.provManage, 10)]?.name;
+      toggleProvider(name);
+      const live = name ? st.querySelector('[data-key="prov-manage-' + CSS.escape(name) + '"]') : null;
+      if (live && document.activeElement !== live) live.focus();
+    }; });
+    st.querySelectorAll('[data-prov-commit]').forEach(btn => { btn.onclick = () => commitProvider(btn.dataset.provCommit); });
+    st.querySelectorAll('[data-prov-repair]').forEach(btn => { btn.onclick = () => brokenProviderAction('provider_repair', parseInt(btn.dataset.provRepair, 10), btn.dataset.provSha); });
+    st.querySelectorAll('[data-prov-remove-broken]').forEach(btn => { btn.onclick = () => brokenProviderAction('provider_remove_broken', parseInt(btn.dataset.provRemoveBroken, 10), btn.dataset.provSha); });
+    st.querySelectorAll('[data-prov-del]').forEach(btn => { btn.onclick = () => { provOpen = null; send({ type: 'provider_delete', provider: btn.dataset.provDel }); }; });
+    wireProviderSignIn(st);
+    st.querySelectorAll('[data-prov-cancel]').forEach(btn => { btn.onclick = () => {
+      const editor = btn.closest('[data-provider-editor]');
+      editorFields(editor).forEach(el => { edits.delete(fieldKey(el)); markClean(el); });
+      editor.remove();
+      provOpen = null; provKeyRefusal = null; renderSettings();
+    }; });
+    wireApp(st);
+    wireSpend(st);
+    const openNew = $('pv-open-new');
+    if (openNew) openNew.onclick = () => { provOpen = NEW_PROVIDER; renderSettings(); };
+
+    const provEl = $('cfg-provider');
+    if (provEl) {
+      const syncModel = clear => {
+        const p = providerForField(S.providers, provEl.value);
+        const model = $('cfg-model'), list = $('cfg-model-list');
+        if (!model || !list) return;
+        if (clear) model.value = '';
+        const hint = p && p.default_model ? 'Default: ' + p.default_model : 'Search or enter a model';
+        if (model.placeholder !== hint) model.placeholder = hint;
+        const options = providerModels(p).map(m => '<option value="' + esc(m) + '"></option>').join('');
+        morphHTML(list, options);
+        const refresh = model.parentNode.querySelector('[data-refresh-models]');
+        if (refresh) {
+          const target = p ? p.name : '';
+          if (refresh.dataset.refreshModels !== target) refresh.dataset.refreshModels = target;
+          if (refresh.hidden !== !p) refresh.hidden = !p;
+          const said = $('cfg-model-refresh-hint');
+          if (said && said.hidden !== !p) said.hidden = !p;
+          const asked = !!target && refreshing.has(target);
+          if (asked && !refresh.disabled) disableOwing(refresh);
+          else if (!asked && refresh.disabled) refresh.disabled = false;
+          const words = asked ? 'Asking…' : WMODEL.modelRefresh;
+          if (refresh.textContent !== words) refresh.textContent = words;
+        }
+      };
+      provEl.onchange = () => syncModel(true);
+      syncModel(false);
+    }
+    if (shown('backups')) wireBackups(st);
+    showDraftNotice(st);
+    focusAfter(st, had);
+    focusAskedField();
+    addressSection();
   });
-  st.querySelectorAll('[data-prov-manage]').forEach(btn => { btn.onclick = () => {
-    const i = btn.dataset.provManage;
-    toggleProvider(parseInt(i, 10));
-    document.querySelector('[data-prov-manage="' + i + '"]')?.focus();
-  }; });
-  st.querySelectorAll('[data-prov-commit]').forEach(btn => { btn.onclick = () => commitProvider(btn.dataset.provCommit); });
-  st.querySelectorAll('[data-prov-repair]').forEach(btn => { btn.onclick = () => brokenProviderAction('provider_repair', parseInt(btn.dataset.provRepair, 10), btn.dataset.provSha); });
-  st.querySelectorAll('[data-prov-remove-broken]').forEach(btn => { btn.onclick = () => brokenProviderAction('provider_remove_broken', parseInt(btn.dataset.provRemoveBroken, 10), btn.dataset.provSha); });
-  st.querySelectorAll('[data-prov-del]').forEach(btn => { btn.onclick = () => { provOpen = null; send({ type: 'provider_delete', provider: btn.dataset.provDel }); }; });
-  wireProviderSignIn(st);
-  st.querySelectorAll('[data-prov-cancel]').forEach(btn => { btn.onclick = () => {
-    const editor = btn.closest('[data-provider-editor]');
-    editorFields(editor).forEach(el => edits.delete(fieldKey(el)));
-    editor.remove();
-    provOpen = null; renderSettings();
-  }; });
-  wireApp(st);
-  wireSpend(st);
-  const openNew = $('pv-open-new');
-  if (openNew) openNew.onclick = () => { provOpen = NEW_PROVIDER; renderSettings(); };
-
-  const provEl = $('cfg-provider');
-  if (provEl) {
-    const syncModel = clear => {
-      const p = S.providers.find(x => x.name === provEl.value) || S.providers.find(x => x.default) || null;
-      const model = $('cfg-model'), list = $('cfg-model-list');
-      if (!model || !list) return;
-      if (clear) model.value = '';
-      const hint = p && p.default_model ? 'Default: ' + p.default_model : 'Search or enter a model';
-      if (model.placeholder !== hint) model.placeholder = hint;
-      const options = providerModels(p).map(m => '<option value="' + esc(m) + '"></option>').join('');
-      if (list.innerHTML !== options) list.innerHTML = options;
-      const refresh = model.parentNode.querySelector('[data-refresh-models]');
-      if (refresh) {
-        const target = p ? p.name : '';
-        if (refresh.dataset.refreshModels !== target) refresh.dataset.refreshModels = target;
-        if (refresh.hidden !== !p) refresh.hidden = !p;
-        const said = $('cfg-model-refresh-hint');
-        if (said && said.hidden !== !p) said.hidden = !p;
-        const asked = !!target && refreshing.has(target);
-        if (asked && !refresh.disabled) disableOwing(refresh);
-        else if (!asked && refresh.disabled) refresh.disabled = false;
-        const words = asked ? 'Asking…' : WMODEL.modelRefresh;
-        if (refresh.textContent !== words) refresh.textContent = words;
-      }
-    };
-    provEl.onchange = () => syncModel(true);
-    syncModel(false);
-  }
-  if (shown('sandbox')) wireSandboxCard(st);
-  if (shown('backups')) wireBackups(st);
-  if (shown('tools')) wireToolsCard(st);
-  showDraftNotice(st);
-  focusAfter(st, had);
-  addressSection();
 }
 export const cleanContacts = lines => lines.map(c => ({ ...contactLine(c), name: c.name.trim(), channel: c.channel.trim().toLowerCase(), address: c.address.trim() }));
 export function settingsConnectionLost() {

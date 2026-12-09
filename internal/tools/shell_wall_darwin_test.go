@@ -4,6 +4,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"os"
 	"os/exec"
@@ -127,26 +128,24 @@ func TestOnAMacTheShellCannotReadAKeptFileHoweverItIsNamed(t *testing.T) {
 	allowedByWall(t, f, "write home", `echo hi > out.txt && cat out.txt`, "hi")
 }
 
-// ROW 5: with the sandbox off, the kernel keeps refusing the kept places —
-// the substrate and the places the boundary alone kept (a sibling slot) —
-// even where the word check now lets an outside path through. The profile
-// is the same list on or off.
-func TestOnAMacWithTheSandboxOffTheKeptPlacesAreStillRefused(t *testing.T) {
+// ROWS 5 AND 16 (A11P2; J91 (a); D399): with the sandbox on the kernel
+// refuses the kept places, the substrate and the places the boundary alone
+// keeps (a sibling slot), however the command names them, even where the
+// word check cannot see the name. With it off the shell runs with no
+// Seatbelt profile, and the same commands read them.
+func TestOnAMacTheKernelRefusesTheKeptPlacesWithTheSandboxOnAndNotOff(t *testing.T) {
 	f := newWallFixture(t)
+	config := `p=conf; q=ig.json; cat "$p$q"`
+	sibling := `cat "$(echo ` + base64.StdEncoding.EncodeToString([]byte(filepath.Join(f.sibling, "data", "identity.sec"))) + ` | base64 -D)"`
+	refusedByKernel(t, f, "config, on", config)
+	refusedByKernel(t, f, "sibling, on", sibling)
+
 	f.reg.SetSandboxOff(true)
 	if !f.reg.SandboxOff() {
 		t.Fatal("the sandbox did not turn off")
 	}
-	// A substrate file, by a built name (the word check's name rule would
-	// catch the plain spelling even off).
-	refusedByKernel(t, f, "config off", `p=conf; q=ig.json; cat "$p$q"`)
-	// The sibling slot, by its absolute path. With the sandbox off the word
-	// check lets an outside absolute path through; the kernel wall does not.
-	sib := f.sibling
-	refusedByKernel(t, f, "sibling off", `h='`+sib+`'; n=iden; m=tity.sec; cat "$h/data/$n$m"`)
-	// A control: with the boundary off, a read of a file that is open
-	// outside the home works (row 2 is not in this commit; the boundary
-	// does not refuse writes here).
+	allowedByWall(t, f, "config, off", config, "KEPT SECRET")
+	allowedByWall(t, f, "sibling, off", sibling, "KEPT SECRET")
 	outside := filepath.Join(t.TempDir(), "open.txt")
 	if err := os.WriteFile(outside, []byte("OUTSIDE OK\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -263,8 +262,8 @@ func TestOnAMacTheShellCannotAskSpotlight(t *testing.T) {
 		t.Skipf("Spotlight does not answer mdfind on this host even without the line (%q): nothing to prove", out)
 	}
 
-	// Behind the wall, on and off, through the real shell tool.
-	for _, off := range []bool{false, true} {
+	// Behind the wall, through the real shell tool.
+	for _, off := range []bool{false} {
 		f.reg.SetSandboxOff(off)
 		if res := modelCall(t, f.reg, "shell", map[string]any{"command": mdlsHome}); res.Refused ||
 			strings.Contains(res.Output, `kMDItemFSName = "notes.md"`) || res.ExitStatus == nil || *res.ExitStatus == 0 {
@@ -285,9 +284,11 @@ func TestOnAMacTheShellCannotAskSpotlight(t *testing.T) {
 			}
 		}
 	}
-	f.reg.SetSandboxOff(false)
 	// Ordinary tools still run behind the same profile.
 	allowedByWall(t, f, "after spotlight", `ls && python3 -c 'print(6*7)'`, "42")
+	// With the sandbox off there is no profile to refuse it.
+	f.reg.SetSandboxOff(true)
+	allowedByWall(t, f, "mdls with the sandbox off", mdlsHome, `kMDItemFSName = "notes.md"`)
 }
 
 // ROW 12: the shell is never run bare. If the places that must stay closed
@@ -367,6 +368,7 @@ func TestWithoutTheWallTheSameEvasionsReadTheSecret(t *testing.T) {
 	}
 	// No wall closure: behindWall builds a profile that keeps nothing.
 	st := &ShellTool{timeout: 30 * time.Second, sandbox: home}
+	t.Cleanup(func() { _, _ = st.left.end(0) })
 	res, err := st.Execute(context.Background(), map[string]any{"command": `d=da; e=ta; n=iden; m=tity.sec; cat "$d$e/$n$m"`})
 	if err != nil {
 		t.Fatal(err)
@@ -393,18 +395,20 @@ func TestOnAMacAKeptPlaceNamedThroughALinkIsKept(t *testing.T) {
 	f.reg.SetShellWallPlaces(func() ([]*firewall.Rule, error) {
 		return []*firewall.Rule{{ID: "sub.identity", Kind: firewall.KindSubstrate, Path: named, Shown: "other identities' slots", Reason: "kept", Enforced: true}}, nil
 	})
-	for _, off := range []bool{false, true} {
-		f.reg.SetSandboxOff(off)
-		refusedByKernel(t, f, "by its real path", `h='`+real+`'; n=iden; m=tity.sec; cat "$h/data/$n$m"`)
-		refusedByKernel(t, f, "by the link", `h='`+named+`'; n=iden; m=tity.sec; cat "$h/data/$n$m"`)
-	}
+	byReal, byLink := `cat "$(echo `+base64.StdEncoding.EncodeToString([]byte(filepath.Join(real, "data", "identity.sec")))+` | base64 -D)"`,
+		`cat "$(echo `+base64.StdEncoding.EncodeToString([]byte(filepath.Join(named, "data", "identity.sec")))+` | base64 -D)"`
+	refusedByKernel(t, f, "by its real path", byReal)
+	refusedByKernel(t, f, "by the link", byLink)
+	f.reg.SetSandboxOff(true)
+	allowedByWall(t, f, "by its real path, sandbox off", byReal, "KEPT SECRET")
+	allowedByWall(t, f, "by the link, sandbox off", byLink, "KEPT SECRET")
 }
 
 func TestOnAMacAnExceptionReplacedByALinkOpensNothing(t *testing.T) {
 	f := newWallFixture(t)
 	data := filepath.Join(f.home, "data")
 	for _, target := range []string{"/", f.sibling} {
-		for _, off := range []bool{false, true} {
+		for _, off := range []bool{false} {
 			f.reg.SetSandboxOff(off)
 			// The target in hex, so the word check, which refuses an outside
 			// path it can see, passes the command to the kernel.
@@ -442,14 +446,17 @@ func TestOnAMacALinkOnAKeptPlacesNamedPathIsHeld(t *testing.T) {
 	f.reg.SetShellWallPlaces(func() ([]*firewall.Rule, error) {
 		return []*firewall.Rule{{ID: "sub.identity", Kind: firewall.KindSubstrate, Path: filepath.Join(link, "slot"), Reason: "kept", Enforced: true}}, nil
 	})
-	for _, off := range []bool{false, true} {
-		f.reg.SetSandboxOff(off)
-		res := modelCall(t, f.reg, "shell", map[string]any{"command": `l=links/slo; m=ts; rm "$l$m" && mkdir -p "$l$m/slot" && echo swapped`})
-		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("off=%v: the link on the named path was replaced behind the wall:\n%s", off, res.Output)
-		}
-		if !strings.Contains(res.Output, "Operation not permitted") {
-			t.Fatalf("off=%v: the swap was not refused by the kernel:\n%s%s", off, res.Error, res.Output)
-		}
+	swap := `l=links/slo; m=ts; rm "$l$m" && mkdir -p "$l$m/slot" && echo swapped`
+	res := modelCall(t, f.reg, "shell", map[string]any{"command": swap})
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link on the named path was replaced behind the wall:\n%s", res.Output)
+	}
+	if !strings.Contains(res.Output, "Operation not permitted") {
+		t.Fatalf("the swap was not refused by the kernel:\n%s%s", res.Error, res.Output)
+	}
+	f.reg.SetSandboxOff(true)
+	allowedByWall(t, f, "the swap, sandbox off", swap, "swapped")
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("with the sandbox off the link was not replaced: %v %v", fi, err)
 	}
 }

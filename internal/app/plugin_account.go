@@ -188,7 +188,7 @@ func releaseAccount(cfg *Config, id, handle string) {
 	cfg.Plugins.Grants = grants
 }
 
-func accountView(c *Config, ap *pluginhost.ActivePlugin, d pluginhost.SettingDecl, profiles string, contracts func() (map[string]oauth.Provider, error)) *dashboard.SettingAccountView {
+func accountView(c *Config, ap *pluginhost.ActivePlugin, d pluginhost.SettingDecl, effGrant broker.Grant, hasEffGrant bool, profiles string, contracts func() (map[string]oauth.Provider, error)) *dashboard.SettingAccountView {
 	v := &dashboard.SettingAccountView{}
 	hosts, err := accountHosts(ap)
 	if err != nil {
@@ -197,8 +197,8 @@ func accountView(c *Config, ap *pluginhost.ActivePlugin, d pluginhost.SettingDec
 	}
 	v.Hosts = hosts
 	current, _ := c.Plugins.Settings[ap.ID][d.Key].(string)
-	if g, ok := c.Plugins.Grants[ap.ID]; ok && current != "" {
-		v.Granted = slices.Contains(g.CredentialHandles, current) && containsAll(g.Hosts, hosts)
+	if hasEffGrant && current != "" {
+		v.Granted = slices.Contains(effGrant.CredentialHandles, current) && containsAll(effGrant.Hosts, hosts)
 	}
 	names := make([]string, 0, len(c.Plugins.AuthProfiles))
 	for name := range c.Plugins.AuthProfiles {

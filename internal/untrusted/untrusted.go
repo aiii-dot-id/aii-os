@@ -1,6 +1,7 @@
 package untrusted
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -48,6 +49,14 @@ func Scrub(s string) string { return scrub(s) }
 
 func Contains(s string) bool {
 	return strings.Contains(s, Open) || strings.Contains(s, Close)
+}
+
+func Quote(name string) string {
+	q := strconv.Quote(name)
+	if Contains(name) {
+		q = strings.ReplaceAll(q, "[", `\x5b`)
+	}
+	return q
 }
 
 func Cut(s string, chars int, mark string) string {

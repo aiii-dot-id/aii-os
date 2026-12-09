@@ -101,6 +101,7 @@ func accountApp(t *testing.T, configure func(*Config)) (*App, *Config) {
 	if len(app.plugins) != 4 {
 		t.Fatalf("the four plugins must be active: %d", len(app.plugins))
 	}
+	bindTestActiveGrants(t, app)
 	for _, edit := range []dashboard.AuthProfileEdit{
 		{Name: "google-mail", Provider: "google", ClientID: "cid", Services: map[string]string{"gmail": "read"}},
 		{Name: "google-mail2", Provider: "google", ClientID: "cid", Services: map[string]string{"gmail": "modify"}},

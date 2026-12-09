@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/llm"
+	"github.com/aiii-dot-id/aii-os/internal/oauth"
 )
 
 var (
@@ -90,13 +91,12 @@ func listModelsAt(ctx context.Context, dialect, path, show, token string, bearer
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 	}
-	if anthropic {
-		if req.Header.Get("anthropic-version") == "" {
-			req.Header.Set("anthropic-version", llm.DefaultAnthropicVersion)
-		}
-	}
 	for k, v := range extra {
 		req.Header.Set(k, v)
+	}
+
+	if anthropic && req.Header.Get("anthropic-version") == "" {
+		return nil, nil, &llm.HeaderNotConfiguredError{Header: "anthropic-version", Key: `the provider entry's headers["anthropic-version"] (or credential_options "header_anthropic-version")`}
 	}
 
 	resp, err := httpDiscoveryClient.Do(req)
@@ -387,7 +387,65 @@ func (a *App) llmBlockEnvFor(e providerEntry) string {
 func (a *App) discoverMetaForEntry(ctx context.Context, e providerEntry, apiKey string) ([]string, map[string]modelMeta, error) {
 	models, meta, err := a.discoverMetaAt(ctx, e, apiKey, "", "")
 	if err == nil && e.Credential == "" {
-		meta = askLocalWindows(ctx, e, providerAPIKey(e, apiKey, a.llmBlockEnvFor(e)), models, meta)
+		meta, err = askLocalWindows(ctx, e, providerAPIKey(e, apiKey, a.llmBlockEnvFor(e)), models, meta)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return models, meta, err
+}
+
+type discoveryCredentialSource interface {
+	Credential(ctx context.Context) (oauth.Credential, error)
+	Stale(ctx context.Context, gen uint64) error
+	DiscoveryQuery() map[string]string
+	BaseURL() string
+	Dialect() string
+}
+
+func discoverMetaWithCredential(ctx context.Context, e providerEntry, at, show string, src discoveryCredentialSource) ([]string, map[string]modelMeta, error) {
+	cr, err := src.Credential(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, notSignedIn(err))
+	}
+	if strings.TrimSpace(cr.Token) == "" {
+		return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, llm.ErrEmptyCredential)
+	}
+	if err := oauthUserAgentRefusal(e); err != nil {
+		return nil, nil, err
+	}
+	dialect, base, bearer, query := e.APIType, e.URL, true, src.DiscoveryQuery()
+	extra := overHeaders(entryHeaders(e), cr.Headers)
+	if b := src.BaseURL(); b != "" {
+		base = b
+	}
+	if d := src.Dialect(); d != "" {
+		dialect = d
+	}
+	if at != "" && !sameOrigin(at, base) {
+		return nil, nil, fmt.Errorf("%w: the capability list %s is not at %s, where this credential is sent", errCredentialUnavailable, at, base)
+	}
+	list := func(token string, headers map[string]string) ([]string, map[string]modelMeta, error) {
+		if at != "" {
+			return listModelsAt(ctx, dialect, at, show, token, bearer, headers)
+		}
+		return discoverModelsWith(ctx, dialect, base, token, bearer, headers, query)
+	}
+	gen := cr.Gen
+	models, meta, err := list(cr.Token, extra)
+	if errors.Is(err, errCredentialRejected) {
+
+		if serr := src.Stale(ctx, gen); serr != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, serr)
+		}
+		fresh, ferr := src.Credential(ctx)
+		if ferr != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, ferr)
+		}
+		if strings.TrimSpace(fresh.Token) == "" {
+			return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, llm.ErrEmptyCredential)
+		}
+		return list(fresh.Token, overHeaders(entryHeaders(e), fresh.Headers))
 	}
 	return models, meta, err
 }
@@ -400,9 +458,6 @@ func (a *App) discoverMetaAt(ctx context.Context, e providerEntry, apiKey, list,
 	if at != "" && !sameOrigin(at, e.URL) {
 		return nil, nil, fmt.Errorf("the capability list %s is not at the address of provider %q, %s", at, e.Name, e.URL)
 	}
-	apiKey = providerAPIKey(e, apiKey, a.llmBlockEnvFor(e))
-	dialect, base, bearer := e.APIType, e.URL, false
-	var extra, query map[string]string
 	if e.Credential != "" {
 
 		if err := credentialAddressRefusal(e); err != nil {
@@ -412,41 +467,15 @@ func (a *App) discoverMetaAt(ctx context.Context, e providerEntry, apiKey, list,
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, notSignedIn(err))
 		}
-		cr, err := src.Credential(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, notSignedIn(err))
-		}
-		apiKey, bearer, extra, query = cr.Token, true, cr.Headers, src.DiscoveryQuery()
-		if b := src.BaseURL(); b != "" {
-			base = b
-		}
-		if d := src.Dialect(); d != "" {
-			dialect = d
-		}
-		if at != "" && !sameOrigin(at, base) {
-			return nil, nil, fmt.Errorf("%w: the capability list %s is not at %s, where this credential is sent", errCredentialUnavailable, at, base)
-		}
-		list := func(token string, headers map[string]string) ([]string, map[string]modelMeta, error) {
-			if at != "" {
-				return listModelsAt(ctx, dialect, at, show, token, bearer, headers)
-			}
-			return discoverModelsWith(ctx, dialect, base, token, bearer, headers, query)
-		}
-		gen := cr.Gen
-		models, meta, err := list(apiKey, extra)
-		if errors.Is(err, errCredentialRejected) {
-
-			if serr := src.Stale(ctx, gen); serr != nil {
-				return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, serr)
-			}
-			fresh, ferr := src.Credential(ctx)
-			if ferr != nil {
-				return nil, nil, fmt.Errorf("%w: %w", errCredentialUnavailable, ferr)
-			}
-			return list(fresh.Token, fresh.Headers)
-		}
-		return models, meta, err
+		return discoverMetaWithCredential(ctx, e, at, show, src)
 	}
+	apiKey = providerAPIKey(e, apiKey, a.llmBlockEnvFor(e))
+	if err := llm.ValidateStaticAPIKey(e.Name, apiKey); err != nil {
+		return nil, nil, err
+	}
+	dialect, base, bearer := e.APIType, e.URL, false
+	var query map[string]string
+	extra := entryHeaders(e)
 	if at != "" {
 		return listModelsAt(ctx, dialect, at, show, apiKey, bearer, extra)
 	}
@@ -466,6 +495,9 @@ func (a *App) discoverForProvider(ctx context.Context, reg *providerRegistry, na
 				return nil, fmt.Errorf("%q is not a valid provider URL (http(s)://host[:port][/path])", baseURL)
 			}
 			if !sameOrigin(p.URL, baseURL) {
+				if err := llm.ValidateStaticAPIKey(p.Name, apiKey); err != nil {
+					return nil, err
+				}
 				models, _, err := discoverModelsWith(ctx, p.APIType, baseURL, apiKey, false, nil, nil)
 				return models, err
 			}
@@ -485,7 +517,7 @@ func (a *App) discoverForProvider(ctx context.Context, reg *providerRegistry, na
 			a.providers.runtime.mu.Unlock()
 			return mergeDistinct(p.Models, models), nil
 		}
-		if len(p.Models) > 0 {
+		if len(p.Models) > 0 && !errors.Is(err, llm.ErrInvalidAPIKey) {
 			return mergeDistinct(p.Models, nil), nil
 		}
 		return nil, err
@@ -522,4 +554,20 @@ func notSignedIn(err error) error {
 		return fmt.Errorf("%w: %w", errNotSignedIn, err)
 	}
 	return err
+}
+
+func overHeaders(base, over map[string]string) map[string]string {
+	out := maps.Clone(base)
+	if out == nil {
+		out = map[string]string{}
+	}
+	for k, v := range over {
+		for have := range out {
+			if strings.EqualFold(have, k) {
+				delete(out, have)
+			}
+		}
+		out[k] = v
+	}
+	return out
 }

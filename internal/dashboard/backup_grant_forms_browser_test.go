@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -17,12 +15,16 @@ import * as backup from './views/backups.js';
 import { assert, run } from './__harness.js';
 run(() => {
   const el = id => document.getElementById(id);
+  // What a person's act fires after the value changes: input for typing,
+  // change for a checkbox.
+  const type = (id,v) => { const e=el(id); e.value=v; e.dispatchEvent(new Event('input',{bubbles:true})); };
+  const tick = (id,on) => { const e=el(id); e.checked=on; e.dispatchEvent(new Event('change',{bubbles:true})); };
   S.view='settings'; S.identityExists=true; S.providersLoaded=true; S.config={llm:{}};
   const view = {enabled:true,backup_keep:8,secrets_ok:true,export_ok:true,snapshots:[]};
   backup.applyBackups({action:'status',view});
   renderSettings(); S.settingsSection('backups'); S.requestSettingsSection(); renderSettings();
-  el('bk-keep').value='14'; el('bk-enabled').checked=false;
-  el('bk-pass').value='fixture secret phrase'; el('bk-again').value='fixture secret phrase';
+  type('bk-keep','14'); tick('bk-enabled',false);
+  type('bk-pass','fixture secret phrase'); type('bk-again','fixture secret phrase');
   el('bk-pass').focus(); el('bk-pass').setSelectionRange(2,5);
   backup.applyBackups({action:'status',view:{...view,chain:'fresh readback'}});
   assert(el('bk-keep').value==='14' && !el('bk-enabled').checked,'backup readback discarded preferences');
@@ -32,7 +34,7 @@ run(() => {
   assert(el('settings-stack').textContent.includes('fresh readback'),'editor froze live status');
   el('bk-save').click(); const save=frames.filter(f=>f.type==='config_set').at(-1);
   assert(save.config['maintenance.backup_keep']===14 && save.config['maintenance.enabled']===false,'wrong preferences submitted');
-  el('bk-keep').value='21';
+  type('bk-keep','21');
   assert(!backup.acceptBackupPreferences('other-client'),'foreign reply consumed save');
   S.config.maintenance={enabled:false,backup_keep:14};
   assert(backup.acceptBackupPreferences(save.request_id),'matching save unclaimed');
@@ -41,7 +43,7 @@ run(() => {
   S.config.maintenance.backup_keep=21; backup.acceptBackupPreferences(next.request_id);
   backup.applyBackups({action:'status',view:{...view,backup_keep:30}});
   assert(el('bk-keep').value==='30','acknowledged draft hid later preferences');
-  el('bk-keep').value='33'; el('bk-save').click();
+  type('bk-keep','33'); el('bk-save').click();
   backup.rejectBackups(frames.at(-1).request_id,'fixture persistence refusal');
   assert(el('bk-keep').value==='33' && el('settings-stack').textContent.includes('fixture persistence refusal'),'refusal lost draft/result');
   el('bk-save').click(); backup.acceptBackupPreferences(frames.at(-1).request_id);
@@ -55,8 +57,8 @@ run(() => {
   assert(el('settings-stack').textContent.includes('whether it finished is unknown'),'disconnect hid uncertainty');
   const after=frames.length; backup.backupsReconnected();
   assert(frames.length===after+1 && frames.at(-1).backups.action==='status','reconnect must read status, never replay preferences');
-  el('bk-pass').value='navigation secret';
-  S.settingsSection('sandbox'); S.requestSettingsSection(); renderSettings(); S.settingsSection('backups'); S.requestSettingsSection(); renderSettings();
+  type('bk-pass','navigation secret');
+  S.settingsSection('substrate'); S.requestSettingsSection(); renderSettings(); S.settingsSection('backups'); S.requestSettingsSection(); renderSettings();
   assert(el('bk-pass').value==='' && el('bk-keep').value==='33','navigation retained secret or discarded preferences');
 });
 </script>`
@@ -64,42 +66,44 @@ run(() => {
 }
 
 func TestSandboxFormReadbackPreservesEdits(t *testing.T) {
-	page := substratePageMarkup + `<script type="module">
+	page := permissionsPageMarkup + `<script type="module">
 import { S } from './state.js';
-import { renderSettings } from './views/settings.js';
+import { renderPlugins } from './views/plugins.js';
 import { frames, setConnected } from './ws.js';
 import * as sandbox from './sandbox.js';
 import { assert, run } from './__harness.js';
 run(() => {
-  S.view='settings'; S.identityExists=true; S.providersLoaded=true; S.config={llm:{}};
+  S.view='plugins'; S.identityExists=true; S.providersLoaded=true; S.config=` + permissionsPageConfigJS + `; S.tools=[];
   S.sandbox={root:'/identity',extra_roots:['/existing']};
-  renderSettings(); S.settingsSection('sandbox'); S.requestSettingsSection(); renderSettings();
-  const input=document.getElementById('sbx-add'); input.value='/my/project'; input.focus(); input.setSelectionRange(3,7);
-  S.sandbox={root:'/identity',extra_roots:['/existing','/another-client']}; renderSettings();
+  renderPlugins();
+  // What a person's typing fires after the value changes.
+  const typed=v=>{input.value=v;input.dispatchEvent(new Event('input',{bubbles:true}));};
+  const input=document.getElementById('sbx-add'); typed('/my/project'); input.focus(); input.setSelectionRange(3,7);
+  S.sandbox={root:'/identity',extra_roots:['/existing','/another-client']}; renderPlugins();
   assert(document.getElementById('sbx-add').value==='/my/project','sandbox readback discarded root draft');
   assert(document.activeElement===input && input.selectionStart===3,'sandbox readback lost focus/caret');
-  assert(document.getElementById('settings-stack').textContent.includes('/another-client'),'draft hid current grants');
+  assert(document.getElementById('plugins-stack').textContent.includes('/another-client'),'draft hid current grants');
   const el=id=>document.getElementById(id);
   el('sbx-grant').click(); const added=frames.at(-1);
   assert(added.type==='sandbox_add' && added.root==='/my/project' && !('roots' in added),'A GRANT SENT THE PAGE\'S OWN LIST: an older page puts back a root another page removed');
   assert(el('sbx-grant').disabled,'pending grant not disabled');
-  input.value='/newer/project';
+  typed('/newer/project');
   assert(!sandbox.acceptSandbox('another-client'),'foreign grant reply accepted');
-  S.sandbox.extra_roots=S.sandbox.extra_roots.concat([added.root]); assert(sandbox.acceptSandbox(added.request_id),'grant reply not claimed'); renderSettings();
+  S.sandbox.extra_roots=S.sandbox.extra_roots.concat([added.root]); assert(sandbox.acceptSandbox(added.request_id),'grant reply not claimed'); renderPlugins();
   assert(input.value==='/newer/project','older grant erased newer input');
   el('sbx-grant').click(); const newer=frames.at(-1); S.sandbox.extra_roots=S.sandbox.extra_roots.concat([newer.root]);
-  sandbox.acceptSandbox(newer.request_id); renderSettings();
+  sandbox.acceptSandbox(newer.request_id); renderPlugins();
   assert(input.value==='','confirmed grant input not cleared');
-  input.value='/refused'; el('sbx-grant').click(); sandbox.rejectSandbox(frames.at(-1).request_id,'fixture root refusal');
-  assert(input.value==='/refused' && el('settings-stack').textContent.includes('fixture root refusal'),'refusal lost input/reason');
+  typed('/refused'); el('sbx-grant').click(); sandbox.rejectSandbox(frames.at(-1).request_id,'fixture root refusal');
+  assert(input.value==='/refused' && el('plugins-stack').textContent.includes('fixture root refusal'),'refusal lost input/reason');
   el('sbx-grant').click(); const lost=frames.at(-1); sandbox.sandboxConnectionLost();
   assert(!sandbox.acceptSandbox(lost.request_id) && input.value==='/refused','late reply erased lost-socket draft');
-  assert(el('settings-stack').textContent.includes('completion is unknown'),'lost grant hid uncertainty');
+  assert(el('plugins-stack').textContent.includes('completion is unknown'),'lost grant hid uncertainty');
   setConnected(false); const before=frames.length; el('sbx-grant').click();
   assert(frames.length===before && !el('sbx-grant').disabled && input.value==='/refused','offline grant stuck or lost draft');
   setConnected(true); document.querySelector('[data-rmroot]').click(); const removed=frames.at(-1);
   assert(removed.type==='sandbox_remove' && removed.root==='/existing' && !('roots' in removed),'a removal did not name the one root it removes');
-  sandbox.acceptSandbox(removed.request_id); renderSettings();
+  sandbox.acceptSandbox(removed.request_id); renderPlugins();
   assert(input.value==='/refused','removal consumed unrelated add draft');
 });
 </script>`
@@ -131,7 +135,7 @@ run(() => {
  const made=create();
  backup.applyBackups({action:'escrow_create',file_b64:btoa('sealed')},'foreign');
  assert(downloads===0 && backup.backupsHolding().busy==='escrow_create','foreign reply ended create');
- nav('sandbox'); nav('backups');
+ nav('substrate'); nav('backups');
  backup.applyBackups({action:'escrow_create',file_b64:btoa('sealed')},made.request_id);
  assert(downloads===0 && !backup.backupsHolding().holding && !el('bk-pass').value,'abandoned reply revived escrow');
  setConnected(false);create();
@@ -185,10 +189,11 @@ run(() => {
 }
 
 func TestBackupAndSandboxFormsUseSocketRepliesAndDisconnect(t *testing.T) {
-	page := substratePageMarkup + `<script type="module">
+	page := permissionsPageMarkup + `<script type="module">
 import { S } from './state.js';
 import { connect } from './ws.js';
 import { renderSettings } from './views/settings.js';
+import { renderPlugins } from './views/plugins.js';
 import { assert, run } from './__harness.js';
 ` + offerSettingsJS + `run(() => {
  const sockets=[];
@@ -198,17 +203,21 @@ import { assert, run } from './__harness.js';
    send(bytes){this.frames.push(JSON.parse(bytes));}
    recv(frame){this.onmessage({data:JSON.stringify(frame)});}
  };
- S.view='settings';S.identityExists=true;S.providersLoaded=true;S.config={llm:{}};
+ S.view='settings';S.identityExists=true;S.providersLoaded=true;S.config=` + permissionsPageConfigJS + `;S.tools=[];
  connect();const socket=sockets.at(-1);socket.readyState=1;socket.onopen();
- const el=id=>document.getElementById(id), nav=name => { S.settingsSection(name); S.requestSettingsSection(); renderSettings(); };
+ const el=id=>document.getElementById(id), nav=name => { S.view='settings'; S.settingsSection(name); S.requestSettingsSection(); renderSettings(); };
+ const folders=() => { S.view='plugins'; renderPlugins(); };
  const last=()=>socket.frames.at(-1);
+ // What a person's typing fires after the value changes.
+ const type=(id,v)=>{el(id).value=v;el(id).dispatchEvent(new Event('input',{bubbles:true}));};
  renderSettings();nav('backups');
  const view={enabled:true,backup_keep:8,secrets_ok:true,export_ok:true,snapshots:[]};
  socket.recv({type:'backups',backups:{action:'status',view}});
- el('bk-keep').value='20';el('bk-save').click();const save=last();
- socket.recv({type:'config',request_id:'foreign',config:{llm:{},maintenance:{enabled:true,backup_keep:20}}});
+ type('bk-keep','20');el('bk-save').click();const save=last();
+ // A configuration the host sends has its plugins: Plugins and permissions draws from it.
+ socket.recv({type:'config',request_id:'foreign',config:{llm:{},plugins:{autoload:'T1',catalog:[],catalog_url:'',auth_profiles:[],providers:[],installed:[]},maintenance:{enabled:true,backup_keep:20}}});
  assert(el('bk-save').disabled,'unrelated config cleared pending preferences');
- socket.recv({type:'config',request_id:save.request_id,config:{llm:{},maintenance:{enabled:true,backup_keep:20}}});
+ socket.recv({type:'config',request_id:save.request_id,config:{llm:{},plugins:{autoload:'T1',catalog:[],catalog_url:'',auth_profiles:[],providers:[],installed:[]},maintenance:{enabled:true,backup_keep:20}}});
  assert(!el('bk-save').disabled && document.querySelector('[data-said="keep"]')?.textContent==='Saved.','socket config reply not routed');
  el('bk-take').click();const take=last();
  socket.recv({type:'backups',request_id:'foreign',backups:{action:'take',view}});
@@ -218,38 +227,26 @@ import { assert, run } from './__harness.js';
  el('bk-take').click();const taken=last();
  socket.recv({type:'backups',request_id:taken.request_id,backups:{action:'take',view}});
  assert(!el('bk-take').disabled && el('settings-stack').textContent.includes('taken and proved'),'socket action receipt not routed');
- el('bk-keep').value='25';el('bk-save').click();const prefs=last();
+ type('bk-keep','25');el('bk-save').click();const prefs=last();
  socket.recv({type:'error',request_id:prefs.request_id,message:'fixture config refused'});
  assert(!el('bk-save').disabled && el('bk-keep').value==='25','socket preference refusal not routed');
- nav('sandbox');socket.recv({type:'sandbox',sandbox:{root:'/home',extra_roots:[]}});
- el('sbx-add').value='/project';el('sbx-grant').click();const grant=last();
+ folders();socket.recv({type:'sandbox',sandbox:{root:'/home',extra_roots:[]}});
+ type('sbx-add','/project');el('sbx-grant').click();const grant=last();
  socket.recv({type:'sandbox',request_id:'foreign',sandbox:{root:'/home',extra_roots:['/foreign']}});
  assert(el('sbx-grant').disabled && el('sbx-add').value==='/project','foreign sandbox reply consumed grant');
  socket.recv({type:'sandbox',request_id:grant.request_id,sandbox:{root:'/home',extra_roots:['/project']}});
  assert(!el('sbx-grant').disabled && el('sbx-add').value==='','socket sandbox receipt not routed');
- el('sbx-add').value='/refused';el('sbx-grant').click();const refuse=last();
+ type('sbx-add','/refused');el('sbx-grant').click();const refuse=last();
  socket.recv({type:'error',request_id:refuse.request_id,message:'fixture grant refused'});
- assert(!el('sbx-grant').disabled && el('settings-stack').textContent.includes('fixture grant refused'),'sandbox error not routed');
- el('sbx-grant').click();nav('backups');el('bk-save').click();el('bk-pass').value='disconnect secret';
+ assert(!el('sbx-grant').disabled && el('plugins-stack').textContent.includes('fixture grant refused'),'sandbox error not routed');
+ el('sbx-grant').click();nav('backups');el('bk-save').click();type('bk-pass','disconnect secret');
  const before=socket.frames.length;socket.readyState=3;socket.onclose();
  assert(el('bk-pass').value==='' && !el('bk-save').disabled && el('bk-keep').value==='25','socket loss did not retire backups');
- nav('sandbox');assert(!el('sbx-grant').disabled && el('sbx-add').value==='/refused','socket loss did not retire grant');
+ folders();assert(!el('sbx-grant').disabled && el('sbx-add').value==='/refused','socket loss did not retire grant');
  assert(socket.frames.length===before,'socket loss replayed action');
 });
 </script>`
-	ws, err := staticFS.ReadFile("static/ws.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	modules := wsPageModules(ws, []byte(`export const S={providers:[]};`))
-	for _, file := range []string{"views/settings.js", "util.js"} {
-		data, err := staticFS.ReadFile("static/" + file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		modules["/"+file] = data
-	}
-	runPageInEngines(t, page, modules)
+	runPageInEngines(t, page, permissionsPageModules(t))
 }
 
 func TestBackupFormsKeepClientLocalDrafts(t *testing.T) {
@@ -269,10 +266,12 @@ run(async()=>{
  const a=await open(), b=await open();
  assert(a.contentWindow.client && b.contentWindow.client,'client fixtures not ready');
  const input=f=>f.contentDocument.getElementById('bk-keep');
- input(a).value='14';input(b).value='21';
+ // What a person's typing fires after the value changes, in that client's own window.
+ const typed=(f,e,v)=>{e.value=v;e.dispatchEvent(new f.contentWindow.Event('input',{bubbles:true}));};
+ typed(a,input(a),'14');typed(b,input(b),'21');
  a.contentWindow.client.read(30);b.contentWindow.client.read(30);
  assert(input(a).value==='14' && input(b).value==='21','shared readback consumed independent client drafts');
- a.contentDocument.getElementById('bk-pass').value='only client A knows';
+ typed(a,a.contentDocument.getElementById('bk-pass'),'only client A knows');
  a.contentWindow.client.read(31);b.contentWindow.client.read(31);
  assert(a.contentDocument.getElementById('bk-pass').value==='only client A knows' && b.contentDocument.getElementById('bk-pass').value==='','passphrase crossed clients');
 });
@@ -295,10 +294,18 @@ run(async ()=>{
  const el=id=>document.getElementById(id);
  // Settings is fetched when first opened (step 21) and draws once it is in.
  await until(()=>el('bk-pass'),3000);
- el('bk-pass').value='router secret';el('bk-again').value='router secret';el('bk-keep').value='19';
+ // What a person's typing fires after the value changes.
+ const type=(id,v)=>{el(id).value=v;el(id).dispatchEvent(new Event('input',{bubbles:true}));};
+ type('bk-pass','router secret');type('bk-again','router secret');type('bk-keep','19');
  const old=el('bk-pass');go('chat');
  assert(old.value==='' && !backupsHolding().holding,'router retained secret in hidden Settings DOM');
- go('settings');await until(()=>el('bk-pass')!==old,3000);
+ // The return's redraw is known by a host value it must show: a status
+ // read while Settings is hidden is not drawn until Settings is shown again.
+ applyBackups({action:'status',view:{enabled:true,backup_keep:8,secrets_ok:true,export_ok:true,snapshots:[],chain:'back again'}});
+ assert(!el('settings-stack').textContent.includes('back again'),'hidden Settings drew a status: the wait for the return below would prove nothing');
+ // DROPPED: until(()=>el('bk-pass')!==old) — the return now morphs Settings in place and keeps the same node; the secret check above (old.value==='') already covers the hidden DOM.
+ go('settings');await until(()=>el('settings-stack').textContent.includes('back again'),3000);
+ assert(el('settings-stack').textContent.includes('back again'),'the return to Settings did not redraw it with the host\'s latest status');
  assert(el('bk-pass').value==='' && el('bk-keep').value==='19','return revived secret or lost preferences');
 });
 </script>`

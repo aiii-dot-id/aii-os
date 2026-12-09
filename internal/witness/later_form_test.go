@@ -68,7 +68,7 @@ func TestAReceiptInALaterVersionsFormIsNeitherKeptNorMinted(t *testing.T) {
 		t.Fatalf("the file beside the ledger was not kept as it was, or a head was minted (%d)", len(recordHeads(t, lg)))
 	}
 
-	err = a.standsUnder(NewHeadVerifier(nil), r)
+	err = a.standsUnder(NewHeadVerifier(nil), r, nil)
 	var no *cannotStand
 	if !errors.Is(err, ErrLaterReceiptForm) || errors.As(err, &no) {
 		t.Fatalf("the head rule must refuse a receipt in a later version's form, and not as its own refusal: %v", err)

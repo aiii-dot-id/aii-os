@@ -469,7 +469,7 @@ func (s *Store) PromptIdentity() (PromptIdentity, error) {
 	if err != nil {
 		return PromptIdentity{}, err
 	}
-	priorities, err := s.activePrioritiesLocked()
+	priorities, pausedPriorities, err := s.priorityGroupsLocked()
 	if err != nil {
 		return PromptIdentity{}, err
 	}
@@ -482,6 +482,6 @@ func (s *Store) PromptIdentity() (PromptIdentity, error) {
 		AboutOperator:    about.Beliefs,
 		CharterMaxTokens: s.CharterMaxTokens(),
 		Ring2:            ring2, Ring2EvidenceChars: int(s.ring2EvidenceChars.Load()),
-		SelfModel: selfModel, Priorities: priorities,
+		SelfModel: selfModel, Priorities: priorities, PausedPriorities: pausedPriorities,
 	}, nil
 }

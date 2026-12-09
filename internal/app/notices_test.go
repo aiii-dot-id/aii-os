@@ -683,7 +683,8 @@ func TestAConfirmCardNeverRidesTheRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.proposeAct(pluginhost.ActProposal{Plugin: "org.example.telegram", Tool: "send", Operation: "send",
-		Summary: "send the draft", Effects: "write.external", Args: map[string]any{"body": "draft"}}); err != nil {
+		Summary: "send the draft", Effects: "write.external", Args: map[string]any{"body": "draft"},
+		Owner: a.activePlugin("org.example.telegram"), Subject: pluginhost.StandingSubject{PackageHash: "sha256:telegram-test"}}); err != nil {
 		t.Fatal(err)
 	}
 	srv.PushTransient("safe_1", "SAFE: the record is frozen")

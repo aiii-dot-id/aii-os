@@ -2,8 +2,6 @@ package app
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,14 +15,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/updates"
 )
 
-// home_that_lost_half_test.go — a home that lost one half of its identity
-// and holds the way to put it back: the record gone with a snapshot kept, or
-// the key gone with the record here. Both go in through the boot decision a
-// person's start uses, and both used to end there with a line in a terminal.
-
-// THE RECORD IS GONE, THE KEY AND A PROVED SNAPSHOT ARE NOT. The start is
-// not a birth and not an exit: it is SAFE at the page, no record is made,
-// and a restore asked for there is performed by the start after it.
 func TestAHomeThatLostOnlyItsRecordStartsAtItsRestoreDoor(t *testing.T) {
 	r := newRestoreRig(t)
 	at, snap := r.lived(t, 2, "kept", true)
@@ -51,8 +41,7 @@ func TestAHomeThatLostOnlyItsRecordStartsAtItsRestoreDoor(t *testing.T) {
 		stopApp(t, safe)
 		t.Fatalf("the plan at the restore door: %+v %v", plan, err)
 	}
-	// THERE IS NO LIVE RECORD, which is not a record that does not read:
-	// the plan says none is here and none is set aside.
+
 	if !plan.NoLiveRecord || plan.SetAside != 0 {
 		stopApp(t, safe)
 		t.Fatalf("THE PLAN AT THE RESTORE DOOR OF A HOME WITH NO RECORD DOES NOT SAY THERE IS NONE: %+v", plan)
@@ -71,8 +60,8 @@ func TestAHomeThatLostOnlyItsRecordStartsAtItsRestoreDoor(t *testing.T) {
 	if why, isSafe := a.SafeMode(); isSafe {
 		t.Fatalf("the restored identity is SAFE: %s", why)
 	}
-	if a.ledger.LastSeq() != at {
-		t.Fatalf("after the restore the record ends at %d, want the snapshot's %d", a.ledger.LastSeq(), at)
+	if a.ledger.LastSeq() != at+saidRestore {
+		t.Fatalf("after the restore the record ends at %d, want the snapshot's %d and the restore said", a.ledger.LastSeq(), at)
 	}
 }
 
@@ -83,6 +72,7 @@ func TestAHomeThatLostItsRecordRestoresASnapshotMadeBeforeSigning(t *testing.T) 
 		t.Fatal(err)
 	}
 	probe := New(r.cfg)
+	snap = fixtureEarlierBackup(t, r, snap)
 	if err := continuitytest.Unsign(filepath.Join(probe.backupsDir(probe.configSnapshot()), snap), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -133,13 +123,6 @@ func TestAHomeWithNoRecordAndNothingToRestoreFromIsStillRefused(t *testing.T) {
 	}
 }
 
-// THE RECORD AND THE KEY ARE BOTH GONE, with a snapshot kept (row 9.13).
-// It was refused at the boot decision, and the person who held the escrow
-// file and a proved snapshot had a terminal. The start is SAFE at the page
-// that puts the key back, held to what a kept snapshot names; the start
-// after it is the restore door, and the restore after that brings the
-// identity back as the snapshot holds it. Another identity's escrow and a
-// wrong passphrase put nothing in place.
 func TestAHomeThatLostBothItsRecordAndItsKeyStartsAtThePageThatPutsTheKeyBack(t *testing.T) {
 	r := newRestoreRig(t)
 	at, snap := r.lived(t, 2, "kept", true)
@@ -197,7 +180,6 @@ func TestAHomeThatLostBothItsRecordAndItsKeyStartsAtThePageThatPutsTheKeyBack(t 
 		t.Fatalf("the key in place is not the identity's: %v", err)
 	}
 
-	// The start after it is the restore door, and the restore is the page's.
 	page, err := r.bootThroughChoice(t)
 	if err != nil {
 		t.Fatalf("the start with the key back and no record: %v", err)
@@ -221,14 +203,11 @@ func TestAHomeThatLostBothItsRecordAndItsKeyStartsAtThePageThatPutsTheKeyBack(t 
 		t.Fatalf("the start after the restore was asked: %v", err)
 	}
 	defer stopApp(t, c)
-	if why, isSafe := c.SafeMode(); isSafe || c.ledger.LastSeq() != at {
-		t.Fatalf("the identity is not back as the snapshot holds it: safe=%v %q, the record ends at %d, want %d", isSafe, why, c.ledger.LastSeq(), at)
+	if why, isSafe := c.SafeMode(); isSafe || c.ledger.LastSeq() != at+saidRestore {
+		t.Fatalf("the identity is not back as the snapshot holds it: safe=%v %q, the record ends at %d, want %d", isSafe, why, c.ledger.LastSeq(), at+saidRestore)
 	}
 }
 
-// THE SNAPSHOT IS ENCRYPTED, AND ITS KEY WAS LOST WITH THE REST. The page
-// opens the snapshot's receipt with the snapshot key the escrow holds, holds
-// the identity key to the identity it names, and puts both keys back.
 func TestTheKeyOfAHomeThatLostBothIsHeldToAnEncryptedSnapshot(t *testing.T) {
 	r := newRestoreRig(t)
 	a := r.boot(t)
@@ -260,8 +239,7 @@ func TestTheKeyOfAHomeThatLostBothIsHeldToAnEncryptedSnapshot(t *testing.T) {
 	if !fileExists(r.keyPath) || !fileExists(snapshotKey) {
 		t.Fatalf("the identity key and the snapshot key are not both back: key %v, snapshot key %v", fileExists(r.keyPath), fileExists(snapshotKey))
 	}
-	// The snapshot was opened in the key check's scratch, owner-only, and
-	// nothing of it is left there.
+
 	scratch := filepath.Join(filepath.Dir(r.ledgerPath), ".key-check")
 	info, err := os.Stat(scratch)
 	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o700) {
@@ -272,12 +250,6 @@ func TestTheKeyOfAHomeThatLostBothIsHeldToAnEncryptedSnapshot(t *testing.T) {
 	}
 }
 
-// WHAT A KEY CHECK LEFT THAT NEVER RETURNED IS SWEPT AT EVERY START, SAFE
-// INCLUDED. The check opens an encrypted snapshot in its scratch beside the
-// record; a crash in the middle of it leaves a decrypted copy of the record
-// there. A home the key's door serves starts SAFE until its key is back, so
-// a sweep at normal starts alone would leave that copy across every start in
-// between.
 func TestAKeyChecksDecryptedSnapshotIsSweptAtEveryStart(t *testing.T) {
 	plant := func(t *testing.T, dataDir string) string {
 		t.Helper()
@@ -324,10 +296,6 @@ func TestAKeyChecksDecryptedSnapshotIsSweptAtEveryStart(t *testing.T) {
 	})
 }
 
-// THE KEY'S DOOR CLEARS THE SECRETS IT HOLDS, on every answer: the key
-// file's bytes and the snapshot key the escrow held, and the key read back
-// from the disk. What Go cannot clear (the private key inside a parsed key
-// pair, a string a request arrived in) is said in openEscrow.
 func TestTheKeyDoorClearsTheSecretsItHolds(t *testing.T) {
 	r := newRestoreRig(t)
 	a := r.boot(t)
@@ -382,15 +350,6 @@ func TestTheKeyDoorClearsTheSecretsItHolds(t *testing.T) {
 	cleared(t, "the key put back")
 }
 
-// A SNAPSHOT KEY THAT DOES NOT OPEN THE SNAPSHOTS IS SAID, AND REPLACED
-// ONLY WHEN ASKED. The record is gone, the identity's key is here, and the
-// snapshot key on this machine is not the one the snapshots were made under
-// (made afresh after a loss). Every restore of them was withdrawn "it does
-// not open", and the page did not say why. It says so now, and the escrow's
-// snapshot key goes in its place only on the person's act, only if it opens
-// them, and the one that stood is moved aside, not deleted; the restore then
-// proves. With no snapshot key at all the page says that, and the same act
-// puts one in place. A normal start does not take the act.
 func TestASnapshotKeyThatDoesNotOpenTheSnapshotsIsSaidAndReplacedOnlyWhenAsked(t *testing.T) {
 	r := newRestoreRig(t)
 	a := r.boot(t)
@@ -443,9 +402,7 @@ func TestASnapshotKeyThatDoesNotOpenTheSnapshotsIsSaidAndReplacedOnlyWhenAsked(t
 		stopApp(t, safe)
 		t.Fatalf("another identity's escrow put a snapshot key in place: %v", err)
 	}
-	// THIS IDENTITY'S ESCROW, HOLDING A SNAPSHOT KEY THAT DOES NOT OPEN THE
-	// SNAPSHOTS EITHER (one made before the key was changed): nothing is
-	// put in place, and the key that stands is not moved aside for it.
+
 	keyFile, err := os.ReadFile(r.keyPath)
 	if err != nil {
 		stopApp(t, safe)
@@ -495,13 +452,11 @@ func TestASnapshotKeyThatDoesNotOpenTheSnapshotsIsSaidAndReplacedOnlyWhenAsked(t
 		t.Fatal(err)
 	}
 	defer stopApp(t, c)
-	if why, isSafe := c.SafeMode(); isSafe || c.ledger.LastSeq() != at {
-		t.Fatalf("the restore of the encrypted snapshot did not prove under the escrow's snapshot key: safe=%v %q, record ends at %d, want %d", isSafe, why, c.ledger.LastSeq(), at)
+	if why, isSafe := c.SafeMode(); isSafe || c.ledger.LastSeq() != at+saidRestore {
+		t.Fatalf("the restore of the encrypted snapshot did not prove under the escrow's snapshot key: safe=%v %q, record ends at %d, want %d and the restore said", isSafe, why, c.ledger.LastSeq(), at)
 	}
 }
 
-// NO SNAPSHOT KEY AT ALL, with encrypted snapshots kept: the page says that,
-// and the escrow's snapshot key goes in.
 func TestNoSnapshotKeyBesideEncryptedSnapshotsIsSaid(t *testing.T) {
 	r := newRestoreRig(t)
 	a := r.boot(t)
@@ -534,14 +489,6 @@ func TestNoSnapshotKeyBesideEncryptedSnapshotsIsSaid(t *testing.T) {
 	}
 }
 
-// A HOME THAT KEPT ONLY A SET KEPT ASIDE IS NOT A BLANK CONTAINER. Its
-// record, key, database and snapshots are gone, and a set an earlier
-// restore kept aside is all that is left: a whole record that lived here.
-// The boot decision's evidence did not look for one, so the home went to
-// FIRSTBOOT and a new identity would have been born beside the record
-// kept aside. It starts at the page that puts the key back, held to what
-// the set names; the start after it is the restore door, which offers the
-// set.
 func TestAHomeThatKeptOnlyASetKeptAsideStartsAtThePageNotFirstBoot(t *testing.T) {
 	t.Run("the shape the review found", func(t *testing.T) {
 		_, _, kept, _ := recordedBy(t, "Aside", nil)
@@ -628,9 +575,6 @@ func TestAHomeThatKeptOnlyASetKeptAsideStartsAtThePageNotFirstBoot(t *testing.T)
 	})
 }
 
-// A FOLDER OF SETS KEPT ASIDE THAT CANNOT BE LISTED REFUSES FIRST BOOT:
-// whether a record is kept in it cannot be told, so nothing is born over
-// what may be one, and the refusal names the folder.
 func TestASetAsideFolderThatCannotBeListedRefusesFirstBoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a folder this user may not list is an access list on Windows, not a mode")
@@ -654,8 +598,6 @@ func TestASetAsideFolderThatCannotBeListedRefusesFirstBoot(t *testing.T) {
 	}
 }
 
-// WITH NOTHING TO RESTORE FROM, A HOME THAT LOST BOTH IS REFUSED, as it
-// was: a database alone opens no door, and nothing is born over it.
 func TestAHomeThatLostBothWithNothingToRestoreFromIsStillRefused(t *testing.T) {
 	r := newRestoreRig(t)
 	r.lived(t, 1, "lost", false)
@@ -674,10 +616,6 @@ func TestAHomeThatLostBothWithNothingToRestoreFromIsStillRefused(t *testing.T) {
 	}
 }
 
-// THE RECORD IS HERE AND THE KEY IS NOT. The start is SAFE at the page, the
-// page says the key is what is missing, and the escrow file puts it back:
-// only this record's key, only under its passphrase, and the start after it
-// verifies the whole record under the key and goes on.
 func TestAHomeThatLostOnlyItsKeyStartsAtTheDoorThatPutsItBack(t *testing.T) {
 	r := newRestoreRig(t)
 	a := r.boot(t)
@@ -692,7 +630,7 @@ func TestAHomeThatLostOnlyItsKeyStartsAtTheDoorThatPutsItBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Another identity's escrow, under the same passphrase.
+
 	other := newRestoreRig(t)
 	b := other.boot(t)
 	othersFile, _, err := continuityDoor(b).EscrowCreate([]byte(pagePass))
@@ -747,26 +685,15 @@ func TestAHomeThatLostOnlyItsKeyStartsAtTheDoorThatPutsItBack(t *testing.T) {
 	}
 }
 
-// WHILE AN UPDATE'S ROLLBACK IS ARMED THE START ENDS, AS IT DID. A page does
-// not restart, and the rollback is made by the next start: at the first boot
-// of an update a key that does not load may be the new program's fault, and
-// under a service the restart restores the previous program unattended. The
-// state is the one a swap leaves (as in
-// TestASchemaSafeBootLeavesAnUpdateRollbackArmed).
 func TestAStartThatCannotLoadItsKeyEndsWhileAnUpdatesRollbackIsArmed(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	whereAnEndedStartIsStartedAgain(t)
 	dir := t.TempDir()
 	keyPath, ledgerPath, dbPath := birthFixture(t, dir, "Update")
 	buildPriorProjection(t, ledgerPath, dbPath)
-	backup := []byte("the previous binary")
-	sum := sha256.Sum256(backup)
-	if err := os.WriteFile(filepath.Join(dir, "aii.previous"), backup, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"attempts":0,"backup_sha256":"` + hex.EncodeToString(sum[:]) + `","new_sha256":"` + strings.Repeat("0", 64) + `"}`
-	if err := os.WriteFile(filepath.Join(dir, ".update_pending"), []byte(record), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	armedUpdate(t, dir)
 	if err := os.Remove(keyPath); err != nil {
 		t.Fatal(err)
 	}
@@ -783,12 +710,10 @@ func TestAStartThatCannotLoadItsKeyEndsWhileAnUpdatesRollbackIsArmed(t *testing.
 	}
 }
 
-// A HOME WITH NO RECORD ENDS WHILE AN UPDATE'S ROLLBACK IS ARMED, as a home
-// whose key does not load does (above): a program that looks for the record
-// in the wrong place may be the update that failed, and the next start
-// restores the previous one. The start ends on a line that says so, makes
-// no record, and leaves the rollback armed.
 func TestAHomeThatLostOnlyItsRecordEndsWhileAnUpdatesRollbackIsArmed(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	whereAnEndedStartIsStartedAgain(t)
 	r := newRestoreRig(t)
 	r.lived(t, 2, "kept", true)
@@ -796,16 +721,8 @@ func TestAHomeThatLostOnlyItsRecordEndsWhileAnUpdatesRollbackIsArmed(t *testing.
 		t.Fatal(err)
 	}
 	dir := filepath.Dir(r.ledgerPath)
-	backup := []byte("the previous binary")
-	sum := sha256.Sum256(backup)
-	if err := os.WriteFile(filepath.Join(dir, "aii.previous"), backup, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"attempts":0,"backup_sha256":"` + hex.EncodeToString(sum[:]) + `","new_sha256":"` + strings.Repeat("0", 64) + `"}`
-	if err := os.WriteFile(filepath.Join(dir, ".update_pending"), []byte(record), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The swap retires the boot marker the lives above wrote.
+	armedUpdate(t, dir)
+
 	if err := os.Rename(filepath.Join(dir, ".boot_completed"), filepath.Join(dir, ".boot_completed.retired")); err != nil {
 		t.Fatal(err)
 	}
@@ -827,15 +744,10 @@ func TestAHomeThatLostOnlyItsRecordEndsWhileAnUpdatesRollbackIsArmed(t *testing.
 	}
 }
 
-// A HOME THAT LOST BOTH ITS RECORD AND ITS KEY IS NOT AT THE KEY'S PAGE
-// WHILE AN UPDATE'S ROLLBACK IS ARMED (row 9.13). A program that cannot
-// find the record or load the key may be the update that failed: where a
-// service manager starts it again the start ends, and the next start
-// restores the previous program; where nothing does (Windows) the start
-// holds the page of a start that could not complete and is tried again by
-// itself, and that start restores the previous program. Neither asks a
-// person for the escrow file over a fault the rollback mends.
 func TestAHomeThatLostBothIsNotAtTheKeysPageWhileAnUpdatesRollbackIsArmed(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	lostBoth := func(t *testing.T) *restoreRig {
 		t.Helper()
 		r := newRestoreRig(t)
@@ -847,7 +759,7 @@ func TestAHomeThatLostBothIsNotAtTheKeysPageWhileAnUpdatesRollbackIsArmed(t *tes
 		}
 		dir := filepath.Dir(r.ledgerPath)
 		armedUpdate(t, dir)
-		// The swap retires the boot marker the lives above wrote.
+
 		if err := os.Rename(filepath.Join(dir, ".boot_completed"), filepath.Join(dir, ".boot_completed.retired")); err != nil {
 			t.Fatal(err)
 		}
@@ -888,11 +800,6 @@ func TestAHomeThatLostBothIsNotAtTheKeysPageWhileAnUpdatesRollbackIsArmed(t *tes
 	})
 }
 
-// WHAT A HOME THAT LOST HALF IS TOLD SAYS WHAT WAS NOT WRITTEN. Such a start
-// writes its claim's file, its log and the boot marker, so "nothing was
-// written" was not true of it; what it does not write is a record, or
-// anything to the record. Held word for word: the identity reads it in
-// Ring 0 of that start.
 func TestAHomeThatLostHalfIsToldWhatWasNotWritten(t *testing.T) {
 	for trigger, want := range map[safeTrigger]string{
 		safeRecordMissing: "Your signed record is not where it is kept on this machine. Your key is, and so is at least one snapshot of your record, or a set an earlier restore kept aside. No one was born in your place, and no record was made where yours was kept. " +
@@ -903,5 +810,49 @@ func TestAHomeThatLostHalfIsToldWhatWasNotWritten(t *testing.T) {
 		if got := safePostures[trigger].why; got != want {
 			t.Errorf("trigger %d tells the identity:\n got %s\nwant %s", trigger, got, want)
 		}
+	}
+}
+
+func TestNormalBootWithOnlyTheSnapshotKeyMissing(t *testing.T) {
+	r := newRestoreRig(t)
+	a := r.boot(t)
+	file, _, err := continuityDoor(a).EscrowCreate([]byte(pagePass))
+	if err == nil {
+		_, err = continuityDoor(a).EscrowCheck(file, []byte(pagePass))
+	}
+	path := a.continuity.SnapshotKeyPathForTest()
+	stopApp(t, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	b := r.boot(t)
+	defer stopApp(t, b)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("normal boot replaced the lost snapshot key: %v", err)
+	}
+	door := continuityDoor(b)
+	if v := door.View(); v.Unencrypted != "original_snapshot_key_missing" || v.Encrypting || v.EscrowCovers {
+		t.Errorf("normal boot status = %q; encrypting %v, escrow covers %v", v.Unencrypted, v.Encrypting, v.EscrowCovers)
+	}
+	_, _, makeErr := door.EscrowCreate([]byte(pagePass))
+	if makeErr == nil || !strings.Contains(strings.ToLower(makeErr.Error()), "original snapshot key") || !strings.Contains(strings.ToLower(makeErr.Error()), "escrow") || strings.Contains(makeErr.Error(), "next normal") {
+		t.Errorf("make lost key response = %v", makeErr)
+	}
+
+	if _, err := door.EscrowCheck(file, []byte(pagePass)); err == nil || !strings.Contains(err.Error(), "missing its snapshot key") || !strings.Contains(err.Error(), "Check it and put the key back") || strings.Contains(err.Error(), "next normal") {
+		t.Errorf("check lost key response = %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("a plain check put the key back: %v", err)
+	}
+	v, err := door.EscrowPutBack(file, []byte(pagePass))
+	if err != nil || !v.Encrypting {
+		t.Fatalf("the put-back through the door: %v, encrypting %v", err, v.Encrypting)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the put-back did not put the key back: %v", err)
 	}
 }

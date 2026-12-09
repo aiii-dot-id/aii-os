@@ -533,10 +533,13 @@ func (l *Ledger) SealedSeq() uint64 {
 }
 
 func (l *Ledger) Seal(head uint64) (retErr error) {
+	if err := l.frozenErr("seal"); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.frozenReason != "" {
-		return fmt.Errorf("seal refused — %w (%s): %s", ErrFrozen, l.frozenName(), l.frozenReason)
+	if err := l.frozenErr("seal"); err != nil {
+		return err
 	}
 	if l.dirLock == nil {
 		return os.ErrClosed

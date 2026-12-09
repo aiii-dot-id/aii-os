@@ -1,9 +1,18 @@
 package tools
 
-import "context"
+import (
+	"context"
+	"os"
+)
 
 type GrepTool struct {
 	deny func(ctx context.Context, path string) bool
+
+	held func(ctx context.Context, path string, file os.FileInfo, by *os.File) error
+
+	walkDir func(ctx context.Context, by *os.File, parent os.FileInfo) error
+
+	window func(at, path string)
 }
 
 func (t *GrepTool) Name() string { return "grep" }

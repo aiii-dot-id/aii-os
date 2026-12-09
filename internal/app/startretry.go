@@ -92,6 +92,28 @@ func anyErrno(err error, is func(syscall.Errno) bool) bool {
 	return false
 }
 
+func onlyFailedReads(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := err.(syscall.Errno); ok {
+		return true
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() []error }:
+		errs := u.Unwrap()
+		for _, e := range errs {
+			if !onlyFailedReads(e) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	case interface{ Unwrap() error }:
+		return onlyFailedReads(u.Unwrap())
+	}
+	return false
+}
+
 func (a *App) planStartRetry(rollback bool) (said string, arm func()) {
 	next, limit := a.startAttempt+1, a.startRetryLimit()
 	restores := ""
@@ -116,9 +138,10 @@ func (a *App) planStartRetry(rollback bool) (said string, arm func()) {
 	}
 	return said, func() {
 		a.startRetryTimer = startRetryAfter(delay, func() {
-			os.Setenv(startRetryEnv, strconv.Itoa(next))
-			logsink.Info("boot.decision", "a start held at its page by a cause that may pass with time is tried again (retry %d of %d)", next, limit)
-			a.Restart()
+			a.restartBySelf("a page's retry of a cause that may pass with time", func() {
+				os.Setenv(startRetryEnv, strconv.Itoa(next))
+				logsink.Info("boot.decision", "a start held at its page by a cause that may pass with time is tried again (retry %d of %d)", next, limit)
+			})
 		})
 	}
 }

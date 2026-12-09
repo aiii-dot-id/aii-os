@@ -153,6 +153,7 @@ func (a *App) wireCognitive(bgCtx context.Context, anchorer *witness.Anchorer, d
 	a.timeFac.StartHeartbeat(a.pulseSource)
 
 	if cfg.Witness.URL != "" {
+		a.askAboutRestore(anchorer)
 		a.timeFac.Every("witness", 30*time.Second, func() { a.witnessPass(bgCtx, anchorer) })
 	}
 
@@ -169,6 +170,55 @@ func (a *App) wireCognitive(bgCtx context.Context, anchorer *witness.Anchorer, d
 	return nil
 }
 
+func (a *App) askAboutRestore(anchorer *witness.Anchorer) {
+	asked, about, met := a.restoreAsk.snapshot()
+	switch asked {
+	case restoreWaits, restoreUnanswered:
+	case restoreWitnessSide:
+
+		anchorer.CarryWitnessSide(met)
+		return
+	case restoreUnread:
+		said := "This identity's record of its last restore could not be read, so the witness was not asked whether it holds a newer record than this one. The identity is running. If the witness later finds that this record is older than what it has recorded, the identity stops in SAFE."
+		if _, err := a.store.AddOutboxNoticeOnce("restore_witness_unread", "operator", "", said, nil); err != nil {
+			logsink.Warn("witness.error", "the operator's notice that the restore's record does not read could not be written: %v", err)
+		}
+
+		a.restoreAsk.setRetry(func() bool {
+			r, ok, err := a.store.LastRestore()
+			if err != nil {
+				return false
+			}
+			if ok && r.AsksTheWitness() {
+				a.restoreAsk.record(restoreUnanswered, r, nil)
+				a.armRestoreAsk(anchorer, restoreUnanswered, r)
+			}
+			return true
+		})
+		return
+	default:
+		return
+	}
+	a.armRestoreAsk(anchorer, asked, about)
+}
+
+func (a *App) armRestoreAsk(anchorer *witness.Anchorer, asked restoreAnswer, r store.Restore) {
+	at := r.At
+	anchorer.AskAboutRestore(witness.RestoredAsk{Seq: r.ThroughSeq, Hash: r.ThroughHash, Asked: asked == restoreWaits, Answered: func() {
+		if err := a.store.RestoreWitnessAnswered(at); err != nil {
+			logsink.Warn("witness.error", "the witness confirmed the restore, and that could not be kept: the next start asks again: %v", err)
+		}
+	}})
+	if asked != restoreUnanswered {
+		return
+	}
+	id := fmt.Sprintf("restore_witness_unanswered_%d", at.UnixMilli())
+	said := "This identity was restored from a backup, and the witness has not confirmed it yet. The identity is running, and it keeps asking. If the witness later finds that the backup is older than what it has recorded, the identity stops in SAFE, and what it lived until then may be lost."
+	if _, err := a.store.AddOutboxNoticeOnce(id, "operator", "", said, nil); err != nil {
+		logsink.Warn("witness.error", "the operator's notice that the witness has not confirmed the restore could not be written: %v", err)
+	}
+}
+
 func (a *App) witnessPass(ctx context.Context, anchorer *witness.Anchorer) {
 	if ctx.Err() != nil {
 		return
@@ -176,6 +226,8 @@ func (a *App) witnessPass(ctx context.Context, anchorer *witness.Anchorer) {
 	if a.currentMode() == ModeSafe {
 		return
 	}
+
+	anchoringHeld := a.restoreAsk.tryRetry()
 	st, err := a.witnessProbe.Status()
 	if err != nil {
 		a.witnessAttempt(err)
@@ -187,6 +239,10 @@ func (a *App) witnessPass(ctx context.Context, anchorer *witness.Anchorer) {
 		return
 	}
 	a.witnessAttempt(nil)
+	if anchoringHeld {
+		logsink.Warn("witness.decision", "anchoring is held: the record of this identity's last restore does not read, so the witness is not sent a bookmark until the restore's own entry can be asked about")
+		return
+	}
 	if err := anchorer.AnchorPass(ctx, st); err != nil {
 		logsink.Warn("witness.error", "anchor failed (health OK): %v", err)
 	}
@@ -216,10 +272,10 @@ func (a *App) armFacilityAlarms(cfg Config) error {
 			cfg.Agency.RhythmSeconds, rhythmSpacing(cfg), selfModelEvery, reviewEvery, brief)
 	}
 
-	a.continuity.EnsureSnapshotKey(continuitySettingsOf(cfg))
-	a.continuity.SweepSnapshotDebrisAtBoot(continuitySettingsOf(cfg))
+	a.continuity.EnsureSnapshotKey(a.claimedContinuitySettings(cfg))
+	a.continuity.SweepSnapshotDebrisAtBoot(a.claimedContinuitySettings(cfg))
 
-	a.continuity.SignKeptSnapshotsAtStart(continuitySettingsOf(cfg))
+	a.continuity.SignKeptSnapshotsAtStart(a.claimedContinuitySettings(cfg))
 
 	if err := continuity.ArmMaintenanceAlarm(a.timeFac, time.Now()); err != nil {
 		return fmt.Errorf("arm maintenance: %w", err)
@@ -292,6 +348,11 @@ func cognitionValue(cfg Config, key string) int {
 }
 
 func (a *App) applyCognition(cfg Config) {
+	briefChanged := a.applyCognitionMemory(cfg)
+	a.applyCognitionAlarms(cfg, briefChanged)
+}
+
+func (a *App) applyCognitionMemory(cfg Config) bool {
 
 	if a.updateChecker != nil {
 		a.updateChecker.Rearm()
@@ -304,7 +365,7 @@ func (a *App) applyCognition(cfg Config) {
 	}
 	set := a.cognition.rhythm.Load()
 	if set == nil {
-		return
+		return false
 	}
 
 	cfg.Prompt.PulseIntervalSeconds = set.pulseSeconds
@@ -312,18 +373,25 @@ func (a *App) applyCognition(cfg Config) {
 	set.consolidate.Reconfigure(consolidateConfig(cfg))
 	set.selfModel.Reconfigure(selfModelConfig(cfg))
 	set.rhythm.SetSpacing(rhythmSpacing(cfg))
-	if a.timeFac == nil {
+	if set.brief != nil {
+
+		return set.brief.Reconfigure(briefConfig(cfg))
+	}
+	return false
+}
+
+func (a *App) applyCognitionAlarms(cfg Config, briefChanged bool) {
+	set := a.cognition.rhythm.Load()
+	if set == nil || a.timeFac == nil {
 		return
 	}
+	cfg.Prompt.PulseIntervalSeconds = set.pulseSeconds
 	if _, _, err := a.armReflection(cfg); err != nil {
 		logsink.Warn("rhythm.refusal", "reflective cadences not re-armed; they keep their cadence until the next boot: %v", err)
 	}
-	if set.brief != nil {
-
-		if set.brief.Reconfigure(briefConfig(cfg)) {
-			if _, err := a.armBrief(); err != nil {
-				logsink.Warn("rhythm.refusal", "the morning brief's alarm not re-armed: %v", err)
-			}
+	if briefChanged {
+		if _, err := a.armBrief(); err != nil {
+			logsink.Warn("rhythm.refusal", "the morning brief's alarm not re-armed: %v", err)
 		}
 	}
 }

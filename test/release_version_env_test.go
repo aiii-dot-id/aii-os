@@ -13,7 +13,7 @@ import (
 // A PACKAGE IS NAMED FOR THE VERSION ITS BINARIES REPORT (T45). The
 // binaries carry the VERSION file compiled in; no build stamps one. So a
 // VERSION in the environment that disagrees with the file would name a
-// candidate, a .deb, a .dmg or a setup .exe for one version while every
+// candidate, a.deb, a.dmg or a setup.exe for one version while every
 // binary inside says another — and the updater would offer that release
 // again on every check. Each script refuses it before it builds or
 // writes anything, and accepts an agreeing value or none.
@@ -50,9 +50,9 @@ func TestThePackagersRefuseAVersionTheFileDoesNotSay(t *testing.T) {
 		for _, s := range scripts {
 			write(filepath.Join(root, "packaging", s.path), readPackaging(t, strings.Split(s.path, "/")...), 0o755)
 		}
-		// The step every installer script sources for the third-party
-		// licences: beside them here as it is in the tree.
+		// The helpers every packager script sources: beside them here as they are in the tree.
 		write(filepath.Join(root, "packaging", "third-party-licenses.sh"), readPackaging(t, "third-party-licenses.sh"), 0o644)
+		write(filepath.Join(root, "packaging", "vcs-mode.sh"), readPackaging(t, "vcs-mode.sh"), 0o644)
 		write(filepath.Join(root, "VERSION"), "9.9.9\n", 0o644)
 		write(filepath.Join(root, "LICENSE"), "license\n", 0o644)
 		goStub = filepath.Join(t.TempDir(), "go")

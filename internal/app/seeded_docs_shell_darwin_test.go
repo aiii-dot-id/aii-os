@@ -125,6 +125,12 @@ func TestOnAMacTheSeededDocsAreTheIdentitysThroughTheWalledShell(t *testing.T) {
 		before := read(config)
 		for _, spelled := range []string{`"config/$p$q"`, `"$h/config/$p$q"`} {
 			at := "p=conf; q=ig.json; h=" + quoted(home) + "; "
+			if mode == "off" {
+				if out := works("the configuration, off", at+"cat "+spelled); !strings.Contains(out, `"llm"`) {
+					t.Fatalf("with the sandbox off the configuration is read:\n%s", out)
+				}
+				continue
+			}
 			refused("the configuration, "+mode, at+"cat "+spelled)
 			refused("an append to the configuration, "+mode, at+"printf x >> "+spelled)
 			refused("sed -i on the configuration, "+mode, at+"sed -i '' 's/a/b/' "+spelled)

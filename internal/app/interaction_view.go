@@ -201,6 +201,7 @@ func observedOutcome(obs conversation.Observation) interaction.Outcome {
 func (a *App) wireInteractionHooks(h *dashboard.WSHandler) {
 	h.Interactions = pageReader{a}
 	h.Thinking = a.thinkingOfTurn
+	h.ReceiptSpend = a.receiptSpend
 	h.HeardSpeech = a.heardSpeechPage
 }
 

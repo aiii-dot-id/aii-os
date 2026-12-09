@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -26,10 +24,15 @@ run(() => {
   assert(ta, 'focus textarea missing');
   assert(ta.value === 'the saved focus', 'textarea did not seed from manifest: ' + ta.value);
 
+  // The operator types. Focus the textarea and change its value, with the
+  // input event typing fires (projects.js captures the draft there).
   ta.focus();
   ta.value = 'a focus note typed mid-wor';
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
   assert(document.activeElement === ta, 'textarea is not focused — guard reads this');
 
+  // A broadcast re-render — the ws.js projects case calls renderProjects
+  // on every payload. The redraw morphs in place and must keep the draft.
   renderProjects();
 
   const after = document.getElementById('focus-edit');
@@ -37,6 +40,7 @@ run(() => {
   assert(after.value === 'a focus note typed mid-wor',
     'BROADCAST ATE THE DRAFT: value is "' + after.value + '" — the render clobbered a live edit');
 
+  // The draft survives a full re-render (e.g. tab switch away and back).
   after.blur();
   S.projTab = 'files';
   renderProjects();
@@ -56,6 +60,7 @@ func TestFocusDraftSurvivesBroadcast(t *testing.T) {
 	}
 	stub := "export const S = { view: '', projects: [], activeProject: null, viewedProject: null, projTab: '', identityExists: false, pendingCreate: null, pendingFocusSave: null, focusDraft: null, projectsPrimed: false };"
 	util := "export const $ = id => document.getElementById(id); export const esc = value => String(value ?? ''); export const hueOf = id => 200;"
+
 	wsStub := "export const send = () => ''; export const query = () => '';"
 	appStub := "export const go = () => {};"
 	runPageInEngines(t, focusDraftPage, map[string][]byte{

@@ -4,6 +4,7 @@ package machine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,6 +136,58 @@ func TestTheLinkChecksWhoServesItBeforeSpeaking(t *testing.T) {
 	if _, err := Register(ctx, dir, slot, kp, filepath.Join(filepath.Dir(self), "not-the-service.exe"), time.Second); err == nil || !strings.Contains(err.Error(), "not served by this account's machine service") {
 		t.Fatalf("a client expecting another program must refuse the server before speaking: %v", err)
 	}
+
+	// Registration read errors: Client.ServerImage must
+	// refuse before dialing on read error, run verifyPipeServer against a
+	// known image, and allow the intentional unregistered ("", nil) fallback.
+	waitState := func(c *Client, pred func(Snapshot) bool, desc string) Snapshot {
+		t.Helper()
+		end := time.Now().Add(5 * time.Second)
+		for time.Now().Before(end) {
+			if s := c.Snapshot(); pred(s) {
+				return s
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("client never satisfied %s: %+v", desc, c.Snapshot())
+		return Snapshot{}
+	}
+	runCase := func(name string, serverImage func() (string, error), check func(*testing.T, *Client)) {
+		t.Run(name, func(t *testing.T) {
+			c := NewClient(ClientOptions{Dir: dir, Slot: slot, Key: kp, PollEvery: 50 * time.Millisecond, ServerImage: serverImage})
+			cCtx, cCancel := context.WithCancel(context.Background())
+			cDone := make(chan struct{})
+			go func() { defer close(cDone); c.Run(cCtx) }()
+			t.Cleanup(func() { cCancel(); <-cDone })
+			check(t, c)
+		})
+	}
+	runCase("registration read error refuses before dial", func() (string, error) {
+		return "", errors.New("registry read error")
+	}, func(t *testing.T, c *Client) {
+		s := waitState(c, func(s Snapshot) bool { return s.State == StateDown && s.Error != "" }, "StateDown with read error")
+		if !strings.Contains(s.Error, "registry read error") {
+			t.Fatalf("expected registration read error, got %+v", s)
+		}
+	})
+	runCase("known wrong image refused by verifyPipeServer", func() (string, error) {
+		return filepath.Join(filepath.Dir(self), "not-the-service.exe"), nil
+	}, func(t *testing.T, c *Client) {
+		s := waitState(c, func(s Snapshot) bool { return s.State == StateDown && s.Error != "" }, "StateDown with verifyPipeServer refusal")
+		if !strings.Contains(s.Error, "not served by this account's machine service") {
+			t.Fatalf("expected verifyPipeServer refusal, got %+v", s)
+		}
+	})
+	runCase("known matching image links", func() (string, error) {
+		return self, nil
+	}, func(t *testing.T, c *Client) {
+		waitState(c, func(s Snapshot) bool { return s.State == StateLinked }, "StateLinked with matching image")
+	})
+	runCase("intentional unregistered fallback links", func() (string, error) {
+		return "", nil
+	}, func(t *testing.T, c *Client) {
+		waitState(c, func(s Snapshot) bool { return s.State == StateLinked }, "StateLinked on unregistered fallback")
+	})
 }
 
 func TestAClientThatLeftBeforeAcceptDoesNotStopTheLink(t *testing.T) {

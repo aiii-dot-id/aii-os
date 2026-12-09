@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+
+	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
 
 var localWindowRoutes = []struct {
@@ -17,13 +19,13 @@ var localWindowRoutes = []struct {
 	{"/api/ps", readOllamaRunning},
 }
 
-func askLocalWindows(ctx context.Context, e providerEntry, token string, models []string, meta map[string]modelMeta) map[string]modelMeta {
+func askLocalWindows(ctx context.Context, e providerEntry, token string, models []string, meta map[string]modelMeta) (map[string]modelMeta, error) {
 	if !e.Local || len(models) == 0 {
-		return meta
+		return meta, nil
 	}
 	u, err := url.Parse(e.URL)
 	if err != nil || u.Host == "" {
-		return meta
+		return meta, nil
 	}
 	origin := u.Scheme + "://" + u.Host
 	missing := func() bool {
@@ -38,7 +40,10 @@ func askLocalWindows(ctx context.Context, e providerEntry, token string, models 
 		if !missing() {
 			break
 		}
-		body := localRoute(ctx, origin+route.path, token)
+		body, err := localRoute(ctx, e.Name, origin+route.path, token)
+		if err != nil {
+			return meta, err
+		}
 		if body == nil {
 			continue
 		}
@@ -54,27 +59,30 @@ func askLocalWindows(ctx context.Context, e providerEntry, token string, models 
 			meta[model] = row
 		}
 	}
-	return meta
+	return meta, nil
 }
 
-func localRoute(ctx context.Context, address, token string) []byte {
+func localRoute(ctx context.Context, entry, address, token string) ([]byte, error) {
+	if err := llm.ValidateStaticAPIKey(entry, token); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := httpDiscoveryClient.Do(req)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes+1))
 	if err != nil || resp.StatusCode != http.StatusOK || len(body) > maxModelListBytes {
-		return nil
+		return nil, nil
 	}
-	return body
+	return body, nil
 }
 
 func readLlamaCppProps(body []byte, models []string) map[string]int {

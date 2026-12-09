@@ -28,7 +28,7 @@ func TestChatReceiptFollowsActualAppAdmissionAndRecording(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer func() { a.bgCancel(); a.bgWG.Wait() }()
+			defer stopAppBackground(t, a)
 			if path == "safe" {
 				a.engine.SetSafeMode("fixture")
 			}

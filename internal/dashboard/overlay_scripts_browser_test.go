@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -69,7 +67,7 @@ report(document.documentElement.dataset.inline ? 'FAIL: an inline script ran' : 
 
 func workerRig(t *testing.T, s *Server, open bool, driver string) {
 	t.Helper()
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		t.Skip("no browser engine available")
 	}
@@ -106,7 +104,7 @@ func workerRig(t *testing.T, s *Server, open bool, driver string) {
 					return
 				}
 				if earlier.Load() {
-					r.Header.Del("Service-Worker") // the build before: the file it names
+					r.Header.Del("Service-Worker")
 				}
 				if r.URL.Path == "/" && r.Header.Get("Service-Worker") == "" {
 					rec := httptest.NewRecorder()
@@ -269,7 +267,7 @@ func TestInABrowserTheOperatorApprovesAScriptOnTheCard(t *testing.T) {
 	}
 	const token = "a-token-of-honest-length-for-this-test-0123456789"
 	const v1 = "document.documentElement.dataset.custom = 'v1';\n"
-	engines := resolveEngines()
+	engines := resolveEngines(t)
 	if len(engines) == 0 {
 		t.Skip("no browser engine available")
 	}

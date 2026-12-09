@@ -84,6 +84,11 @@ func (a *App) identityEvidence() (string, error) {
 	note("ledger", filepath.Join("data", "ledger.jsonl"))
 	note("signing key", filepath.Join("data", "identity.sec"))
 	note("projection db", filepath.Join("data", "aii.db"))
+	if work, err := continuity.PrivateSnapshotEvidence(continuitySettingsOf(cfg).PrivateDataDir); err != nil {
+		unknown = errors.Join(unknown, err)
+	} else {
+		note("snapshot working copy", work)
+	}
 	for _, dir := range []string{a.backupsDir(cfg), filepath.Join("data", continuity.BackupsDirName)} {
 		backup, err := aBackupFile(dir)
 		if err != nil {

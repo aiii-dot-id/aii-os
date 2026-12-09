@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 // so an overlaid script cannot make a background request to another origin.

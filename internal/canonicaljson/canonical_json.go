@@ -15,6 +15,18 @@ import (
 
 var ErrCanonicalJSONInvalid = errors.New("canonical JSON invalid")
 
+var ErrDuplicateMember = errors.New("duplicate object key")
+
+type duplicateMemberError struct{ depth int }
+
+func (e *duplicateMemberError) Error() string {
+	return fmt.Sprintf("%v: duplicate object key at depth %d", ErrCanonicalJSONInvalid, e.depth)
+}
+
+func (e *duplicateMemberError) Is(target error) bool {
+	return target == ErrDuplicateMember || target == ErrCanonicalJSONInvalid
+}
+
 type canonicalNumber string
 
 func CanonicalizeV1(input []byte) ([]byte, error) {
@@ -28,15 +40,16 @@ func CanonicalizeV1(input []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(input))
 	dec.UseNumber()
 
-	value, err := parseCanonicalJSONValue(dec)
+	value, err := parseCanonicalJSONValue(dec, 0)
 	if err != nil {
 		return nil, err
 	}
-	if tok, err := dec.Token(); err != io.EOF {
+	if _, err := dec.Token(); err != io.EOF {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrCanonicalJSONInvalid, err)
 		}
-		return nil, fmt.Errorf("%w: extra JSON token after document: %v", ErrCanonicalJSONInvalid, tok)
+
+		return nil, fmt.Errorf("%w: extra JSON token after document", ErrCanonicalJSONInvalid)
 	}
 
 	var out bytes.Buffer
@@ -55,7 +68,7 @@ func CanonicalizeV1SHA256(input []byte) (string, error) {
 	return "sha256:" + hex.EncodeToString(digest[:]), nil
 }
 
-func parseCanonicalJSONValue(dec *json.Decoder) (any, error) {
+func parseCanonicalJSONValue(dec *json.Decoder, depth int) (any, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCanonicalJSONInvalid, err)
@@ -73,12 +86,12 @@ func parseCanonicalJSONValue(dec *json.Decoder) (any, error) {
 				}
 				key, ok := keyTok.(string)
 				if !ok {
-					return nil, fmt.Errorf("%w: object key is not string: %v", ErrCanonicalJSONInvalid, keyTok)
+					return nil, fmt.Errorf("%w: object key is not string", ErrCanonicalJSONInvalid)
 				}
 				if _, exists := obj[key]; exists {
-					return nil, fmt.Errorf("%w: duplicate object key %q", ErrCanonicalJSONInvalid, key)
+					return nil, &duplicateMemberError{depth: depth + 1}
 				}
-				value, err := parseCanonicalJSONValue(dec)
+				value, err := parseCanonicalJSONValue(dec, depth+1)
 				if err != nil {
 					return nil, err
 				}
@@ -95,7 +108,7 @@ func parseCanonicalJSONValue(dec *json.Decoder) (any, error) {
 		case '[':
 			var array []any
 			for dec.More() {
-				value, err := parseCanonicalJSONValue(dec)
+				value, err := parseCanonicalJSONValue(dec, depth+1)
 				if err != nil {
 					return nil, err
 				}
@@ -124,7 +137,7 @@ func parseCanonicalJSONValue(dec *json.Decoder) (any, error) {
 	case json.Number:
 		s := v.String()
 		if !canonicalJSONNumber(s) {
-			return nil, fmt.Errorf("%w: non-canonical number %q", ErrCanonicalJSONInvalid, s)
+			return nil, fmt.Errorf("%w: non-canonical number at depth %d", ErrCanonicalJSONInvalid, depth)
 		}
 		return canonicalNumber(s), nil
 	default:

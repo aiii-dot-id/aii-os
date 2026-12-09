@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -18,13 +16,17 @@ run(() => {
   renderSettings();
   S.settingsSection('providers'); S.requestSettingsSection(); renderSettings();
   document.querySelector('[data-prov-row="0"]').click();
-  const button = () => document.querySelector('#settings-stack [data-prov-signin]');
+  const button = () => document.querySelector('#settings-stack [data-prov-signin]:not([data-prov-signin-other])');
+  const other = () => document.querySelector('#settings-stack [data-prov-signin-other]');
   const stack = () => document.querySelector('#settings-stack').textContent;
   assert(!button(), 'a valid adopted token still offers sign-in');
+  assert(other() && other().textContent === 'Use a different account', 'a valid adopted token offers no way to another account');
+  assert(other().dataset.provSignin === claude.name, 'the way to another account does not start this provider\'s sign-in: ' + other().dataset.provSignin);
+  assert(!/eyJ|sk-/.test(document.querySelector('#settings-stack').innerHTML), 'something token-shaped reached the page');
   assert(stack().includes('usable to 2099-01-01 00:00:00 UTC'), 'a valid token is not announced by the editor: ' + stack().slice(0, 300));
   claude.credential_info = { kind: 'claude-code', plan: 'max', expires_at: '2026-01-01T00:00:00Z', expired: true };
   renderSettings();
-  assert(button(), 'an expired token does not offer sign-in');
+  assert(button() && !other(), 'an expired token does not offer sign-in, or offers both');
   claude.credential_info = { kind: 'claude-code', error: 'no credential file' };
   renderSettings();
   assert(button(), 'an unreadable or missing token does not offer sign-in');
@@ -49,14 +51,14 @@ run(() => {
   claude.credential_info = { kind: 'claude-code', plan: 'max', expires_at: '2099-01-01T00:00:00Z' };
   claude.signin = { status: 'failed' };
   renderSettings();
-  assert(!button() && stack().includes('Sign-in failed.'), 'a failed sign-in beside a valid token lost its notice or offered the button: ' + stack().slice(0, 300));
+  assert(!button() && other() && stack().includes('Sign-in failed.'), 'a failed sign-in beside a valid token lost its notice, offered the button, or lost the way to another account: ' + stack().slice(0, 300));
   delete claude.signin;
   S.skipSignInWithValidToken = false;
   renderSettings();
-  assert(button(), 'with the setting off, a valid token still hides sign-in');
+  assert(button() && !other(), 'with the setting off, a valid token still hides sign-in, or offers both');
   S.skipSignInWithValidToken = true;
   renderSettings();
-  assert(!button(), 'with the setting back on, a valid token still offers sign-in');
+  assert(!button() && other(), 'with the setting back on, a valid token still offers sign-in, or no way to another account');
 });
 </script>`
 

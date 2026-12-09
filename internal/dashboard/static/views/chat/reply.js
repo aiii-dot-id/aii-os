@@ -21,7 +21,7 @@ replyBox.mount({
 
 export function renderComposer() {
   const called = S.identityExists && S.stats ? S.stats.name : '';
-  const named = called && called !== 'Unnamed' ? called : '', name = named || 'them';
+  const named = called || '', name = named || 'them';
   const l = (S.config && S.config.llm) || {};
   const d = S.identityExists ? l.effort_choice : null;
   replyBox.update({

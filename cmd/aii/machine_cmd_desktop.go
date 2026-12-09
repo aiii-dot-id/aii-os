@@ -170,6 +170,12 @@ func registerMachine(program string) error {
 	return install.RegisterMachine(program, link)
 }
 
+var (
+	machineRegister = machine.Register
+	machineForget   = machine.Forget
+	machinePlace    = machine.Place
+)
+
 func recordWithMachine(slot, dir string, stderr io.Writer) {
 	kp, err := slotKey(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -185,10 +191,14 @@ func recordWithMachine(slot, dir string, stderr io.Writer) {
 		fmt.Fprintf(stderr, "note: the machine service was not handed %s: %v\n", slot, err)
 		return
 	}
+	image, err := install.RegisteredMachineImage()
+	if err != nil {
+		fmt.Fprintf(stderr, "note: the machine service was not handed %s: %v\n", slot, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	image, _, _ := install.MachineRegistration()
-	if _, err := machine.Register(ctx, mdir, dir, kp, image, 10*time.Second); err != nil {
+	if _, err := machineRegister(ctx, mdir, dir, kp, image, 10*time.Second); err != nil {
 		fmt.Fprintf(stderr, "note: the machine service did not record %s: %v\n", slot, err)
 		return
 	}
@@ -223,10 +233,14 @@ func forgetWithMachine(slot, dir string, stderr io.Writer) {
 		fmt.Fprintf(stderr, "note: the machine service was not asked to let go of %s: %v\n", slot, err)
 		return
 	}
-	image, _, _ := install.MachineRegistration()
+	image, err := install.RegisteredMachineImage()
+	if err != nil {
+		fmt.Fprintf(stderr, "note: the machine service was not asked to let go of %s: %v\n", slot, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := machine.Forget(ctx, mdir, dir, kp, image); err != nil {
+	if err := machineForget(ctx, mdir, dir, kp, image); err != nil {
 		fmt.Fprintf(stderr, "note: the machine service did not let go of %s: %v\n", slot, err)
 		return
 	}

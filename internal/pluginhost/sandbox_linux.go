@@ -46,7 +46,10 @@ func containArgv(ctx context.Context, argv []string, profile *AcceleratorProfile
 
 		"--new-session",
 
-		"--seccomp", strconv.Itoa(3 + files.inherited),
+		"--seccomp", strconv.Itoa(3 + files.inherited), "--json-status-fd", strconv.Itoa(4 + files.inherited),
+	}
+	if !sandboxDiesWithParent {
+		wrapped = dropArg(wrapped, "--die-with-parent")
 	}
 	wrapped = append(wrapped, oswall.View(view, false)...)
 	wrapped = append(wrapped,
@@ -80,41 +83,11 @@ func containArgv(ctx context.Context, argv []string, profile *AcceleratorProfile
 	if err != nil {
 		return nil, supervisor.Containment{}, err
 	}
-
-	var layers []oswall.Layer
-	var brought []string
-	for _, o := range own {
-
-		if o.path != o.source && oswall.Shown(view)(o.path) {
-			continue
-		}
-		layers = append(layers, oswall.Layer{Path: o.path, Source: o.source})
-		brought = append(brought, o.path)
+	layerArgs, err := containLayerArgs(view, own, argv[0], paths)
+	if err != nil {
+		return nil, supervisor.Containment{}, err
 	}
-	if program := argv[0]; filepath.IsAbs(program) && !strings.HasPrefix(program, "/proc/") {
-		if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() && !oswall.Shown(view, brought)(program) {
-			layers = append(layers, oswall.Bind(program, false))
-			brought = append(brought, program)
-		}
-	}
-	for _, p := range paths {
-		if p.read {
-			layers = append(layers, oswall.Layer{Path: p.path, Source: p.source})
-			brought = append(brought, p.path)
-			continue
-		}
-		layers = append(layers, oswall.Mask(p.path))
-	}
-
-	hidden := runtimeDirs()
-	for _, dir := range hidden {
-		layers = append(layers, oswall.Mask(dir))
-	}
-	for _, m := range credentialMasks() {
-		layers = append(layers, oswall.Mask(m))
-	}
-	oswall.Sort(layers)
-	wrapped = append(wrapped, oswall.Args(layers, oswall.Shown(view, brought))...)
+	wrapped = append(wrapped, layerArgs...)
 
 	wrapped = append(wrapped, "--remount-ro", "/")
 
@@ -137,10 +110,46 @@ func containArgv(ctx context.Context, argv []string, profile *AcceleratorProfile
 	}
 	return append(wrapped, argv...), supervisor.Containment{Description: description, NetworkDenied: true, FilesystemRestricted: true, BuiltMark: containmentBuiltMark, Filter: filter,
 
-		TermIsKill: true}, nil
+		TermIsKill: true, StatusRecord: true}, nil
 }
 
 const nvidiaDisplayStandInWords = "; the null device stands at %s, where NVIDIA's Vulkan driver crashes without a node: NVIDIA's display device is not admitted"
+
+func containLayerArgs(view []string, own []nativePath, program string, paths []nativePath) ([]string, error) {
+	var layers []oswall.Layer
+	var brought []string
+	for _, o := range own {
+
+		if o.path != o.source && oswall.Shown(view)(o.path) {
+			continue
+		}
+		layers = append(layers, oswall.Layer{Path: o.path, Source: o.source})
+		brought = append(brought, o.path)
+	}
+	if filepath.IsAbs(program) && !strings.HasPrefix(program, "/proc/") {
+		if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() && !oswall.Shown(view, brought)(program) {
+			layers = append(layers, oswall.Bind(program, false))
+			brought = append(brought, program)
+		}
+	}
+	for _, p := range paths {
+		if p.read {
+			layers = append(layers, oswall.Layer{Path: p.path, Source: p.source})
+			brought = append(brought, p.path)
+			continue
+		}
+		layers = append(layers, oswall.Mask(p.path))
+	}
+
+	for _, dir := range runtimeDirs() {
+		layers = append(layers, oswall.Mask(dir))
+	}
+	for _, m := range credentialMasks() {
+		layers = append(layers, oswall.Mask(m))
+	}
+	oswall.Sort(layers)
+	return oswall.Args(layers, oswall.Shown(view, brought))
+}
 
 func runtimeDirs() []string {
 	var dirs []string
@@ -161,6 +170,18 @@ func runtimeDirs() []string {
 		}
 	}
 	return dirs
+}
+
+var sandboxDiesWithParent = true
+
+func dropArg(args []string, arg string) []string {
+	out := args[:0]
+	for _, a := range args {
+		if a != arg {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 const containmentBuiltMark = "event=contained"

@@ -23,7 +23,7 @@ import (
 type rulingProofElsewhere struct{ ruling, name, why string }
 
 var (
-	rulingHeading  = regexp.MustCompile(`^## (R[0-9]+) `)
+	rulingHeading  = regexp.MustCompile(`^## (R[0-9]+[a-z]?) `)
 	rulingCitation = regexp.MustCompile(`\b((?:Test|Benchmark|Fuzz|Example)[A-Z0-9_][A-Za-z0-9_]*)(\*)?`)
 )
 

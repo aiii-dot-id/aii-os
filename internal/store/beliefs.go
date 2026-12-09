@@ -15,7 +15,7 @@ func (s *Store) ListBeliefs() ([]Belief, error) {
 		`SELECT id, statement, ring, COALESCE(node_type, ''), confidence, evidence_count, confirmed_at_ticks, first_seq, last_seq
 		 FROM beliefs
 		 WHERE archived = 0 AND superseded_by IS NULL
-		 ORDER BY ring ASC, confidence DESC`,
+		 ORDER BY ring ASC, COALESCE(confidence, 0) DESC`,
 	)
 	if err != nil {
 		return nil, err

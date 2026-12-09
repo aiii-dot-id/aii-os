@@ -447,6 +447,7 @@ func TestACrashBetweenSendAndOutcomeParksUnknownAtBoot(t *testing.T) {
 	if strings.Contains(string(out), "WARNING: DATA RACE") {
 		t.Fatalf("the deliberate child exit hid a race report:\n%s", out)
 	}
+	requireNoRefusalIn(t, "the crash child", out)
 	if _, err := os.Stat(filepath.Join(dir, "effect")); err != nil {
 		t.Fatalf("the child died before its effect: %v", err)
 	}

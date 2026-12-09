@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 )
 
@@ -29,7 +30,7 @@ func installPush(t *testing.T, a *App, id, describe string) (*fakeOp, *[]string)
 	if err := a.toolReg.RegisterHostOp(&fakeOp{name: desc, out: describe}, id); err != nil {
 		t.Fatal(err)
 	}
-	addPlugin(a, &pluginhost.ActivePlugin{ID: id, Webhooks: []pluginhost.WebhookDecl{decl},
+	addPlugin(a, &pluginhost.ActivePlugin{ID: id, Tier: packagefmt.TierT1, PublisherID: "webhook.test", Webhooks: []pluginhost.WebhookDecl{decl},
 		Channel: &pluginhost.Channel{PluginID: id, Describe: desc, Send: "pl_" + id + "_send", Receive: "pl_" + id + "_receive"}})
 	grantSecret(t, a, id, "tok", "push", "AII_TEST_PUSH_TOKEN", "sekret")
 	return op, given

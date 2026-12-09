@@ -122,7 +122,7 @@ func TestAnAnswerNotRecordedIsToldUnderItsRequestAndItsQuestionReachesEveryPage(
 					}
 					told = true
 				case m.Type == "error":
-					t.Fatalf("the page that pressed got an error with id %q: %q; it reads one with no id as a turn's", m.RequestID, m.Message)
+					t.Fatalf("the page that pressed got an error with id %q: %q; the refusal must identify the submitted answer", m.RequestID, m.Message)
 				case m.Type == "asks" && len(m.Asks) == 1:
 					back = true
 				}
@@ -135,7 +135,7 @@ func TestAnAnswerNotRecordedIsToldUnderItsRequestAndItsQuestionReachesEveryPage(
 			sendMsg(t, asker, ClientMessage{Type: "probe", RequestID: "after"})
 			for m := readMsg(t, asker); m.Type != "probe"; m = readMsg(t, asker) {
 				if m.Type == "error" {
-					t.Fatalf("the page that pressed also got an error with id %q: %q; it reads one with no id as a turn's", m.RequestID, m.Message)
+					t.Fatalf("the page that pressed also got an error with id %q: %q; the refusal must identify the submitted answer", m.RequestID, m.Message)
 				}
 			}
 			for {

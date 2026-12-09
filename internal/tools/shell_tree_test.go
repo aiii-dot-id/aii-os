@@ -6,13 +6,13 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
 
 func TestShellTimeoutKillsProcessTree(t *testing.T) {
 	st := &ShellTool{timeout: 400 * time.Millisecond, sandbox: t.TempDir()}
+	t.Cleanup(func() { _, _ = st.left.end(0) })
 
 	start := time.Now()
 	res, err := st.Execute(context.Background(), map[string]any{
@@ -36,17 +36,25 @@ func TestShellTimeoutKillsProcessTree(t *testing.T) {
 			if perr != nil {
 				t.Fatalf("could not parse child pid from %q", line)
 			}
+			// A number not above 1 cannot be this test's child (0 and -1
+			// name a group or every process to a signal call, 1 is the
+			// system's first process): it fails here, before any signal
+			// call.
+			if pid <= 1 {
+				t.Fatalf("the shell gave the child the number %d, which cannot be this test's child", pid)
+			}
 			// Gone is the passing grade (shellProcess finds it by the
 			// number the shell gave it). One grace beat for the kernel to
-			// reap.
+			// reap. Nothing is signalled by that number: nothing shows the
+			// process it names is still the test's, so a child that
+			// survives fails the test and ends by itself (sleep 60).
 			deadline := time.Now().Add(2 * time.Second)
 			for {
-				host, alive := shellProcess(t, st, pid)
+				_, alive := shellProcess(t, st, pid)
 				if !alive {
 					return
 				}
 				if time.Now().After(deadline) {
-					_ = syscall.Kill(host, syscall.SIGKILL) // do not leak it into the suite
 					t.Fatalf("child %d survived the ceiling", pid)
 				}
 				time.Sleep(50 * time.Millisecond)

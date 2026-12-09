@@ -40,7 +40,7 @@ func newVoiceHarness() *voiceHarness {
 func (h *voiceHarness) handler() *WSHandler {
 	return &WSHandler{
 		Speaker:  "identity",
-		GetStats: func() (*StatsResponse, error) { return &StatsResponse{Name: "X"}, nil },
+		GetStats: func() (*StatsResponse, error) { return &StatsResponse{Born: true, Name: "X"}, nil },
 		VoiceConfigured: func() bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()

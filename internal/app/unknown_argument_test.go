@@ -9,12 +9,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// A MODEL'S CALL TO AN ORGAN RUNS AS SENT OR NOT AT ALL, as one to a
-// builtin does. An argument the organ does not declare was ignored without
-// a word; commit's duplicate_ok, offered "(note only)" and refused by the
-// organ, is no longer offered, and a model that still sends it is told so,
-// typed, before anything runs. A call that names only what the organ
-// declares runs as before.
 func TestAnUnknownArgumentToAnOrganIsRefusedNamingIt(t *testing.T) {
 	app, _ := dispatchApp(t)
 	defer stopApp(t, app)
@@ -31,14 +25,14 @@ func TestAnUnknownArgumentToAnOrganIsRefusedNamingIt(t *testing.T) {
 	}
 	before := app.toolReg.MalformedCallCount()
 	got := call("commit", `{"variant":"belief.upsert","statement":"anchors hold","evidence_refs":["exp_x"],"duplicate_ok":true}`)
-	if !got.refused || got.code != tools.ReasonUnknownArgument || !strings.Contains(got.text, "commit does not take duplicate_ok; nothing ran.") {
+	if !got.refused || got.code != tools.ReasonUnknownArgument || !strings.Contains(got.text, "commit does not take an argument this call gave it; nothing ran.") {
 		t.Fatalf("duplicate_ok on commit was not refused, typed and named: %+v", got)
 	}
 	if app.toolReg.MalformedCallCount() != before+1 {
 		t.Error("the refused call is not counted malformed")
 	}
 	got = call("work", `{"action":"status","timeout":30}`)
-	if got.code != tools.ReasonUnknownArgument || !strings.Contains(got.text, "work does not take timeout;") || !strings.Contains(got.text, "It takes: acceptance, action,") {
+	if got.code != tools.ReasonUnknownArgument || !strings.Contains(got.text, "work does not take an argument this call gave it; nothing ran.") || !strings.Contains(got.text, "It takes: acceptance, action,") {
 		t.Fatalf("an unknown argument to work was not refused naming it and what work takes: %+v", got)
 	}
 	if got := call("recall", `{"query":"probe","exact":false}`); got.refused {

@@ -85,14 +85,16 @@ func TestAgencyCeilingsFollowTheFile(t *testing.T) {
 		name, body          string
 		wantChild, wantWork int
 	}{
-		{"nothing set", `{}`, 30, 3},
-		{"the conversation ceiling lowered: the child's default follows it", `{"agency":{"max_tool_rounds":10}}`, 10, 3},
-		{"a child ceiling above the conversation's is held to it", `{"agency":{"max_tool_rounds":10,"subagent_max_tool_rounds":50}}`, 10, 3},
-		{"a child ceiling below it is the operator's", `{"agency":{"max_tool_rounds":30,"subagent_max_tool_rounds":4}}`, 4, 3},
-		{"more parallel sub-agents bring their workers", `{"agency":{"max_tool_rounds":10,"max_parallel_subagents":6}}`, 10, 6},
-		{"fewer do too", `{"agency":{"max_parallel_subagents":1}}`, 30, 1},
+		{"nothing set", `{}`, 30, 4},
+		{"the conversation ceiling lowered: the child's default follows it", `{"agency":{"max_tool_rounds":10}}`, 10, 4},
+		{"a child ceiling above the conversation's is held to it", `{"agency":{"max_tool_rounds":10,"subagent_max_tool_rounds":50}}`, 10, 4},
+		{"a child ceiling below it is the operator's", `{"agency":{"max_tool_rounds":30,"subagent_max_tool_rounds":4}}`, 4, 4},
+		{"more parallel sub-agents bring their workers", `{"agency":{"max_tool_rounds":10,"max_parallel_subagents":6}}`, 10, 7},
+		{"fewer do too", `{"agency":{"max_parallel_subagents":1}}`, 30, 2},
 		{"a worker count the file names is the operator's", `{"agency":{"max_parallel_subagents":6,"queue_workers":2}}`, 30, 2},
-		{"and stays so when it names the default", `{"agency":{"max_parallel_subagents":6,"queue_workers":3}}`, 30, 3},
+		{"and stays so when it names the old default", `{"agency":{"max_parallel_subagents":6,"queue_workers":3}}`, 30, 3},
+		{"a named zero width is kept for the one-worker executor", `{"agency":{"max_parallel_subagents":6,"queue_workers":0}}`, 30, 0},
+		{"a named zero child cap keeps its previous width", `{"agency":{"max_parallel_subagents":0}}`, 30, 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := readConfigFile(t, c.body)

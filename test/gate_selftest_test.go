@@ -7,10 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiii-dot-id/aii-os/test/scopedecide/shardlist"
 )
 
 func TestGateRetainsEvidenceAndRecordsAFailure(t *testing.T) {
@@ -35,9 +38,7 @@ func TestGateRetainsEvidenceAndRecordsAFailure(t *testing.T) {
 	}
 	run := func(only string) (string, int, string) {
 		dir := t.TempDir()
-		cmd := exec.Command("sh", "test/gate.sh")
-		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "EVIDENCE_DIR="+dir, "GATE_ONLY="+only, "AII_GO="+goBin)
+		cmd := gateCommand(t, context.Background(), root, gateTmpParent(t), append(os.Environ(), "EVIDENCE_DIR="+dir, "GATE_ONLY="+only, "AII_GO="+goBin))
 		out, err := cmd.CombinedOutput()
 		code := 0
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -53,7 +54,7 @@ func TestGateRetainsEvidenceAndRecordsAFailure(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(bare, "test"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"gate.sh", "gate-lock.sh", "toolchain.sh"} {
+		for _, name := range []string{"gate.sh", "gate-lock.sh", "toolchain.sh", "gate_space.py", "gate_space.json"} {
 			script, err := os.ReadFile(filepath.Join(root, "test", name))
 			if err != nil {
 				t.Fatal(err)
@@ -63,9 +64,7 @@ func TestGateRetainsEvidenceAndRecordsAFailure(t *testing.T) {
 			}
 		}
 		evidence := t.TempDir()
-		cmd := exec.Command("sh", "test/gate.sh")
-		cmd.Dir = bare
-		cmd.Env = append(os.Environ(), "EVIDENCE_DIR="+evidence, "GATE_ONLY=selftest", "AII_GO="+goBin, "GIT_CEILING_DIRECTORIES="+filepath.Dir(bare))
+		cmd := gateCommand(t, context.Background(), bare, gateTmpParent(t), append(os.Environ(), "EVIDENCE_DIR="+evidence, "GATE_ONLY=selftest", "AII_GO="+goBin, "GIT_CEILING_DIRECTORIES="+filepath.Dir(bare)))
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			t.Fatalf("THE GATE RAN WITH NO TREE TO BIND ITS EVIDENCE TO:\n%s", out)
@@ -142,7 +141,7 @@ func TestGateStaticcheckKeepsTheSelectedToolchain(t *testing.T) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"gate.sh", "gate-lock.sh", "toolchain.sh", "run_staticcheck.sh", "evidence-seal.sh"} {
+	for _, name := range []string{"gate.sh", "gate-lock.sh", "toolchain.sh", "gate_space.py", "gate_space.json", "run_staticcheck.sh", "evidence-seal.sh"} {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -182,10 +181,8 @@ esac
 	evidence := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "test/gate.sh")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "AII_GO="+link, "GATE_ONLY=staticcheck", "EVIDENCE_DIR="+evidence,
-		"FIXTURE_GO_LINK="+link, "FIXTURE_GO_OTHER="+replacement)
+	cmd := gateCommand(t, ctx, root, gateTmpParent(t), append(os.Environ(), "AII_GO="+link, "GATE_ONLY=staticcheck", "EVIDENCE_DIR="+evidence,
+		"FIXTURE_GO_LINK="+link, "FIXTURE_GO_OTHER="+replacement))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("staticcheck changed compilers after the header: %v\n%s", err, out)
@@ -223,8 +220,7 @@ func testRaceScopeInterrupt(t *testing.T, scope string) {
 	dir := t.TempDir()
 	children := filepath.Join(dir, "children")
 	fakeGo := filepath.Join(dir, "go")
-	const fakeGoScript = `#!/bin/sh
-if [ "$1" = list ]; then
+	const fakeGoScript = "#!/bin/sh\n" + browserscopeStandIn + `if [ "$1" = list ]; then
  if [ "$2" = ./... ]; then
   printf 'fake/internal/%s\n' app dashboard identity store pluginhost updates other
  else
@@ -248,7 +244,7 @@ wait "$child"
 	var output bytes.Buffer
 	cmd := exec.Command("sh", "test/run_race_scope.sh", scope)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "AII_GO="+fakeGo, "AII_TEST_SHARDS=2", "AII_RUNNER_CHILDREN="+children)
+	cmd.Env = append(os.Environ(), "AII_GO="+fakeGo, "AII_TEST_SHARDS=2", "AII_RUNNER_CHILDREN="+children, nestedScopeTMPDIR(t))
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	if err := cmd.Start(); err != nil {
@@ -374,12 +370,15 @@ func Example() {
 			for _, runner := range []bool{false, true} {
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 				defer cancel()
-				cmd := exec.CommandContext(ctx, goBin, "test", "-race", "-count=1", "./internal/app")
+				cmd := exec.CommandContext(ctx, goBin, "test", "-buildvcs=false", "-race", "-count=1", "./internal/app")
 				if runner {
 					cmd = exec.CommandContext(ctx, "sh", "test/run_race_scope.sh", "app")
 				}
 				cmd.Dir = root
 				cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "AII_GO="+goBin, "AII_TEST_SHARDS=3", "FIXTURE_FAILURE="+failure)
+				if runner {
+					cmd.Env = append(cmd.Env, nestedScopeTMPDIR(t))
+				}
 				out, err := cmd.CombinedOutput()
 				if ctx.Err() != nil {
 					t.Fatalf("runner=%v timed out: %s", runner, out)
@@ -452,7 +451,7 @@ func TestSlow(t *testing.T) { time.Sleep(3 * time.Second) }
 			t.Fatal(err)
 		}
 	}
-	// Every package the runner partitions is there, so rest can leave them out.
+
 	for _, pkg := range shardedPackages(t) {
 		dir := filepath.Join(root, strings.TrimPrefix(pkg, "./"))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -468,7 +467,7 @@ func TestSlow(t *testing.T) { time.Sleep(3 * time.Second) }
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "sh", "test/run_race_scope.sh", scope)
 		cmd.Dir = root
-		env := append(os.Environ(), "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "AII_GO="+goBin, "AII_TEST_SHARDS=1")
+		env := append(os.Environ(), "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "AII_GO="+goBin, "AII_TEST_SHARDS=1", nestedScopeTMPDIR(t))
 		if budget != "" {
 			env = append(env, "AII_TEST_SHARD_TIMEOUT="+budget)
 		}
@@ -483,6 +482,7 @@ func TestSlow(t *testing.T) { time.Sleep(3 * time.Second) }
 	if out, err := run(t, "app", ""); err != nil {
 		t.Fatalf("A SLOW SHARD WAS KILLED BY ITS BUDGET rather than finishing: %v\n%s", err, out)
 	}
+
 	for _, scope := range []string{"app", "rest"} {
 		out, err := run(t, scope, "1s")
 		if err == nil {
@@ -501,17 +501,12 @@ func shardedScopeChildren(t *testing.T) int {
 
 func shardedPackages(t *testing.T) []string {
 	t.Helper()
-	script, err := os.ReadFile("run_race_scope.sh")
+	out, err := exec.Command(os.Getenv("AII_SCOPEDECIDE"), "packages").Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("scopedecide packages: %v", err)
 	}
-	_, after, ok := strings.Cut(string(script), "sharded_packages() {")
-	if !ok {
-		t.Fatal("run_race_scope.sh has no sharded_packages")
-	}
-	body, _, _ := strings.Cut(after, "\n}")
 	var packages []string
-	for _, field := range strings.Fields(body) {
+	for _, field := range strings.Fields(string(out)) {
 		if strings.HasPrefix(field, "./internal/") {
 			packages = append(packages, field)
 		}
@@ -535,13 +530,20 @@ func TestCIRunsEveryScopeTheRunnerPartitions(t *testing.T) {
 	if !found || !closed {
 		t.Fatal("ci.yml has no race scope row")
 	}
+
 	var scopes []string
-	for _, pkg := range shardedPackages(t) {
+	for _, pkg := range shardlist.Packages() {
 		scopes = append(scopes, filepath.Base(pkg))
 	}
-	want := strings.Join(append(scopes, "rest"), ", ")
+	want := strings.Join(append(scopes, "rest", "acceptance", "browser"), ", ")
 	if row != want {
 		t.Errorf("CI's race scopes are [%s]; the runner's are [%s]", row, want)
+	}
+
+	if runtime.GOOS != "windows" {
+		if got := shardedPackages(t); !slices.Equal(got, shardlist.Packages()) {
+			t.Errorf("scopedecide packages answers %v; the list is %v", got, shardlist.Packages())
+		}
 	}
 }
 
@@ -582,7 +584,7 @@ func TestKept(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "sh", "test/run_race_scope.sh", "rest")
 			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "AII_GO="+goBin, "FIXTURE_FAILURE="+failure)
+			cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "AII_GO="+goBin, "FIXTURE_FAILURE="+failure, nestedScopeTMPDIR(t))
 			raw, err := cmd.CombinedOutput()
 			out := string(raw)
 			if ctx.Err() != nil {
@@ -628,7 +630,7 @@ func TestGateKeepsTheShardWeightsItsScopeMeasured(t *testing.T) {
 		}
 	}
 	root, state, evidence := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, name := range []string{"gate.sh", "gate-lock.sh", "toolchain.sh", "run_race_scope.sh", "evidence-seal.sh"} {
+	for _, name := range []string{"gate.sh", "gate-lock.sh", "toolchain.sh", "gate_space.py", "gate_space.json", "run_race_scope.sh", "evidence-seal.sh"} {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -641,8 +643,7 @@ func TestGateKeepsTheShardWeightsItsScopeMeasured(t *testing.T) {
 	git(t, root, "init", "-q")
 	git(t, root, "add", "test")
 	git(t, root, "commit", "-qm", "fixture")
-	const driver = `#!/bin/sh
-if [ "$*" = version ]; then echo 'go version weights-fixture'; exit 0; fi
+	const driver = "#!/bin/sh\n" + browserscopeStandIn + `if [ "$*" = version ]; then echo 'go version weights-fixture'; exit 0; fi
 if [ "$1" = list ]; then
  if [ "$2" = ./... ]; then echo fake/internal/other; else echo "fake/${2#./}"; fi
  exit 0
@@ -654,6 +655,11 @@ names=
 for arg in "$@"; do
  case "$arg" in '^('*')$') names=${arg#??}; names=${names%??} ;; esac
 done
+if [ -z "$names" ]; then
+ case " $* " in
+  *" ./test/acceptance "*) names='TestAlpha|TestBravo' ;;
+ esac
+fi
 for name in $(printf '%s' "$names" | tr '|' ' '); do
  seconds=12.00
  if [ "$name" = TestBravo ]; then seconds=3.00; fi
@@ -667,9 +673,7 @@ printf 'PASS\nok  \tfake\t1.000s\n'
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "test/gate.sh")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "AII_GO="+fakeGo, "GATE_ONLY=scope", "EVIDENCE_DIR="+evidence, "TMPDIR="+state, "AII_TEST_SHARDS=2")
+	cmd := gateCommand(t, ctx, root, gateTmpParent(t), append(os.Environ(), "AII_GO="+fakeGo, "GATE_ONLY=scope", "EVIDENCE_DIR="+evidence, "TMPDIR="+state, "AII_TEST_SHARDS=2"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the gate's scope stage failed over the fixture: %v\n%s", err, out)
 	}
@@ -704,26 +708,25 @@ printf 'PASS\nok  \tfake\t1.000s\n'
 	}
 }
 
-// The race build is defined once, in race_args, and the discovery list, every
-// shard and the rest scope all take it from there. A run that spelled -race
-// itself would build the package a second way, and a discovery built unlike its
-// shards compiles everything twice. Full mode keeps -race alone; normal mode
-// adds only the four documented third-party exclusions. The real-driver test
-// also checks that full mode never passes an exclusion. The reference lane's
-// line is held whole.
 func TestTheRunnerBuildsEveryRaceScopeTheSameWay(t *testing.T) {
 	script, err := os.ReadFile("run_race_scope.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	definitions, exclusions, uses := 0, 0, 0
-	references := 0
+	referenceMain, referenceAcc, accList, accRun := 0, 0, 0, 0
 	for _, line := range strings.Split(string(script), "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(line, "#"):
 		case line == `start_job "$reference_log" "$go_bin" test -v -race -count=1 -timeout 90m ./...`:
-			references++
+			referenceMain++
+		case line == `run_acceptance_in reference-acceptance 30m -race || status=1`:
+			referenceAcc++
+		case line == `start_job "$ai_raw" env AII_TEST_BROWSERS=elsewhere "$go_bin" test "$@" -tags acceptance -list '^(Test|Example|Fuzz)' "$acceptance_package"`:
+			accList++
+		case line == `start_job "$ai_log" env AII_TEST_BROWSERS=elsewhere "$go_bin" test -json "$@" -count=1 -timeout "$ai_timeout" -tags acceptance -run "$ai_regex" "$acceptance_package"`:
+			accRun++
 		case strings.HasPrefix(line, "race_args=("):
 			definitions++
 			if line != "race_args=(-race)" {
@@ -749,10 +752,70 @@ func TestTheRunnerBuildsEveryRaceScopeTheSameWay(t *testing.T) {
 			}
 		}
 	}
-	if definitions != 1 || exclusions != 1 || uses != 3 {
-		t.Errorf("race_args has %d definitions, %d normal exclusion lists and %d uses (want one, one and three: discovery, shard, rest)", definitions, exclusions, uses)
+	if definitions != 1 || exclusions != 1 || uses != 5 {
+		t.Errorf("race_args has %d definitions, %d normal exclusion lists and %d uses (want one, one and five: discovery, shard, rest, acceptance, browser)", definitions, exclusions, uses)
 	}
-	if references != 1 {
-		t.Errorf("want one fully instrumented unsharded reference, got %d", references)
+	if referenceMain != 1 || referenceAcc != 1 || accList != 1 || accRun != 1 {
+		t.Errorf("want one fully instrumented unsharded reference run, one reference acceptance pass in full race, and one acceptance discovery and run that take one build, got main=%d referenceAcc=%d list=%d run=%d", referenceMain, referenceAcc, accList, accRun)
+	}
+}
+
+func TestTheFullGateRunsTheWallStage(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "gate.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "stage ") {
+			order = append(order, strings.Fields(line)[1])
+		}
+	}
+	at := func(name string) int {
+		for i, n := range order {
+			if n == name {
+				return i
+			}
+		}
+		return -1
+	}
+	wall, browser, packaging := at("wall"), at("browser"), at("packaging")
+	if wall < 0 || browser < 0 || packaging < 0 || !(browser < wall && wall < packaging) {
+		t.Fatalf("the full gate's stages are %v; want wall among them, after browser and before packaging", order)
+	}
+	if !strings.Contains(string(raw), "stage wall run_wall\n") {
+		t.Fatal("the wall stage does not run run_wall")
+	}
+}
+
+func TestTheFullGateRunsTheUnprivilegedStage(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "gate.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "stage ") {
+			order = append(order, strings.Fields(line)[1])
+		}
+	}
+	at := func(name string) int {
+		for i, n := range order {
+			if n == name {
+				return i
+			}
+		}
+		return -1
+	}
+
+	vet, unpriv, scope := at("vet"), at("unprivileged"), at("scope")
+	if vet < 0 || unpriv < 0 || scope < 0 || !(vet < unpriv && unpriv < scope) {
+		t.Fatalf("the full gate's stages are %v; want unprivileged among them, after vet and before scope", order)
+	}
+	if !strings.Contains(string(raw), "stage unprivileged run_unprivileged\n") {
+		t.Fatal("the unprivileged stage does not run run_unprivileged")
+	}
+	if !strings.Contains(string(raw), "  env -u AII_UNPRIVILEGED_TESTS AII_GO=$GO AII_HANDOVER=$handover_tool ./test/run_unprivileged.sh > \"$unprivileged_record\" 2>&1\n") {
+		t.Fatal("run_unprivileged must invoke ./test/run_unprivileged.sh pinned to the checked-in inventory")
 	}
 }

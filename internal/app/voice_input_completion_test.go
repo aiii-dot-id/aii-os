@@ -14,7 +14,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 )
 
-// evLog records fanned voice events from any goroutine.
 type evLog struct {
 	mu    sync.Mutex
 	types []string
@@ -65,6 +64,7 @@ func newTrackedSession(a *App, id string, answer bool) (*voiceHandle, *fakeEngin
 	f := &fakeEngineSession{}
 	h := &voiceHandle{id: id, v: f, b: &audio.Binding{InputHandle: "in-" + id, Contained: true}, done: make(chan struct{}), drained: make(chan struct{})}
 	h.hush = func(why string) { a.hushFallback(h, why) }
+	h.bg = a.runBackground
 	a.voiceSessions.Store(id, h)
 	a.voiceModes.Store(id, answer)
 	return h, f
@@ -111,7 +111,7 @@ func TestInputCompletionOrdersTheFinalReplyBeforeDrainClose(t *testing.T) {
 		if !events.has("drain_requested") {
 			t.Fatal("the drain is evidence")
 		}
-		a.voiceEngineEvent(nil, finishedEvent("vs-1", 320), dropEvent) // the engine says it once; a repeat changes nothing
+		a.voiceEngineEvent(nil, finishedEvent("vs-1", 320), dropEvent)
 		if len(f.closes()) != 1 {
 			t.Fatalf("exactly one drain: %v", f.closes())
 		}
@@ -142,7 +142,7 @@ func TestInputCompletionOrdersTheFinalReplyBeforeDrainClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.voiceEngineEvent(nil, finalEvent("vs-3", "first"), dropEvent)
-		<-entered // the first utterance holds the turn: the second is STEERED into it, not answered twice
+		<-entered
 		a.voiceEngineEvent(nil, finalEvent("vs-3", "second"), dropEvent)
 		a.voiceEngineEvent(nil, finishedEvent("vs-3", 320), dropEvent)
 		select {
@@ -227,34 +227,42 @@ func TestInputCompletionOrdersTheFinalReplyBeforeDrainClose(t *testing.T) {
 			t.Fatalf("the failure is the drain's explicit reason: %v", c)
 		}
 	})
-	t.Run("a transcript withheld under SAFE still completes", func(t *testing.T) {
+
+	t.Run("SAFE ends the session: aborted at its entry, nothing heard after recorded or answered", func(t *testing.T) {
 		a := newVoiceApp(t)
+		var events evLog
+		a.voiceEventSink = events.sink
 		stubWake(t, func() (string, error) { return "never asked", nil })
 		h, f := newTrackedSession(a, "vs-8", true)
 		if err := h.Finish(ctx, 320); err != nil {
 			t.Fatal(err)
 		}
 		a.enterSafe("the test's SAFE")
+		deadline := time.Now().Add(5 * time.Second)
+		for len(f.closes()) == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if c := f.closes(); len(c) != 1 || c[0] != "abort: SAFE: the test's SAFE" {
+			t.Fatalf("SAFE's entry aborts the session with SAFE's words, once: %v", c)
+		}
 		a.voiceEngineEvent(nil, finalEvent("vs-8", "secret"), dropEvent)
 		if a.voiceSafeDropped.Load() == 0 {
 			t.Fatal("under SAFE the transcript reaches no record")
 		}
 		a.voiceEngineEvent(nil, finishedEvent("vs-8", 320), dropEvent)
 		awaitDrained(t, h)
-		if c := f.closes(); len(c) != 1 || !strings.Contains(c[0], "withheld under SAFE") {
-			t.Fatalf("the SAFE-withheld outcome still orders the drain: %v", c)
+		if c := f.closes(); len(c) != 1 {
+			t.Fatalf("only SAFE's abort closes the session; no drain follows it: %v", c)
+		}
+		if !events.has("drain_skipped") {
+			t.Fatal("the drain skipped after SAFE's abort is evidence")
 		}
 		if len(f.synthed()) != 0 {
-			t.Fatal("nothing withheld is answered")
+			t.Fatal("nothing heard under SAFE is answered")
 		}
 	})
 }
 
-// THE ENGINE'S OWN END OF THE INPUT REACHES THE PAGE THROUGH THE HANDLE.
-// A capture limit is reached inside the engine; the page's microphone is
-// on the other side of two seams. This is the middle one: the handle
-// carries the signal and the reason without inventing either, so the page
-// can stop capturing because the SESSION stopped accepting speech.
 func TestTheHandleCarriesTheEnginesOwnEndOfTheInput(t *testing.T) {
 	a := newVoiceApp(t)
 	h, f := newTrackedSession(a, "vs-limit", true)

@@ -42,11 +42,12 @@ func (a *App) waitForRing5(cfg Config, detail string) error {
 	if err := a.startSafeBoot(safeRing5Unreached, detail); err != nil {
 		return err
 	}
-	a.runBackground(func() { a.askForRing5(cfg.Genesis, first, longest) })
+	dataDir := a.ring5ObservedDir(cfg)
+	a.runBackground(func() { a.askForRing5(cfg.Genesis, dataDir, first, longest) })
 	return nil
 }
 
-func (a *App) askForRing5(g GenesisConfig, wait, longest time.Duration) {
+func (a *App) askForRing5(g GenesisConfig, dataDir string, wait, longest time.Duration) {
 	life := a.lifetime()
 	for asked := 1; ; asked++ {
 		timer := time.NewTimer(wait)
@@ -56,7 +57,7 @@ func (a *App) askForRing5(g GenesisConfig, wait, longest time.Duration) {
 			timer.Stop()
 			return
 		}
-		_, err := g.client(life).FetchRing5()
+		_, err := g.clientForDataDir(life, dataDir).FetchRing5()
 		if life.Err() != nil {
 			return
 		}
@@ -70,7 +71,7 @@ func (a *App) askForRing5(g GenesisConfig, wait, longest time.Duration) {
 		} else {
 			logsink.Info("safe.end", "DEGRADED→starting: Ring 5 was fetched and verified (ask %d) — this start is made again and completes", asked)
 		}
-		a.Restart()
+		a.restartBySelf("a start held for Ring 5 that has now been answered", nil)
 		return
 	}
 }

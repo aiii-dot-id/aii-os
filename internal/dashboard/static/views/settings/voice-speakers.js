@@ -36,7 +36,7 @@ export function myVoiceCard(sp) {
   const row = v => '<div class="settings-voice__voice-row" data-my-voice-row="' + esc(v.uuid) + '">' +
     '<b data-my-voice-label>' + esc(v.label || 'no label') + '</b>' +
     '<span class="settings-voice__id">' + esc(v.uuid) + '</span>' +
-    '<span class="settings-voice__hint" data-my-voice-state>' + (v.mine ? 'named as your voice' : v.enrolled ? 'an enrolled voice' : v.heard ? 'a voice it has heard' : '') + '</span>' +
+    '<span class="settings-voice__hint" data-my-voice-state>' + (v.mine ? 'named as your voice' : v.enrolled ? 'previously recognized as enrolled' : v.heard ? 'a voice it has heard' : '') + '</span>' +
     (v.mine ? '<button type="button" class="btn ghost" data-my-voice="remove" data-uuid="' + esc(v.uuid) + '">' + esc(W.notYours) + '</button>'
       : v.enrolled || v.heard ? '<button type="button" class="btn ghost" data-my-voice="name" data-uuid="' + esc(v.uuid) + '">' + esc(W.markYours) + '</button>' : '') +
     (v.why_not ? '<div class="settings-voice__hint" data-my-voice-why style="flex-basis:100%">' + esc(v.why_not) + '</div>' : '') + '</div>';

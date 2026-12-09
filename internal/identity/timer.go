@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"strconv"
@@ -207,7 +208,7 @@ func (e *Engine) timerSet(ctx context.Context, args map[string]any) (string, err
 	case hasWhen:
 		t, err := time.Parse(time.RFC3339, when)
 		if err != nil {
-			return "", fmt.Errorf("timer when must be RFC3339 (e.g. 2026-08-18T07:00:00-04:00): %v", err)
+			return "", errors.New("timer when must be RFC3339 (e.g. 2026-08-18T07:00:00-04:00)")
 		}
 		deadline = t.UnixMilli()
 	case hasDur:
@@ -227,7 +228,8 @@ func (e *Engine) timerSet(ctx context.Context, args map[string]any) (string, err
 	if ev, ok := args["every"].(string); ok && ev != "" {
 		d, err := parseEvery(ev)
 		if err != nil {
-			return "", err
+
+			return "", errors.New("timer every must be a period (e.g. 90m, 24h, 7d, 2w)")
 		}
 		if d <= 0 {
 			return "", fmt.Errorf("timer every must be positive")
@@ -393,13 +395,18 @@ type TimerDeliveryOwner struct {
 }
 
 type SafeFiring struct {
-	AlarmID  string
-	Tag      string
-	Message  string
-	Deadline int64
-	FiredAt  time.Time
+	AlarmID    string
+	ScheduleID string
+	Tag        string
+	Message    string
+	Deadline   int64
+	FiredAt    time.Time
 
 	Coalesced int
+}
+
+func (f SafeFiring) DeliveryID() string {
+	return TimerWake{AlarmID: f.AlarmID, Deadline: f.Deadline, ScheduleID: f.ScheduleID}.DeliveryID()
 }
 
 type SafeWakes struct {
@@ -507,15 +514,28 @@ func (o *TimerDeliveryOwner) NoticeAfterRestore(deadline int64, notice string) s
 }
 
 type TimerWake struct {
-	AlarmID  string `json:"alarm_id"`
-	Deadline int64  `json:"deadline"`
-	Tag      string `json:"tag"`
-	Message  string `json:"message"`
+	AlarmID    string `json:"alarm_id"`
+	Deadline   int64  `json:"deadline"`
+	Tag        string `json:"tag"`
+	Message    string `json:"message"`
+	ScheduleID string `json:"schedule_id,omitempty"`
 
 	SetIn string `json:"set_in,omitempty"`
 }
 
-func (w TimerWake) DeliveryID() string { return fmt.Sprintf("timer_%s_%d", w.AlarmID, w.Deadline) }
+func (w TimerWake) DeliveryID() string {
+	if w.ScheduleID != "" {
+		return fmt.Sprintf("timer_%s_%d@%s", w.AlarmID, w.Deadline, w.ScheduleID)
+	}
+	return fmt.Sprintf("timer_%s_%d", w.AlarmID, w.Deadline)
+}
+
+func (w TimerWake) DedupKey() string {
+	if w.ScheduleID != "" {
+		return fmt.Sprintf("%s@%d@%s", w.AlarmID, w.Deadline, w.ScheduleID)
+	}
+	return fmt.Sprintf("%s@%d", w.AlarmID, w.Deadline)
+}
 
 func (o *TimerDeliveryOwner) OnAlarm(ctx context.Context, alarmID, clock string, deadline int64, payload string) cognitive.AlarmResult {
 	if err := ctx.Err(); err != nil {
@@ -529,6 +549,7 @@ func (o *TimerDeliveryOwner) OnAlarm(ctx context.Context, alarmID, clock string,
 	o.wakeWG.Add(1)
 	o.wakeMu.Unlock()
 	defer o.wakeWG.Done()
+	scheduleID, scheduled := cognitive.AlarmDispatchFromContext(ctx)
 	decoded := decodeTimerPayloadWhole(payload)
 	tag, message := decoded.Tag, decoded.Message
 	var sb strings.Builder
@@ -540,22 +561,31 @@ func (o *TimerDeliveryOwner) OnAlarm(ctx context.Context, alarmID, clock string,
 	if message != "" {
 		fmt.Fprintf(&sb, " %s", message)
 	}
-	wake := TimerWake{AlarmID: alarmID, Deadline: deadline, Tag: tag, Message: message, SetIn: decoded.SetIn}
+	wake := TimerWake{AlarmID: alarmID, Deadline: deadline, Tag: tag, Message: message, ScheduleID: scheduleID, SetIn: decoded.SetIn}
 	raw, err := json.Marshal(wake)
 	if err != nil {
 		return cognitive.AlarmResult{Err: err}
 	}
 	deliveryID := wake.DeliveryID()
-	added, err := o.engine.store.AddOutboxNoticeWithWork(deliveryID, o.NoticeAfterRestore(deadline, sb.String()), &store.WorkItem{
+	added, stale, err := o.engine.store.AddTimerNoticeWithWork(deliveryID, o.NoticeAfterRestore(deadline, sb.String()), &store.WorkItem{
 		ID: "wake_" + deliveryID, Kind: TimerWakeWorkKind, Payload: string(raw),
-		DedupKey: fmt.Sprintf("%s@%d", alarmID, deadline), Source: "time", Priority: 1,
+		DedupKey: wake.DedupKey(), Source: "time", Priority: 1,
+	}, store.TimerFiringSchedule{
+		AlarmID:      alarmID,
+		Deadline:     deadline,
+		ScheduleID:   scheduleID,
+		RequireAlarm: scheduled,
 	})
 	if err != nil {
 
 		return cognitive.AlarmResult{Err: fmt.Errorf("timer %s@%d: durable notice and wake failed: %w", alarmID, deadline, err)}
 	}
+	if stale {
+		logsink.Debug("timer.refusal", "stale dispatch of %s@%d (schedule %q no longer active) ignored", alarmID, deadline, scheduleID)
+		return cognitive.AlarmResult{Stale: true}
+	}
 	if !added {
-		logsink.Debug("timer.refusal", "duplicate dispatch of %s@%d suppressed — its durable wake already exists", alarmID, deadline)
+		logsink.Debug("timer.refusal", "duplicate or superseded dispatch of %s@%d suppressed", alarmID, deadline)
 		return cognitive.AlarmResult{Accepted: true}
 	}
 	if o.engine.workWake != nil {
@@ -570,7 +600,8 @@ func (o *TimerDeliveryOwner) OnSafeAlarm(ctx context.Context, alarmID, clock str
 		logsink.Info("timer.refusal", "%s@%d fired under SAFE with nobody to deliver it — the row fires again on recovery", alarmID, deadline)
 		return
 	}
-	o.safe.add(SafeFiring{AlarmID: alarmID, Tag: tag, Message: message, Deadline: deadline, FiredAt: time.Now()})
+	scheduleID, _ := cognitive.AlarmDispatchFromContext(ctx)
+	o.safe.add(SafeFiring{AlarmID: alarmID, ScheduleID: scheduleID, Tag: tag, Message: message, Deadline: deadline, FiredAt: time.Now()})
 }
 
 func (o *TimerDeliveryOwner) SafePassEnd(ctx context.Context) {

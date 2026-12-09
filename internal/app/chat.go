@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/conversation"
+	"github.com/aiii-dot-id/aii-os/internal/identity"
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 	"github.com/aiii-dot-id/aii-os/internal/store"
+	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
 func replayContent(role, content string) string {
@@ -96,17 +98,24 @@ func (a *App) handleMessage(ctx context.Context, msg string) (string, error) {
 
 func (a *App) handleMessageLocked(ctx context.Context, msg string) (string, error) {
 	ctx = withTurnSource(ctx, turnSourceOperator)
+	if err := a.recordOperatorMessage(ctx, msg); err != nil {
+		return "", err
+	}
+	return a.runTurnLocked(ctx, msg)
+}
+
+func (a *App) recordOperatorMessage(ctx context.Context, msg string) error {
 	ref, err := a.recordConversationRef(ctx, string(interaction.Operator), msg)
 	seq := ref.Sequence
 	if err != nil {
-		return "", unrecorded(fmt.Errorf("record operator turn: %w", err))
+		return unrecorded(fmt.Errorf("record operator turn: %w", err))
 	}
 	a.tagSpokenTurn(seq, msg)
 	if err := a.recordCameWith(ctx, ref.ID); err != nil {
 
-		return "", fmt.Errorf("the message was recorded, but %w; it was not answered. Send it again", err)
+		return fmt.Errorf("the message was recorded, but %w; it was not answered. Send it again", err)
 	}
-	return a.runTurnLocked(ctx, msg)
+	return nil
 }
 
 func (a *App) runTurnLocked(ctx context.Context, msg string) (string, error) {
@@ -124,7 +133,7 @@ func (a *App) runTurnLockedInner(ctx context.Context, msg string) (string, error
 	}
 	finalText := result.FinalText
 
-	if options, constrained := conversation.RequestOptionsFromContext(ctx); constrained && options.ResponseFormat != nil {
+	if conversation.HasResponseFormat(ctx) {
 
 		spoken := result.Spoken
 		if spoken == "" {
@@ -150,18 +159,111 @@ func (a *App) runTurnLockedInner(ctx context.Context, msg string) (string, error
 	return finalText, nil
 }
 
+const (
+	maxInterruptedActionRefs    = 8
+	maxInterruptedActionToolLen = 64
+	unrecognizedInterruptedTool = "unrecognized_tool"
+)
+
+func isValidInterruptedToolLabel(name string) bool {
+	if len(name) == 0 || len(name) > maxInterruptedActionToolLen {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isOfferedIdentityVerb(name string) bool {
+	for _, v := range identity.Verbs() {
+		if v.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func interruptedActionToolLabel(name string, reg *tools.Registry) string {
+	if !isValidInterruptedToolLabel(name) {
+		return unrecognizedInterruptedTool
+	}
+	if isOfferedIdentityVerb(name) {
+		return name
+	}
+	if reg != nil {
+		if _, ok := reg.Get(name); ok {
+			return name
+		}
+		if _, ok := reg.Declared(name); ok {
+			return name
+		}
+	}
+	return unrecognizedInterruptedTool
+}
+
+func interruptedActionsNote(actions []conversation.RecordedActionRef, reg *tools.Registry) string {
+	if len(actions) == 0 {
+		return ""
+	}
+	shown := actions
+	omitted := 0
+	if len(shown) > maxInterruptedActionRefs {
+		shown = shown[:maxInterruptedActionRefs]
+		omitted = len(actions) - maxInterruptedActionRefs
+	}
+	entries := make([]string, 0, len(shown))
+	for _, act := range shown {
+		label := interruptedActionToolLabel(act.Tool, reg)
+		switch {
+		case !act.RecordedDurable:
+			refPart := "ref=unavailable"
+			if act.StartRecorded {
+				if startRef := store.ToolCallRecordID(act.TurnID, act.Ordinal); startRef != "" {
+					refPart = "start_ref=" + startRef
+				}
+			}
+			entries = append(entries, fmt.Sprintf("%s (#%d, %s, completion=unknown — result not durably recorded; do not assume it succeeded or failed)", label, act.Ordinal, refPart))
+		case act.Outcome == "succeeded":
+			ref := store.ToolResultRecordID(act.TurnID, act.Ordinal)
+			if ref == "" {
+				ref = "unavailable"
+			}
+			entries = append(entries, fmt.Sprintf("%s (#%d, ref=%s, recorded_outcome=succeeded — recorded completion only, not verified external effect)", label, act.Ordinal, ref))
+		default:
+			ref := store.ToolResultRecordID(act.TurnID, act.Ordinal)
+			if ref == "" {
+				ref = "unavailable"
+			}
+			entries = append(entries, fmt.Sprintf("%s (#%d, ref=%s, recorded_outcome=%s — no successful change claimed)", label, act.Ordinal, ref, act.Outcome))
+		}
+	}
+	body := strings.Join(entries, "; ")
+	if omitted > 0 {
+		body += fmt.Sprintf("; +%d more state-changing call(s) omitted", omitted)
+	}
+	return "[interrupted turn state-changing tool calls — host recorder references only, raw tool output omitted; inspect state or the record before acting again: " + body + "]"
+}
+
 func (a *App) recordInterruptedTurnContext(ctx context.Context, result conversation.Result, cause string) bool {
 	kept := true
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	a.recordTurnCost(ctx, result)
 	about := ""
+	actionNote := interruptedActionsNote(result.InterruptedActions, a.toolReg)
 	if result.Spoken == "" {
-		notes := result.Notes
+		notes := append([]string(nil), result.Notes...)
 
 		if cause != "" && len(result.Unanswered) == 0 {
 
-			notes = append(append([]string(nil), notes...), "[This turn ended without a reply: "+cause+".]")
+			notes = append(notes, "[This turn ended without a reply: "+cause+".]")
+		}
+		if actionNote != "" {
+			notes = append(notes, actionNote)
 		}
 
 		if !a.recordLoopNotes(ctx, "", notes) {
@@ -175,8 +277,12 @@ func (a *App) recordInterruptedTurnContext(ctx context.Context, result conversat
 			logsink.Warn("turn.error", "interrupted turn not recorded: %v", err)
 		} else {
 			about = ref.ID
+			marker := "[the reply above is incomplete — " + result.Interrupted + "]"
+			if actionNote != "" {
+				marker += "\n" + actionNote
+			}
 			if _, err := a.engine.RecordRelatedConversationRef(ctx, string(interaction.System),
-				"[the reply above is incomplete — "+result.Interrupted+"]", ref.ID, interaction.Details{ReasonCode: "interrupted"}); err != nil {
+				marker, ref.ID, interaction.Details{ReasonCode: "interrupted"}); err != nil {
 				kept = false
 				logsink.Warn("turn.error", "interruption marker not recorded: %v", err)
 			}

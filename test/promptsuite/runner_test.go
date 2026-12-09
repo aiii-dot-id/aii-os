@@ -170,6 +170,7 @@ func TestARunHandsTheHostItsKeyAndWritesTheKeyNowhere(t *testing.T) {
 
 func TestTheRunnerRefusesToCompareAgainstAnUnfrozenManifest(t *testing.T) {
 	dir := t.TempDir()
+	absent := filepath.Join(dir, "absent-host") // never made
 	manifest := suiteOf(t, dir, -1, 1, "voice-no-steps-narration")
 	spec := `{"kind":"openai-compatible","model":"m","url":"http://127.0.0.1:1/v1"}`
 	getenv := func(k string) string {
@@ -180,7 +181,7 @@ func TestTheRunnerRefusesToCompareAgainstAnUnfrozenManifest(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	out := filepath.Join(dir, "pair")
-	if code := run([]string{"pair", "-manifest", manifest, "-host", "/nonexistent", "-b-host", "/nonexistent", "-out", out}, getenv, &stdout, &stderr); code != exitRefused || !strings.Contains(stderr.String(), "not frozen") {
+	if code := run([]string{"pair", "-manifest", manifest, "-host", absent, "-b-host", absent, "-out", out}, getenv, &stdout, &stderr); code != exitRefused || !strings.Contains(stderr.String(), "not frozen") {
 		t.Fatalf("a pair run on an unfrozen manifest must be refused before a trial (exit %d): %s", code, stderr.String())
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
@@ -248,7 +249,7 @@ func TestATrialsWorldIsNeverInsideTheAccountsIdentities(t *testing.T) {
 	if err := os.Mkdir(base, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newHome(base, build{path: "/nonexistent"}, live, nil); err == nil || !strings.Contains(err.Error(), "inside the account's identities") {
+	if _, err := newHome(base, build{path: filepath.Join(t.TempDir(), "absent-aii")}, live, nil); err == nil || !strings.Contains(err.Error(), "inside the account's identities") {
 		t.Fatalf("a world under the account's ~/.aii must be refused before anything is made: %v", err)
 	}
 	if left, _ := os.ReadDir(base); len(left) != 0 {

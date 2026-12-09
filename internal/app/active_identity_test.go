@@ -85,7 +85,7 @@ func TestAStagedConfigurationDoesNotMoveTheRunningIdentity(t *testing.T) {
 	if err := startLiveForTest(next); err != nil {
 		t.Fatal(err)
 	}
-	if got := next.activeIdentity(next.configSnapshot().Identity); got.LedgerPath != ledgerB || got.KeyPath != keyB {
+	if got := next.activeIdentity(next.configSnapshot().Identity); realPath(got.LedgerPath) != realPath(ledgerB) || realPath(got.KeyPath) != realPath(keyB) {
 		t.Fatalf("the next start did not open the saved identity: %+v", got)
 	}
 	if next.door.kp.Fingerprint() == running {

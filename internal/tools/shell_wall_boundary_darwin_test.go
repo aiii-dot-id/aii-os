@@ -38,8 +38,8 @@ func TestOnAMacTheBoundaryRefusesWritesOutsideTheHome(t *testing.T) {
 	allowedByWall(t, f, "home write", `echo hi > in-home.txt && cat in-home.txt`, "hi")
 	allowedByWall(t, f, "temp write", `d=$(mktemp -d) && echo hi > "$d/t.txt" && cat "$d/t.txt" && rm -r "$d"`, "hi")
 
-	// Boundary off: the same outside write lands, and a kept place stays
-	// refused.
+	// Boundary off: the same outside write lands, and so does a write to a
+	// kept place: with the sandbox off there is no wall (A11P2).
 	f.reg.SetSandboxOff(true)
 	res = modelCall(t, f.reg, "shell", map[string]any{"command": write})
 	if res.ExitStatus == nil || *res.ExitStatus != 0 {
@@ -48,7 +48,7 @@ func TestOnAMacTheBoundaryRefusesWritesOutsideTheHome(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(outside, "f.txt")); err != nil || !strings.Contains(string(b), "x") {
 		t.Fatalf("with the boundary off the outside write did not land: %q %v", b, err)
 	}
-	refusedByKernel(t, f, "kept place, boundary off", `p=conf; q=ig.json; echo x > "$p$q"`)
+	allowedByWall(t, f, "kept place, boundary off", `p=conf; q=ig.json; echo x > "$p$q" && cat "$p$q"`, "x")
 }
 
 func TestOnAMacTheBoundaryDoesNotWidenFromTheHostsTMPDIR(t *testing.T) {

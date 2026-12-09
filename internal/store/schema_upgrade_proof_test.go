@@ -435,7 +435,7 @@ func TestSchemaUpgradeInspectionAcceptsAbsentNewRuntimeTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, facts, inspectErr := InspectCopy(t.Context(), path)
+	_, facts, inspectErr := InspectCopy(t.Context(), path, filepath.Join(t.TempDir(), "integrity"))
 	if inspectErr != nil {
 		t.Errorf("read-only inspection rejected an absent new runtime table: %v", inspectErr)
 	} else if facts.Ephemeral["curiosity_cue"] != 0 || facts.Ephemeral["conversations"] != 1 || facts.LastTurnSeq != 1 {

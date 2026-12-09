@@ -73,7 +73,7 @@ func noDebris(t *testing.T, dir string) {
 // without it. Two passes at one record are two snapshots, and the second
 // holds the day.
 func TestARuntimeChangeAtAnUnchangedRecordIsCaptured(t *testing.T) {
-	a, _, _ := maintApp(t)
+	a, _, _ := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 
@@ -90,16 +90,16 @@ func TestARuntimeChangeAtAnUnchangedRecordIsCaptured(t *testing.T) {
 	if snapshotSeq(t, snaps[0]) != snapshotSeq(t, snaps[1]) {
 		t.Fatalf("fixture: the record grew between the passes (%v)", snaps)
 	}
-	first, second := readReceipt(t, filepath.Join(dir, snaps[0])), readReceipt(t, filepath.Join(dir, snaps[1]))
+	first, second := readReceipt(t, openFixtureSnapshot(t, a, dir, snaps[0])), readReceipt(t, openFixtureSnapshot(t, a, dir, snaps[1]))
 	if first.Runtime.LifetimeTicks != 2 || first.Runtime.LastTurnSeq != 2 || first.Runtime.Ephemeral["conversations"] != 2 {
 		t.Fatalf("the first receipt is not the first morning: %+v", first.Runtime)
 	}
-	// The first maintenance pass recorded its own system notice after its snapshot.
-	if second.Runtime.LifetimeTicks != 5 || second.Runtime.LastTurnSeq != 6 || second.Runtime.Ephemeral["conversations"] != 6 {
+	// A proved backup adds no conversation. Both receipts must account for exactly the fixture turns.
+	if second.Runtime.LifetimeTicks != 5 || second.Runtime.LastTurnSeq != 5 || second.Runtime.Ephemeral["conversations"] != 5 {
 		t.Fatalf("THE DAY WAS NOT CAPTURED: the second receipt reads %+v", second.Runtime)
 	}
 	// And the receipt describes the file beside it, not the live store.
-	_, held, err := store.InspectCopy(t.Context(), filepath.Join(dir, snaps[1], SnapshotDB))
+	_, held, err := store.InspectCopy(t.Context(), filepath.Join(openFixtureSnapshot(t, a, dir, snaps[1]), SnapshotDB), filepath.Join(t.TempDir(), "integrity"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestARuntimeChangeAtAnUnchangedRecordIsCaptured(t *testing.T) {
 // stood — and the falsifier is any value that matches the live store,
 // which kept changing, instead of the captured point.
 func TestWhatIsAdmittedDuringTheCopyIsNotInTheSnapshot(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	live(t, a, 2)
@@ -148,7 +148,7 @@ func TestWhatIsAdmittedDuringTheCopyIsNotInTheSnapshot(t *testing.T) {
 	if len(snaps) != 1 {
 		t.Fatalf("an identity that went on living cost the day's snapshot: %v", snaps)
 	}
-	snap := filepath.Join(dir, snaps[0])
+	snap := openFixtureSnapshot(t, a, dir, snaps[0])
 	if got := snapshotSeq(t, snaps[0]); got != captured {
 		t.Fatalf("the snapshot is named for record %d, captured at %d", got, captured)
 	}
@@ -156,7 +156,7 @@ func TestWhatIsAdmittedDuringTheCopyIsNotInTheSnapshot(t *testing.T) {
 	if r.LastSeq != captured || r.Runtime.LifetimeTicks != 2 || r.Runtime.Ephemeral["conversations"] != 2 {
 		t.Fatalf("THE RECEIPT READ THE LIVE STORE, NOT THE CAPTURE: %+v", r)
 	}
-	head, held, err := store.InspectCopy(t.Context(), filepath.Join(snap, SnapshotDB))
+	head, held, err := store.InspectCopy(t.Context(), filepath.Join(snap, SnapshotDB), filepath.Join(t.TempDir(), "integrity"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestWhatIsAdmittedDuringTheCopyIsNotInTheSnapshot(t *testing.T) {
 // its pass would hold back the write-ahead log's reset for as long as
 // the process ran.
 func TestACancelledPassLeavesNoSnapshotAndNoPin(t *testing.T) {
-	a, _, _ := maintApp(t)
+	a, _, _ := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	live(t, a, 2)
@@ -221,7 +221,7 @@ func TestACancelledPassLeavesNoSnapshotAndNoPin(t *testing.T) {
 // that restores into a database naming less than its record; the pass
 // refuses, says so, and publishes nothing.
 func TestAMirrorBehindTheRecordIsRefused(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	kp, err := crypto.LoadKeyPair(keyPath)
@@ -287,7 +287,7 @@ func replaceFile(t *testing.T, from, to string) {
 // proof that exists for it. The last is the one only a restore can see:
 // the same identity, the same length, a different record.
 func TestASetThatIsNotOneInstantIsRefused(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 
@@ -321,7 +321,7 @@ func TestASetThatIsNotOneInstantIsRefused(t *testing.T) {
 	if len(snaps) != 3 {
 		t.Fatalf("fixture: %v", snaps)
 	}
-	A, B, C := filepath.Join(dir, snaps[0]), filepath.Join(dir, snaps[1]), filepath.Join(dir, snaps[2])
+	A, B, C := openFixtureSnapshot(t, a, dir, snaps[0]), openFixtureSnapshot(t, a, dir, snaps[1]), openFixtureSnapshot(t, a, dir, snaps[2])
 
 	// Another identity's record, for the first case.
 	otherDir := t.TempDir()
@@ -376,7 +376,7 @@ func TestASetThatIsNotOneInstantIsRefused(t *testing.T) {
 // A length agrees; only the hash says the database and the record are
 // the same record.
 func TestAMirrorOfAnotherHistoryIsRefused(t *testing.T) {
-	a, _, keyPath := maintApp(t)
+	a, _, keyPath := maintAppWithRecovery(t)
 	cfg := a.configSnapshot()
 	dir := a.backupsDir(cfg)
 	kp, err := crypto.LoadKeyPair(keyPath)

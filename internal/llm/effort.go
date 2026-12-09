@@ -1,6 +1,9 @@
 package llm
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 type Dialect string
 
@@ -48,6 +51,10 @@ type WirePlan struct {
 
 func (p WirePlan) Summary() string {
 	switch {
+	case p.Requested == "" && p.Sent:
+		return fmt.Sprintf("%s → %s (profile default)", p.Wire, p.Field)
+	case p.Requested == "" && p.Note != "":
+		return p.Note
 	case p.Requested == "":
 		return "provider default (none set)"
 	case p.Sent:
@@ -55,6 +62,24 @@ func (p WirePlan) Summary() string {
 	default:
 		return fmt.Sprintf("%s — NOT SENT: %s", p.Requested, p.Note)
 	}
+}
+
+func (cfg *ClientConfig) EffortPlan() WirePlan {
+	dialect := DialectFor(cfg.Provider)
+	plan := PlanEffort(dialect, cfg.ReasoningEffort, cfg.EffortLevels)
+
+	if dialect == DialectGemini && cfg.ThinkingMode == "off" && plan.Note == "" {
+		plan.Wire, plan.Sent = "", false
+		plan.Note = "thinking is off; no effort level is sent"
+	}
+
+	profile := cfg.ClaudeCode
+	if cfg.ReasoningEffort == "" && dialect == DialectAnthropic && cfg.Credential != nil &&
+		profile != nil && profile.Enabled && profile.OutputConfig != nil &&
+		slices.Contains(cfg.EffortLevels, profile.OutputConfig.Effort) {
+		plan.Wire, plan.Sent = profile.OutputConfig.Effort, true
+	}
+	return plan
 }
 
 func PlanEffort(d Dialect, requested string, levels []string) WirePlan {

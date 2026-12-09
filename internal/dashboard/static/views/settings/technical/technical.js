@@ -1,42 +1,47 @@
 import { S } from '../../../state.js';
-import { h, fill } from '../../../util.js';
+import { h } from '../../../util.js';
+import { reportPartFailure, clearPartFailure } from '../../../shell/part-failure.js';
+import { patchChildren, afterMorph } from '../../../dom.js';
 import * as sideNav from '../../../components/side-nav/side-nav.js';
 import { loadSees } from './sent.js';
 import { readLogs, drawLogs } from './logs.js';
+import { seesName } from './setting-names.js';
 import W from '../../../strings/settings-technical.js';
 import WF from '../../../strings/settings-technical-forms.js';
 
 const opened = load => (S.settingsIn ? S.settingsIn() : Promise.resolve()).then(load);
-const didNotOpen = err => import('../../../recovery.js').then(r => r.partFailed(W.title, err), () => {});
 const form = (id, load, draw, read) => {
+  const part = 'technical:' + id;
   let m = null, failed = false, reads = 0;
-  const stopped = err => { failed = true; didNotOpen(err); return true; };
+  const stopped = err => { failed = true; reportPartFailure(part, W.title, err); return true; };
+  const loaded = x => { m = x; clearPartFailure(part); return x; };
   return { id, label: () => WF.panels[id], live: true,
     read: () => {
       failed = false;
       if (!read) return;
       const mine = ++reads;
-      opened(load).then(x => { m = x; if (mine === reads && S.view === 'technical' && drawn?.panel === id) read(x); }, stopped);
+      opened(load).then(x => { loaded(x); if (mine === reads && S.view === 'technical' && drawn?.panel === id) read(x); }, stopped);
     },
     draw: (root, name, pane = root) => {
       if (m) return m[draw](root) !== false;
       if (failed) return true;
-      return opened(load).then(x => { m = x; return pane.dataset.panel !== id || x[draw](root) !== false; }, stopped);
+      return opened(load).then(x => { loaded(x); return pane.dataset.panel !== id || x[draw](root) !== false; }, stopped);
     } };
 };
 const forms = () => import('./forms.js');
-function logsParts(pane) {
-  if (!pane.querySelector(':scope > .technical__part')) pane.replaceChildren(h('div', { class: 'technical__part' }), h('div', { class: 'technical__part' }));
-  return pane.querySelectorAll(':scope > .technical__part');
-}
 const logsForm = form('logs', forms, 'drawLogsForm');
 function drawLogsPanel(pane) {
-  const [settings, reader] = logsParts(pane);
-  drawLogs(reader);
-  return logsForm.draw(settings, '', pane);
+  if (!pane.querySelector(':scope > .technical__part')) patchChildren(pane, h('div', { class: 'technical__part', 'data-key': 'logs-settings' }), h('div', { class: 'technical__part', 'data-key': 'logs-reader' }));
+  let res = true;
+  afterMorph(pane, () => {
+    const [settings, reader] = pane.querySelectorAll(':scope > .technical__part');
+    if (reader) drawLogs(reader);
+    if (settings) res = logsForm.draw(settings, '', pane);
+  });
+  return res;
 }
-const nameNow = () => { const name = (S.identityExists && S.stats && S.stats.name) || ''; return name === 'Unnamed' ? '' : name; };
-export const seesName = () => { const name = nameNow(); return name ? fill(W.sees, { name }) : W.seesNoName; };
+const nameNow = () => { return (S.identityExists && S.stats && S.stats.name) || ''; };
+export { seesName };
 const PANELS = [
   { id: 'sent', label: seesName, draw: loadSees },
   form('verification', forms, 'drawVerification', m => m.readRecordState()),
@@ -78,7 +83,7 @@ function skeleton(host) {
   const nav = h('div', { class: 'technical__nav' });
   const pane = h('div', { class: 'ledger-pane technical__pane' });
   const root = h('div', { class: 'technical' }, nav, title, pane);
-  host.replaceChildren(root);
+  patchChildren(host, root);
   return { root, title, nav, pane, panel: '', name: null, failed: false };
 }
 
@@ -93,7 +98,7 @@ export function renderTechnical() {
   const items = panels.map(p => ({ id: p.id, label: p.label(name), href: '#/settings/technical/' + p.id }));
   const listed = drawn.nav.firstChild;
   if (listed && drawn.name === name) sideNav.update(listed, { items, selected: want.id });
-  else drawn.nav.replaceChildren(sideNav.render({ label: W.title, items, selected: want.id }));
+  else patchChildren(drawn.nav, sideNav.render({ label: W.title, items, selected: want.id }));
   drawn.name = name;
   const rail = document.querySelector('#place-tabs .c-side-nav');
   if (rail) {

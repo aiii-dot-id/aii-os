@@ -5,7 +5,6 @@ package machine
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,12 +14,10 @@ import (
 
 const Supported = true
 
-var ErrNoRuntimeDir = errors.New("XDG_RUNTIME_DIR is not set to an absolute path, so the machine service's link has nowhere to lie")
-
 func LinkPath(dir string) (string, error) {
-	rt := os.Getenv("XDG_RUNTIME_DIR")
-	if !filepath.IsAbs(rt) {
-		return "", ErrNoRuntimeDir
+	rt, err := linkRuntimeDirCarried(os.Getenv("XDG_RUNTIME_DIR"), install.RuntimeDirResolved)
+	if err != nil {
+		return "", err
 	}
 	name := "aii-machine"
 	abs, err := filepath.Abs(dir)

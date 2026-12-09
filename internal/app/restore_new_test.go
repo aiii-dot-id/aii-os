@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,34 +22,21 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/continuity"
 	"github.com/aiii-dot-id/aii-os/internal/continuity/continuitytest"
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/dashboard"
+	"github.com/aiii-dot-id/aii-os/internal/fileperm"
+	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
-
-// restore_new_test.go — restore on a NEW machine (U7 phase C): an old
-// machine makes an escrow file and an encrypted snapshot the way a person
-// does from the page, those two files are all that leaves it, and a blank
-// machine's first boot puts the identity back and hands over to a live boot.
 
 const newMachinePass = "correct horse battery staple"
 
-// leftTheOldMachine is what a person carries away: the escrow file and the
-// newest snapshot, as bytes and a name.
 type leftTheOldMachine struct {
 	escrowFile    []byte
 	snapshotName  string
-	snapshotBytes []byte // an encrypted snapshot: one file
+	snapshotBytes []byte
 	through       uint64
 	identity      string
 }
 
-// oldMachine is the old machine built once per test binary, and
-// anotherOldMachine a second identity's, for the tests that hold one
-// identity's snapshot or key to another's. What comes back is bytes and a
-// name that no test changes, and building one is two passphrase
-// derivations at escrow.WorkFactor and a lived boot (about 8 s under the
-// race detector; 25 callers built their own). The second is built after
-// the first, so the two snapshots are seconds apart and never share a
-// name. A test whose old machine did something before or after its
-// snapshot builds its own (oldMachineLiving).
 var oldMachines struct {
 	mine, other         leftTheOldMachine
 	mineOnce, otherOnce sync.Once
@@ -64,9 +53,6 @@ func anotherOldMachine(t *testing.T) leftTheOldMachine {
 	return builtOnce(t, &oldMachines.otherOnce, &oldMachines.other)
 }
 
-// builtOnce is *slot, built by once if it has not been. A build that
-// failed left its once done and the slot empty: the test that built it
-// says why, and every later caller fails here.
 func builtOnce(t *testing.T, once *sync.Once, slot *leftTheOldMachine) leftTheOldMachine {
 	t.Helper()
 	once.Do(func() { *slot = oldMachineLiving(t, nil, nil) })
@@ -76,8 +62,6 @@ func builtOnce(t *testing.T, once *sync.Once, slot *leftTheOldMachine) leftTheOl
 	return *slot
 }
 
-// oldMachineLiving is oldMachine with what the old machine did just before
-// its snapshot and after it.
 func oldMachineLiving(t *testing.T, before, after func(*App)) leftTheOldMachine {
 	t.Helper()
 	r := newRestoreRig(t)
@@ -110,7 +94,6 @@ func oldMachineLiving(t *testing.T, before, after func(*App)) leftTheOldMachine 
 	return leftTheOldMachine{escrowFile: file, snapshotName: made.Name, snapshotBytes: raw, through: made.Record, identity: a.keyPair.Fingerprint()}
 }
 
-// blankMachine is a first boot with nothing in its directory.
 func blankMachine(t *testing.T) (*App, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -120,6 +103,168 @@ func blankMachine(t *testing.T) (*App, string) {
 		t.Fatalf("rig: a blank machine must be a first boot: %v %v", choice, err)
 	}
 	return a, dir
+}
+
+func blankMachineInTheStockLayout(t *testing.T) (*App, string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return blankMachineWithIdentityIn(t, home, filepath.Join(home, "data")), home
+}
+
+func blankMachineWithIdentityIn(t *testing.T, home, dataDir string) *App {
+	t.Helper()
+	cfg := safebootConfig(t, home, "New", filepath.Join(dataDir, "identity.sec"), filepath.Join(dataDir, "ledger.jsonl"), filepath.Join(dataDir, "aii.db"))
+	a := New(cfg)
+	if _, err := a.claimBeforeStart(); err != nil {
+		t.Fatalf("rig: the start's claim: %v", err)
+	}
+	if choice, err := a.chooseBoot(); err != nil || choice != bootFirstboot {
+		stopApp(t, a)
+		t.Fatalf("rig: a blank machine must be a first boot: %v %v", choice, err)
+	}
+	return a
+}
+
+func restoredThroughTheNewMachineDoor(t *testing.T, a *App, left leftTheOldMachine) {
+	t.Helper()
+	if _, err := a.continuity.NewMachineKeys(left.escrowFile, []byte(newMachinePass)); err != nil {
+		t.Fatalf("the keys: %v", err)
+	}
+	if err := a.continuity.NewMachineUpload(left.snapshotName, "", bytes.NewReader(left.snapshotBytes)); err != nil {
+		t.Fatalf("the snapshot's upload: %v", err)
+	}
+	done, err := a.continuity.NewMachineRestore(t.Context(), left.snapshotName, nil)
+	if err != nil || done.Identity != left.identity || done.RestoredTo != left.through {
+		t.Fatalf("THE RESTORE: %+v %v", done, err)
+	}
+	if _, safe := a.SafeMode(); safe || !a.live.Load() {
+		t.Fatal("the restored identity is not running")
+	}
+}
+
+type backupAfterTheRestore struct {
+	keptBefore    []string
+	made          []dashboard.ContinuitySnapshot
+	published     []bool
+	carried       []byte
+	backups       string
+	passRefusals  []string
+	carriedErr    error
+	guardRefusals []string
+}
+
+var snapshotGuardRefusals = []string{
+	"no private snapshot workspace",
+	"the live ledger and database must share the installation’s private data directory",
+	"no snapshot was made",
+}
+
+func isSnapshotGuardRefusal(line string) bool {
+	for _, words := range snapshotGuardRefusals {
+		if strings.Contains(line, words) {
+			return true
+		}
+	}
+	return false
+}
+
+func backUpAfterANewMachineRestore(t *testing.T, a *App, left leftTheOldMachine) backupAfterTheRestore {
+	t.Helper()
+	stopped := false
+	defer func() {
+		if !stopped {
+			stopApp(t, a)
+		}
+	}()
+	startFirstbootDashboardForTest(t, a)
+	log := logsink.CaptureForTest(t)
+	restoredThroughTheNewMachineDoor(t, a, left)
+	var got backupAfterTheRestore
+	backups := a.backupsDir(a.configSnapshot())
+	entries, err := os.ReadDir(backups)
+	if err != nil {
+		t.Fatalf("the backup directory after the restore: %v", err)
+	}
+	for _, e := range entries {
+		got.keptBefore = append(got.keptBefore, e.Name())
+	}
+	atPass := len(log.Lines())
+	maintenancePass(t, a)
+	passLines := log.Lines()[atPass:]
+	for _, s := range continuityDoor(a).View().Snapshots {
+		if slices.Contains(got.keptBefore, s.Name) {
+			continue
+		}
+		st, err := os.Lstat(filepath.Join(backups, s.Name))
+		got.made = append(got.made, s)
+		got.published = append(got.published, err == nil && st.Mode().IsRegular())
+	}
+	got.carried, got.carriedErr = os.ReadFile(filepath.Join(backups, left.snapshotName))
+	got.backups = backups
+	stopApp(t, a)
+	stopped = true
+	for _, line := range log.Lines() {
+		if isSnapshotGuardRefusal(line) {
+			got.guardRefusals = append(got.guardRefusals, line)
+		}
+	}
+	for _, line := range passLines {
+		if isSnapshotGuardRefusal(line) {
+			got.passRefusals = append(got.passRefusals, line)
+		}
+	}
+	return got
+}
+
+func TestAnIdentityRestoredInTheStockLayoutBacksUpAgain(t *testing.T) {
+	left := oldMachine(t)
+	a, home := blankMachineInTheStockLayout(t)
+	got := backUpAfterANewMachineRestore(t, a, left)
+
+	if len(got.made) != 1 {
+		t.Errorf("THE RESTORED IDENTITY'S PASS PUBLISHED %d NEW SNAPSHOT(S), want one: %+v (kept before it: %v)", len(got.made), got.made, got.keptBefore)
+	}
+	for i, s := range got.made {
+		if !s.Encrypted || !strings.HasSuffix(s.Name, ".tar.age") || !got.published[i] {
+			t.Errorf("THE NEW SNAPSHOT IS NOT AN ENCRYPTED FILE IN THE BACKUP DIRECTORY: %+v published=%v", s, got.published[i])
+		}
+	}
+	if got.carriedErr != nil || !bytes.Equal(got.carried, left.snapshotBytes) {
+		t.Errorf("THE SNAPSHOT CARRIED FROM THE OLD MACHINE IS NOT KEPT AS IT CAME (%s): %v", left.snapshotName, got.carriedErr)
+	}
+	t.Logf("STOCK_CARRIED name=%s sha256_before=%x sha256_after=%x", left.snapshotName, sha256.Sum256(left.snapshotBytes), sha256.Sum256(got.carried))
+	for _, s := range got.made {
+		fresh, err := os.ReadFile(filepath.Join(got.backups, s.Name))
+		if err != nil || bytes.Equal(fresh, left.snapshotBytes) || len(fresh) == 0 {
+			t.Errorf("THE NEW SNAPSHOT %s IS NOT A DISTINCT FILE THIS PASS WROTE: %v", s.Name, err)
+			continue
+		}
+		t.Logf("STOCK_NEW name=%s sha256=%x", s.Name, sha256.Sum256(fresh))
+	}
+	if len(got.guardRefusals) != 0 {
+		t.Errorf("THE BACKUP GUARD REFUSED THE RESTORED IDENTITY'S WORKSPACE:\n%s", strings.Join(got.guardRefusals, "\n"))
+	}
+	if private, err := fileperm.IsOwnerOnlyDir(filepath.Join(home, "data")); err != nil || !private {
+		t.Errorf("<home>/data is not the owner's alone: %v %v", private, err)
+	}
+}
+
+func TestAnIdentityRestoredBesideItsConfigurationIsRefusedABackupControl(t *testing.T) {
+	left := oldMachine(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := blankMachineWithIdentityIn(t, home, home)
+	got := backUpAfterANewMachineRestore(t, a, left)
+
+	if len(got.made) != 0 || len(got.passRefusals) == 0 {
+		t.Fatalf("THE CONTROL DOES NOT DISCRIMINATE: outside the stock layout the pass published %d snapshot(s) %+v and its guard logged %d refusal(s)", len(got.made), got.made, len(got.passRefusals))
+	}
+	t.Logf("control: new snapshots %d; the pass's guard logged %d refusal(s), the first: %s", len(got.made), len(got.passRefusals), got.passRefusals[0])
 }
 
 func TestASnapshotMadeBeforeSigningIsRestoredAtFirstBootsDoor(t *testing.T) {
@@ -155,9 +300,6 @@ func TestASnapshotMadeBeforeSigningIsRestoredAtFirstBootsDoor(t *testing.T) {
 	}
 }
 
-// THE JOURNEY: two files and a passphrase, and the identity is running on a
-// machine that had never seen it — through the record the snapshot held, with
-// nothing set aside, because nothing was here.
 func TestAnIdentityIsRestoredOnAMachineThatNeverHeldIt(t *testing.T) {
 	left := oldMachine(t)
 	a, dir := blankMachine(t)
@@ -177,12 +319,7 @@ func TestAnIdentityIsRestoredOnAMachineThatNeverHeldIt(t *testing.T) {
 	if err != nil || keys.Identity != left.identity || !keys.HoldsSnapshotKey {
 		t.Fatalf("the keys: %+v %v", keys, err)
 	}
-	// THE ESCROW RECEIPT IS SIGNED AT THIS DOOR. A pass encrypts only where
-	// a receipt says an escrow of the host's snapshot key was opened, and
-	// this door signed none: an identity that had been encrypting
-	// published every snapshot in the clear from its first pass on the new
-	// machine. The person has just shown the file and its passphrase,
-	// which is all a check proves.
+
 	restoredKey, err := crypto.LoadKeyPair(filepath.Join(dir, "identity.sec"))
 	if err != nil {
 		t.Fatal(err)
@@ -191,12 +328,11 @@ func TestAnIdentityIsRestoredOnAMachineThatNeverHeldIt(t *testing.T) {
 	if err := continuitytest.CheckedReceipt(filepath.Join(dir, "identity.sec"), restoredKey.PublicKeyBytes(), hostRecipient); err != nil {
 		t.Fatalf("THE NEW-MACHINE DOOR SIGNED NO ESCROW RECEIPT that this identity's key holds for the snapshot key now on this host: snapshots made here would not be encrypted (%v)", err)
 	}
-	// From here the directory holds identity evidence; the marker is what
-	// keeps the next start at this door.
+
 	if choice, err := New(a.cfg).chooseBoot(); err != nil || choice != bootFirstboot {
 		t.Fatalf("AN INTERRUPTED RESTORE WOULD BE REFUSED AT THE NEXT START: %v %v", choice, err)
 	}
-	// The same act again is the same act: a key is never written over.
+
 	if _, err := a.continuity.NewMachineKeys(left.escrowFile, []byte(newMachinePass)); err != nil {
 		t.Errorf("the first act made twice: %v", err)
 	}
@@ -213,7 +349,7 @@ func TestAnIdentityIsRestoredOnAMachineThatNeverHeldIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("THE RESTORE: %v", err)
 	}
-	if done.Identity != left.identity || done.RestoredTo != left.through || a.ledger == nil || a.ledger.LastSeq() != left.through {
+	if done.Identity != left.identity || done.RestoredTo != left.through || a.ledger == nil || a.ledger.LastSeq() != left.through+saidRestore {
 		t.Fatalf("restored %+v, want identity %s through %d", done, left.identity, left.through)
 	}
 	if _, safe := a.SafeMode(); safe || !a.live.Load() {
@@ -222,8 +358,7 @@ func TestAnIdentityIsRestoredOnAMachineThatNeverHeldIt(t *testing.T) {
 	if continuity.RestoringOnNewMachine(continuitySettingsOf(a.configSnapshot())) {
 		t.Error("the marker outlived the restore it guarded")
 	}
-	// What the door received is the identity's kept snapshot now, and the
-	// door's own directory is gone.
+
 	if fileExists(filepath.Join(dir, "restore-new-machine")) || !fileExists(filepath.Join(a.backupsDir(a.configSnapshot()), left.snapshotName)) {
 		t.Error("the snapshot the door received is not among the identity's kept snapshots, or the door's directory outlived the restore")
 	}
@@ -235,7 +370,7 @@ func TestAnIdentityIsRestoredOnAMachineThatNeverHeldIt(t *testing.T) {
 	}
 
 	appendFixtureEvent(t, a, filepath.Join(dir, "identity.sec"), "exp_on_the_new_machine")
-	if a.ledger.LastSeq() != left.through+1 {
+	if a.ledger.LastSeq() != left.through+saidRestore+1 {
 		t.Fatalf("an append after the restore landed at %d", a.ledger.LastSeq())
 	}
 	if a.dashboard != first {
@@ -282,10 +417,6 @@ func TestARestoreOnANewMachineSendsNothingItBroughtBackAgain(t *testing.T) {
 	settledOnce(t, c, settled)
 }
 
-// ANOTHER IDENTITY'S SNAPSHOT IS NOT RESTORED UNDER THESE KEYS. The two
-// files are bound to each other by the proof: the snapshot's identity is
-// held to the key the escrow put back. The keys stay, the door stays open,
-// and the right snapshot then restores.
 func TestASnapshotOfAnotherIdentityIsNotRestoredUnderTheseKeys(t *testing.T) {
 	mine, other := oldMachine(t), anotherOldMachine(t)
 	a, dir := blankMachine(t)
@@ -314,11 +445,9 @@ func TestASnapshotOfAnotherIdentityIsNotRestoredUnderTheseKeys(t *testing.T) {
 	}
 }
 
-// A MACHINE THAT HOLDS AN IDENTITY IS NOT A NEW MACHINE, and a snapshot's
-// folder may hold only what a snapshot holds.
 func TestTheNewMachineDoorRefusesWhatIsNotItsToDo(t *testing.T) {
 	left := oldMachine(t)
-	// Another identity's key is here already.
+
 	a, dir := blankMachine(t)
 	defer stopApp(t, a)
 	other := anotherOldMachine(t)
@@ -352,15 +481,6 @@ func TestTheNewMachineDoorRefusesWhatIsNotItsToDo(t *testing.T) {
 	}
 }
 
-// THE LAST ARRIVAL UNDER A NAME IS THE ONE THE PERSON MEANS. A snapshot's
-// name holds a second and a record number and nothing of whose it is, so
-// two identities make the same one. A person who picks the wrong file
-// first (refused, as another identity's) and then the right one UNDER THE
-// SAME NAME must get the right one: it used to be answered "it arrived
-// before", and the wrong bytes stayed for good. What stood under the name
-// in the door's directory was only the door's earlier arrival, sent from
-// the person's own copy, so it is replaced; and nothing the door receives
-// is among an identity's kept snapshots until the restore is done.
 func TestTheRightSnapshotArrivesAfterAWrongOneOfTheSameName(t *testing.T) {
 	mine, other := oldMachine(t), anotherOldMachine(t)
 	a, dir := blankMachine(t)
@@ -368,7 +488,7 @@ func TestTheRightSnapshotArrivesAfterAWrongOneOfTheSameName(t *testing.T) {
 	if _, err := a.continuity.NewMachineKeys(mine.escrowFile, []byte(newMachinePass)); err != nil {
 		t.Fatal(err)
 	}
-	name := mine.snapshotName // and the other identity's file is carried under it
+	name := mine.snapshotName
 	if err := a.continuity.NewMachineUpload(name, "", bytes.NewReader(other.snapshotBytes)); err != nil {
 		t.Fatal(err)
 	}
@@ -397,9 +517,6 @@ func TestTheRightSnapshotArrivesAfterAWrongOneOfTheSameName(t *testing.T) {
 	}
 }
 
-// SO DOES A PLAINTEXT SNAPSHOT'S FOLDER sent again under its name: a
-// folder takes its name at the third act, and one that took it before is
-// replaced by the folder that arrived since, not kept in its way.
 func TestAFolderSentAgainReplacesTheOneThatTookItsName(t *testing.T) {
 	left := oldMachine(t)
 	a, dir := blankMachine(t)
@@ -425,13 +542,8 @@ func TestAFolderSentAgainReplacesTheOneThatTookItsName(t *testing.T) {
 	}
 }
 
-// "THE KEYS ARE IN PLACE" IS SAID ONLY OF KEYS THAT WERE READ BACK. Every way
-// of looking at the place a key goes ends in one of three answers, and a
-// failure to look is not "nothing is there".
 func TestKeysAreNotReportedInPlaceOverAFilesystemFailure(t *testing.T) {
-	// The failures are built from shapes no user can read through — a
-	// directory where a file goes, a file where a directory goes — because a
-	// permission bit is not a failure to the root these gates run as.
+
 	mine := oldMachine(t)
 	for _, tc := range []struct {
 		what   string
@@ -476,12 +588,6 @@ func TestKeysAreNotReportedInPlaceOverAFilesystemFailure(t *testing.T) {
 	}
 }
 
-// lookingThroughAFileSays is the refusal a key path under a FILE meets.
-// Unix cannot look through a file (ENOTDIR), and the look refuses. Go
-// reports that on Windows as ERROR_PATH_NOT_FOUND — nothing is there, a
-// true answer — so the restore goes on and refuses one step later, when
-// the key's directory cannot be made. Either way no key is reported in
-// place.
 func lookingThroughAFileSays() string {
 	if runtime.GOOS == "windows" {
 		return "could not be made"
@@ -489,10 +595,6 @@ func lookingThroughAFileSays() string {
 	return "cannot be looked at"
 }
 
-// A KEY IS IN PLACE WHEN IT HAS BEEN READ BACK FROM THE DISK A LATER START
-// WILL READ IT FROM — not when a write returned no error. A disk that takes
-// the bytes and gives back others is the case nothing else here can catch,
-// and "the keys are in place" is the sentence a person acts on.
 func TestAKeyThatDoesNotReadBackIsNotInPlace(t *testing.T) {
 	mine := oldMachine(t)
 	a, _ := blankMachine(t)
@@ -518,13 +620,6 @@ func TestAKeyThatDoesNotReadBackIsNotInPlace(t *testing.T) {
 	}
 }
 
-// A RESTORE WHOSE START STOPS AT A PAGE DOES NOT SAY "THROUGH RECORD 0". A
-// start that stops at a step it could not complete (here the provider the
-// configuration names is not there, and the restore gave none) comes up at
-// the SAFE page with the record closed, so there is no record to count. The
-// door said "Restored through record 0" and the log "through record 0"; it
-// says the identity is restored and its start stopped in SAFE, and the page
-// is the identity's own and says why.
 func TestARestoreOnANewMachineWhoseStartStopsAtAPageSaysSo(t *testing.T) {
 	left := oldMachine(t)
 	dir := t.TempDir()
@@ -556,14 +651,6 @@ func TestARestoreOnANewMachineWhoseStartStopsAtAPageSaysSo(t *testing.T) {
 	}
 }
 
-// AN UPLOAD THAT STOPS ARRIVING IS ENDED, AND WHAT ARRIVED IS REMOVED.
-// Through first boot's own route: a peer sends the head of an upload and a
-// byte, keeps the connection, and sends nothing more. Nothing ended it: the
-// upload, its half-written file and its connection stayed for as long as
-// the peer liked. The body now has a read deadline that each byte moves
-// forward, maintenance.restore_upload_idle_seconds after the last one: an
-// upload still arriving, however slowly, is never cut, and one that has
-// stopped is ended and answered, and what had arrived of it removed.
 func TestAnUploadThatStopsArrivingIsEnded(t *testing.T) {
 	left := oldMachine(t)
 	a, dir := blankMachine(t)
@@ -608,8 +695,7 @@ func TestAnUploadThatStopsArrivingIsEnded(t *testing.T) {
 		resp.Body.Close()
 		answered <- answer{status: resp.StatusCode, body: string(body), err: err}
 	}()
-	// arriving lists what an upload has written so far, wherever under the
-	// home: the snapshot's name under the pass's work prefix.
+
 	arriving := func() []string {
 		var work []string
 		filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
@@ -620,8 +706,7 @@ func TestAnUploadThatStopsArrivingIsEnded(t *testing.T) {
 		})
 		return work
 	}
-	// Seven bytes, three tenths of a second apart: two seconds of an upload
-	// still arriving under a wait of one.
+
 	for i := 0; i < 7; i++ {
 		if _, err := conn.Write(left.snapshotBytes[i : i+1]); err != nil {
 			t.Fatalf("byte %d of an upload still arriving could not be sent: %v", i, err)
@@ -637,7 +722,6 @@ func TestAnUploadThatStopsArrivingIsEnded(t *testing.T) {
 		t.Fatal("rig: nothing of the upload is on this machine while it arrives")
 	}
 
-	// Nothing more is sent, and the connection is kept.
 	var got answer
 	select {
 	case got = <-answered:
@@ -651,7 +735,7 @@ func TestAnUploadThatStopsArrivingIsEnded(t *testing.T) {
 	if work := arriving(); len(work) != 0 {
 		t.Fatalf("WHAT ARRIVED OF AN UPLOAD THAT WAS ENDED IS STILL HERE: %v", work)
 	}
-	// The same snapshot sent again, whole, arrives.
+
 	if err := a.continuity.NewMachineUpload(left.snapshotName, "", bytes.NewReader(left.snapshotBytes)); err != nil {
 		t.Fatalf("the snapshot sent again: %v", err)
 	}

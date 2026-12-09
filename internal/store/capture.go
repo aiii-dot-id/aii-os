@@ -18,6 +18,108 @@ import (
 
 var ErrNotAtBoundary = errors.New("the projection mirror is not at the captured boundary")
 
+type ScratchWriteError struct {
+	Path string
+	Err  error
+}
+
+func (e *ScratchWriteError) Error() string {
+	return fmt.Sprintf("scratch write %s: %v", e.Path, e.Err)
+}
+
+func (e *ScratchWriteError) Unwrap() error { return e.Err }
+
+type scratchSeamsKey struct{}
+
+type ScratchSeams struct {
+	MkdirAll            func(path string, perm os.FileMode) error
+	CreateTemp          func(dir, pattern string) (*os.File, error)
+	OpenDest            func(name string, flag int, perm os.FileMode) (*os.File, error)
+	WriteDest           func(f *os.File, p []byte) (int, error)
+	SyncDest            func(f *os.File) error
+	CloseDest           func(f *os.File) error
+	OpenSrc             func(name string) (*os.File, error)
+	ReadSrc             func(f *os.File, p []byte) (int, error)
+	CloseSrc            func(f *os.File) error
+	BeforeRemoveScratch func(dir string)
+}
+
+func WithScratchSeams(ctx context.Context, s ScratchSeams) context.Context {
+	return context.WithValue(ctx, scratchSeamsKey{}, s)
+}
+
+func scratchSeamsFrom(ctx context.Context) ScratchSeams {
+	if ctx != nil {
+		if s, ok := ctx.Value(scratchSeamsKey{}).(ScratchSeams); ok {
+			return s
+		}
+	}
+	return ScratchSeams{}
+}
+
+func (s ScratchSeams) mkdirAll(path string, perm os.FileMode) error {
+	if s.MkdirAll != nil {
+		return s.MkdirAll(path, perm)
+	}
+	return os.MkdirAll(path, perm)
+}
+
+func (s ScratchSeams) createTemp(dir, pattern string) (*os.File, error) {
+	if s.CreateTemp != nil {
+		return s.CreateTemp(dir, pattern)
+	}
+	return os.CreateTemp(dir, pattern)
+}
+
+func (s ScratchSeams) openDest(name string, flag int, perm os.FileMode) (*os.File, error) {
+	if s.OpenDest != nil {
+		return s.OpenDest(name, flag, perm)
+	}
+	return os.OpenFile(name, flag, perm)
+}
+
+func (s ScratchSeams) writeDest(f *os.File, p []byte) (int, error) {
+	if s.WriteDest != nil {
+		return s.WriteDest(f, p)
+	}
+	return f.Write(p)
+}
+
+func (s ScratchSeams) syncDest(f *os.File) error {
+	if s.SyncDest != nil {
+		return s.SyncDest(f)
+	}
+	return f.Sync()
+}
+
+func (s ScratchSeams) closeDest(f *os.File) error {
+	if s.CloseDest != nil {
+		return s.CloseDest(f)
+	}
+	return f.Close()
+}
+
+func (s ScratchSeams) openSrc(name string) (*os.File, error) {
+	if s.OpenSrc != nil {
+		return s.OpenSrc(name)
+	}
+	return os.Open(name)
+}
+
+func (s ScratchSeams) readSrc(f *os.File, p []byte) (int, error) {
+	if s.ReadSrc != nil {
+		return s.ReadSrc(f, p)
+	}
+	return f.Read(p)
+}
+
+func (s ScratchSeams) closeSrc(f *os.File) error {
+	if s.CloseSrc != nil {
+		return s.CloseSrc(f)
+	}
+	return f.Close()
+}
+
 const backupStepPages = 1024
 
 type Pin struct {
@@ -78,6 +180,22 @@ func (f RuntimeFacts) differs(other RuntimeFacts, changes map[string]RuntimeConv
 
 type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (s *Store) UncompressedSizeBytes() (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var pageCount, pageSize int64
+	if err := s.db.QueryRow(`PRAGMA page_count`).Scan(&pageCount); err != nil {
+		return 0, fmt.Errorf("query database page_count: %w", err)
+	}
+	if err := s.db.QueryRow(`PRAGMA page_size`).Scan(&pageSize); err != nil {
+		return 0, fmt.Errorf("query database page_size: %w", err)
+	}
+	if pageCount < 0 || pageSize <= 0 {
+		return 0, fmt.Errorf("invalid database page geometry: count=%d size=%d", pageCount, pageSize)
+	}
+	return pageCount * pageSize, nil
 }
 
 func (s *Store) PinAt(ctx context.Context, seq uint64, hash string) (*Pin, error) {
@@ -188,7 +306,7 @@ func (p *Pin) Release() {
 	p.conn = nil
 }
 
-func InspectCopy(ctx context.Context, path string) (MirrorHead, RuntimeFacts, error) {
+func InspectCopy(ctx context.Context, path, scratchDir string) (MirrorHead, RuntimeFacts, error) {
 	if err := compressvfs.Register(); err != nil {
 		return MirrorHead{}, RuntimeFacts{}, fmt.Errorf("inspect: %w", err)
 	}
@@ -199,15 +317,15 @@ func InspectCopy(ctx context.Context, path string) (MirrorHead, RuntimeFacts, er
 	if err := checkNoDatabaseSidecars(path); err != nil {
 		return MirrorHead{}, RuntimeFacts{}, fmt.Errorf("inspect requires a standalone image: %w", err)
 	}
+	if err := integrityOnScratchCopy(ctx, path, scratchDir); err != nil {
+		return MirrorHead{}, RuntimeFacts{}, err
+	}
 	db, err := sql.Open("sqlite", databaseURI(path)+"?vfs="+compressvfs.Name+"&mode=ro&immutable=1&_pragma=query_only(1)")
 	if err != nil {
 		return MirrorHead{}, RuntimeFacts{}, fmt.Errorf("inspect: %w", err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err := pragmaClean(ctx, db, "integrity_check", "ok"); err != nil {
-		return MirrorHead{}, RuntimeFacts{}, err
-	}
 	if err := pragmaClean(ctx, db, "foreign_key_check", ""); err != nil {
 		return MirrorHead{}, RuntimeFacts{}, err
 	}
@@ -220,6 +338,93 @@ func InspectCopy(ctx context.Context, path string) (MirrorHead, RuntimeFacts, er
 		return MirrorHead{}, RuntimeFacts{}, fmt.Errorf("inspect: %w", err)
 	}
 	return head, facts, nil
+}
+
+func integrityOnScratchCopy(ctx context.Context, path, scratchDir string) (retErr error) {
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("integrity check: %w", err)
+	}
+	seams := scratchSeamsFrom(ctx)
+	_, statErr := os.Stat(scratchDir)
+	made := errors.Is(statErr, os.ErrNotExist)
+	if err := seams.mkdirAll(scratchDir, 0o700); err != nil {
+		return fmt.Errorf("integrity check: scratch folder: %w", &ScratchWriteError{Path: scratchDir, Err: err})
+	}
+	if made {
+		defer func() {
+			if err := os.Remove(scratchDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, fmt.Errorf("integrity check: scratch folder not removed: %w", err))
+			}
+		}()
+	}
+	out, err := seams.createTemp(scratchDir, ".integrity-*.db")
+	if err != nil {
+		return fmt.Errorf("integrity check: scratch copy: %w", &ScratchWriteError{Path: scratchDir, Err: err})
+	}
+	copyPath := out.Name()
+	defer func() {
+		for _, p := range []string{copyPath + "-wal", copyPath + "-shm", copyPath + "-journal", copyPath} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, fmt.Errorf("integrity check: scratch copy not removed: %w", err))
+			}
+		}
+	}()
+	in, err := seams.openSrc(path)
+	if err != nil {
+		var closeErr error
+		if cerr := seams.closeDest(out); cerr != nil {
+			closeErr = &ScratchWriteError{Path: copyPath, Err: cerr}
+		}
+		return errors.Join(fmt.Errorf("integrity check: %w", err), closeErr)
+	}
+
+	copyErr := copyToScratch(ctx, copyPath, out, in, seams)
+	inCloseErr := seams.closeSrc(in)
+	var outCloseErr error
+	if cerr := seams.closeDest(out); cerr != nil {
+		outCloseErr = &ScratchWriteError{Path: copyPath, Err: cerr}
+	}
+	if err := errors.Join(copyErr, inCloseErr, outCloseErr); err != nil {
+		return fmt.Errorf("integrity check: scratch copy: %w", err)
+	}
+	db, err := sql.Open("sqlite", databaseURI(copyPath)+"?vfs="+compressvfs.Name+"&mode=rw&_pragma=query_only(1)")
+	if err != nil {
+		return fmt.Errorf("integrity check: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	return errors.Join(pragmaClean(ctx, db, "integrity_check", "ok"), db.Close())
+}
+
+func copyToScratch(ctx context.Context, dstPath string, dst, src *os.File, seams ScratchSeams) error {
+	buf := make([]byte, 1<<20)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, rerr := seams.readSrc(src, buf)
+		if n > 0 {
+			p := buf[:n]
+			for len(p) > 0 {
+				nw, werr := seams.writeDest(dst, p)
+				if nw > 0 {
+					p = p[nw:]
+				}
+				if werr != nil {
+					return &ScratchWriteError{Path: dstPath, Err: werr}
+				}
+				if nw == 0 {
+					return &ScratchWriteError{Path: dstPath, Err: io.ErrShortWrite}
+				}
+			}
+		}
+		if rerr == io.EOF {
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
 }
 
 func pragmaClean(ctx context.Context, db *sql.DB, pragma, clean string) error {
@@ -387,21 +592,31 @@ func shortHash(h string) string {
 }
 
 func ProveRestore(ctx context.Context, dbCopy, ledgerCopy, scratchDir string, verified MirrorHead) (_ MirrorHead, _ RestoredRuntimeFacts, retErr error) {
-	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+	if err := ctx.Err(); err != nil {
 		return MirrorHead{}, RestoredRuntimeFacts{}, fmt.Errorf("restore proof: %w", err)
 	}
+	seams := scratchSeamsFrom(ctx)
+	if err := seams.mkdirAll(scratchDir, 0o700); err != nil {
+		return MirrorHead{}, RestoredRuntimeFacts{}, fmt.Errorf("restore proof: %w", &ScratchWriteError{Path: scratchDir, Err: err})
+	}
 	defer func() {
+		if seams.BeforeRemoveScratch != nil {
+			seams.BeforeRemoveScratch(scratchDir)
+		}
 		if err := os.RemoveAll(scratchDir); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("restore proof: scratch not removed: %w", err))
 		}
 	}()
 	scratch := filepath.Join(scratchDir, "aii.db")
-	if err := copyFileSynced(dbCopy, scratch); err != nil {
+	if err := copyFileSyncedContext(ctx, dbCopy, scratch); err != nil {
 		return MirrorHead{}, RestoredRuntimeFacts{}, fmt.Errorf("restore proof: %w", err)
 	}
 	for _, suffix := range []string{"-wal", "-journal"} {
-		if err := copyFileSynced(dbCopy+suffix, scratch+suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return MirrorHead{}, RestoredRuntimeFacts{}, fmt.Errorf("restore proof: copy recovery file %s: %w", suffix, err)
+		if err := copyFileSyncedContext(ctx, dbCopy+suffix, scratch+suffix); err != nil {
+			var swe *ScratchWriteError
+			if errors.As(err, &swe) || !errors.Is(err, os.ErrNotExist) {
+				return MirrorHead{}, RestoredRuntimeFacts{}, fmt.Errorf("restore proof: copy recovery file %s: %w", suffix, err)
+			}
 		}
 	}
 	st, err := OpenAndReplay(ctx, scratch, verified, func(yield func(*ledger.Event) error) error { return ledger.Stream(ledgerCopy, yield) })
@@ -425,22 +640,37 @@ func ProveRestore(ctx context.Context, dbCopy, ledgerCopy, scratchDir string, ve
 }
 
 func copyFileSynced(src, dst string) error {
-	in, err := os.Open(src)
+	return copyFileSyncedContext(context.Background(), src, dst)
+}
+
+func copyFileSyncedContext(ctx context.Context, src, dst string) error {
+	seams := scratchSeamsFrom(ctx)
+	in, err := seams.openSrc(src)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := seams.openDest(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return errors.Join(&ScratchWriteError{Path: dst, Err: err}, seams.closeSrc(in))
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
+	copyErr := copyToScratch(ctx, dst, out, in, seams)
+	inCloseErr := seams.closeSrc(in)
+	if copyErr != nil || inCloseErr != nil {
+		var outCloseErr error
+		if cerr := seams.closeDest(out); cerr != nil {
+			outCloseErr = &ScratchWriteError{Path: dst, Err: cerr}
+		}
+		return errors.Join(copyErr, inCloseErr, outCloseErr)
 	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		return err
+	if err := seams.syncDest(out); err != nil {
+		var outCloseErr error
+		if cerr := seams.closeDest(out); cerr != nil {
+			outCloseErr = &ScratchWriteError{Path: dst, Err: cerr}
+		}
+		return errors.Join(&ScratchWriteError{Path: dst, Err: err}, outCloseErr)
 	}
-	return out.Close()
+	if err := seams.closeDest(out); err != nil {
+		return &ScratchWriteError{Path: dst, Err: err}
+	}
+	return nil
 }

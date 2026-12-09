@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -28,7 +26,7 @@ const norm = s => (s || '').replace(/\s+/g, ' ').trim();
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
 const tick = () => new Promise(r => setTimeout(r, 40));
-const stats = { name: 'Mira', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 3, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const stats = { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 40, lifetime_ticks: 1, belief_count: 3, intention_count: 0, experience_count: 0, reflection_count: 0 };
 const beliefs = [
   { id: 'b1', statement: 'A deploy should go to staging first.', ring: 3, status: 'confirmed', evidence_count: 4, confidence: 0.91 },
   { id: 'b2', statement: 'The grant deadline might move if we ask early.', ring: 3, status: 'new', evidence_count: 1, confidence: 0.4 },

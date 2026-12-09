@@ -18,7 +18,7 @@ func TestOverlayPushWithoutQuery(t *testing.T) {
 
 	s := New("127.0.0.1", 0, &WSHandler{
 		GetStats: func() (*StatsResponse, error) {
-			return &StatsResponse{Name: "X"}, nil
+			return &StatsResponse{Born: true, Name: "X"}, nil
 		},
 	})
 	s.overlayDir = dir

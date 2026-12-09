@@ -34,8 +34,8 @@ func TestQueueWorkersDerivesFromParallelSubagents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Agency.QueueWorkers != cfg.Agency.MaxParallelSubagents {
-		t.Fatalf("queue_workers %d must derive from max_parallel_subagents %d when unset",
+	if cfg.Agency.QueueWorkers != cfg.Agency.MaxParallelSubagents+1 {
+		t.Fatalf("queue_workers %d must leave one worker beyond the child limit %d when unset",
 			cfg.Agency.QueueWorkers, cfg.Agency.MaxParallelSubagents)
 	}
 	if cfg.Agency.QueueWorkers < 1 {

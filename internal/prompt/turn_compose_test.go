@@ -46,7 +46,12 @@ func TestComposeTurnCarriesTheWorkingStateInTheBlock(t *testing.T) {
 func TestAComposeWithoutABlockKeepsTheWorkingStateInItsText(t *testing.T) {
 	composer, _ := setupComposer(t)
 	for name, compose := range map[string]func(string, int) (*Prompt, error){
-		"Compose": composer.Compose, "ComposeFolded": composer.ComposeFolded,
+		"Compose": composer.Compose,
+		// A child's leg has no working state of its own: what it is given for
+		// its task travels as Ring 4 context sections (composeLeg).
+		"ComposeChildWithContext": func(work string, reserve int) (*Prompt, error) {
+			return composer.ComposeChildWithContext(composer.MaxTokens(), reserve, true, []Section{{Name: "Task", Content: work}})
+		},
 	} {
 		p, err := compose("### Standing state (yours)\nwaiting on the review", 0)
 		if err != nil {
@@ -55,7 +60,7 @@ func TestAComposeWithoutABlockKeepsTheWorkingStateInItsText(t *testing.T) {
 		if p.Turn != "" {
 			t.Fatalf("%s filled a block no caller sends: %q", name, p.Turn)
 		}
-		if !strings.Contains(p.Text, "What Is Right in Front of You") {
+		if !strings.Contains(p.Text, "waiting on the review") {
 			t.Fatalf("%s left Ring 4 out of the system text", name)
 		}
 	}

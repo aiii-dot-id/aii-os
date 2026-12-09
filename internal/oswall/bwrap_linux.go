@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,27 +45,16 @@ func UsernsDenial(observed string) bool {
 }
 
 func ProfileRemedy(refused string) string {
-	return `This host confines unprivileged user namespaces (AppArmor), which bubblewrap
-needs in order to build the sandbox. Running as root would hide the problem
-rather than fix it, and ` + refused + ` must not be run without the sandbox.
-
-To allow bubblewrap — and only bubblewrap — to create the namespace, an
-administrator can install the profile Ubuntu ships for this purpose:
-
-    sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
-    abi <abi/4.0>,
-    include <tunables/global>
-
-    profile bwrap /usr/bin/bwrap flags=(unconfined) {
-      userns,
-      include if exists <local/bwrap>
-    }
-    PROFILE
-    sudo apparmor_parser -r /etc/apparmor.d/bwrap
-
-This leaves bubblewrap unconfined and grants it the namespace permission;
-what runs INSIDE the sandbox stays contained by it. It is a change to this
-machine's security policy: make it deliberately, or not at all.`
+	exe, err := os.Executable()
+	path := ""
+	if err == nil && exe != "" {
+		path = " " + strconv.Quote(exe)
+	}
+	return "The host refused to build the sandbox for " + refused + ". " +
+		"Check the AppArmor profile for the running AII OS executable" + path +
+		" and the denial in the kernel log. The Debian package ships its profile for /usr/bin/aii. " +
+		"For a separate installation, an administrator must review the security policy for its actual executable path. " +
+		"Retry the operation under the same user service after that review."
 }
 
 func StartWait(seconds int) time.Duration {

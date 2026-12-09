@@ -11,6 +11,23 @@ import (
 type swappableLLM struct {
 	mu     sync.RWMutex
 	client *llm.Client
+
+	turns *llm.Client
+}
+
+func (s *swappableLLM) answerTurnsWith(c *llm.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turns = c
+}
+
+func (s *swappableLLM) forTurn() *llm.Client {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.turns != nil {
+		return s.turns
+	}
+	return s.client
 }
 
 func newSwappableLLM(c *llm.Client) *swappableLLM {
@@ -30,11 +47,11 @@ func (s *swappableLLM) Current() *llm.Client {
 }
 
 func (s *swappableLLM) Chat(ctx context.Context, messages []llm.Message, opts llm.ChatOptions) (*llm.Response, error) {
-	return s.Current().Chat(ctx, messages, opts)
+	return s.forTurn().Chat(ctx, messages, opts)
 }
 
 func (s *swappableLLM) WithheldTools(defs []llm.ToolDefinition) ([]llm.ToolDefinition, []string) {
-	return s.Current().WithheldTools(defs)
+	return s.forTurn().WithheldTools(defs)
 }
 
 func (s *swappableLLM) CheckSimple(ctx context.Context, systemPrompt, userMessage string) error {
@@ -52,7 +69,26 @@ type facilityLLM struct {
 
 func (f facilityLLM) within(ctx context.Context) context.Context {
 	budget, _ := f.a.currentFacilityBudget()
-	return wire.WithInputCeiling(ctx, budget)
+	ctx = wire.WithInputCeiling(ctx, budget)
+	return wire.WithOutputCeiling(ctx, f.a.currentFacilityMaxOutputTokens())
+}
+
+func (a *App) currentFacilityMaxOutputTokens() int {
+	if a == nil {
+		return llm.DefaultMaxOutputTokens
+	}
+	a.cfgMu.RLock()
+	if a.cfg == nil {
+		a.cfgMu.RUnlock()
+		return llm.DefaultMaxOutputTokens
+	}
+	c := *a.cfg
+	a.cfgMu.RUnlock()
+	return cognitionValue(c, "cognition.facility_max_output_tokens")
+}
+
+func (f facilityLLM) WithheldTools(defs []llm.ToolDefinition) ([]llm.ToolDefinition, []string) {
+	return f.Current().WithheldTools(defs)
 }
 
 func (f facilityLLM) CheckSimple(ctx context.Context, systemPrompt, userMessage string) error {

@@ -1,11 +1,8 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// AT A PHONE'S WIDTH THE CHOICE AND BEGIN COME FIRST (the walk, 2026-11-03;
-// the lead's item 4). On the shipped page, at 390 by 844, with the rows a new
+// AT A PHONE'S WIDTH THE CHOICE AND BEGIN COME FIRST. On the shipped page, at 390 by 844, with the rows a new
 // computer shows (both subscriptions not signed in, saying how), the title
 // and one line come first, then the card, and Begin is on the first screen;
 // the page's order is what the eye meets, so a screen reader and the Tab key
@@ -26,7 +23,7 @@ const providers = [
 ];
 async function run() {
   await until(() => sockets.length > 0);
-  sockets[0].open(); sockets[0].say({ type: 'status', stats: { name: '(not born)' } });
+  sockets[0].open(); sockets[0].say({ type: 'status', stats: { born: false, name: '' } });
   await until(() => $('fb-birth') && $('fb-choices'), 5000);
   sockets[0].say({ type: 'providers', providers });
   await until(() => document.querySelectorAll('[data-row]').length === 5, 5000);

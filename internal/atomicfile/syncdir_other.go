@@ -12,3 +12,15 @@ func SyncDir(path string) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+func SyncRoot(root *os.Root) error {
+	if root == nil {
+		return os.ErrInvalid
+	}
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

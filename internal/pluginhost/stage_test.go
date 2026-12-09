@@ -93,7 +93,7 @@ func TestVerifyAnswersTheHostWindowBeforeAVariantIsChosen(t *testing.T) {
 func TestAPackageWithNoRunnableVariantNeverReachesTheBroker(t *testing.T) {
 	const id = "org.example.aot"
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
+	h, err := broker.New(broker.Config{Store: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +118,7 @@ func TestAPackageWithNoRunnableVariantNeverReachesTheBroker(t *testing.T) {
 		}},
 		files, nil)
 	pkg := writePkg(t, packagetest.PackageSpec{Root: id + "-0.1.0", Manifest: manifest, InstallFiles: files})
+	h.ReplacePolicy(map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true})}, nil)
 
 	_, aerr := Activate(context.Background(), pkg, newRegistry(t), &Options{Broker: h})
 	var serr *VariantSelectionError

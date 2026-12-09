@@ -10,7 +10,8 @@ import (
 )
 
 func errNotTheFileRead(path string) error {
-	return fmt.Errorf("%s is no longer the file this edit read — it was replaced in between; nothing was written. Read it again and reissue the edit", path)
+	_ = path
+	return errors.New("file_path is no longer the file this edit read — it was replaced in between; nothing was written. Read it again and reissue the edit")
 }
 
 type EditTool struct {
@@ -81,8 +82,8 @@ func (t *EditTool) Execute(ctx context.Context, args map[string]any) (Result, er
 	}
 
 	if n := strings.Count(content, oldStr); n > 1 {
-		return failed(ReasonEditNotUnique, fmt.Sprintf("old_string appears %d times in %s — this edit would silently take the first; "+
-			"include surrounding lines so the anchor is unique", n, path)), nil
+		return failed(ReasonEditNotUnique, fmt.Sprintf("old_string appears %d times in file_path — this edit would silently take the first; "+
+			"include surrounding lines so the anchor is unique", n)), nil
 	}
 
 	newContent := strings.Replace(content, oldStr, newStr, 1)
@@ -107,7 +108,7 @@ func (t *EditTool) Execute(ctx context.Context, args map[string]any) (Result, er
 		return failed(ReasonIO, editFailure(path, emptied, rewriteSameFile(path, data, st, held))), nil
 	}
 
-	return Result{Output: fmt.Sprintf("Edited %s", path)}, nil
+	return Result{Output: "Edited file_path"}, nil
 }
 
 func numberedLines(s string) bool {
@@ -123,13 +124,13 @@ func numberedLines(s string) bool {
 
 func editFailure(path string, first *emptiedError, back error) string {
 	if back == nil {
-		return fmt.Sprintf("%v — the edit was not made. %s had been emptied for the write, and what it held before has been put back",
-			first.err, path)
+		return fmt.Sprintf("%v — the edit was not made. file_path had been emptied for the write, and what it held before has been put back",
+			pathFree(first.err))
 	}
 	var again *emptiedError
 	if errors.As(back, &again) {
-		return fmt.Sprintf("%v — the edit was not made. %s had been emptied for the write, and putting back what it held stopped as well (%v): it now holds the first %d of the %d bytes it held before, and nothing of the edit",
-			first.err, path, again.err, again.wrote, again.of)
+		return fmt.Sprintf("%v — the edit was not made. file_path had been emptied for the write, and putting back what it held stopped as well (%v): it now holds the first %d of the %d bytes it held before, and nothing of the edit",
+			pathFree(first.err), pathFree(again.err), again.wrote, again.of)
 	}
-	return fmt.Sprintf("%v. Putting back what it held before was refused: %v. The edit was not made", first, back)
+	return fmt.Sprintf("%v. Putting back what it held before was refused: %v. The edit was not made", pathFree(first), pathFree(back))
 }

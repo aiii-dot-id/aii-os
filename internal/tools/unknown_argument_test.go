@@ -18,7 +18,7 @@ func TestAnUnknownArgumentToABuiltinIsRefusedNamingIt(t *testing.T) {
 	if err != nil || !res.Refused || res.ReasonCode != ReasonUnknownArgument {
 		t.Fatalf("an unknown argument was not refused, typed: %+v %v", res, err)
 	}
-	for _, want := range []string{"shell does not take timeout", "nothing ran", "It takes: command, cwd."} {
+	for _, want := range []string{"shell does not take an argument this call gave it; nothing ran.", "nothing ran", "It takes: command, cwd."} {
 		if !strings.Contains(res.Error, want) {
 			t.Errorf("the refusal does not say %q: %s", want, res.Error)
 		}
@@ -32,7 +32,7 @@ func TestAnUnknownArgumentToABuiltinIsRefusedNamingIt(t *testing.T) {
 
 	// Two at once are named together, sorted.
 	res, _ = r.ExecuteModel(t.Context(), "grep", map[string]any{"pattern": "x", "n": true, "-A": 2})
-	if res.ReasonCode != ReasonUnknownArgument || !strings.Contains(res.Error, "grep does not take -A, n;") {
+	if res.ReasonCode != ReasonUnknownArgument || !strings.Contains(res.Error, "grep does not take an argument this call gave it; nothing ran.") {
 		t.Fatalf("grep's unknown arguments are not named: %+v", res)
 	}
 

@@ -31,16 +31,16 @@ func TestMaterialIsSettledBeforeTheBrokerIsTouched(t *testing.T) {
 	}
 	const id = "org.example.rtbind"
 	st := newBrokerStore(t)
-	h, berr := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
-	if berr != nil {
-		t.Fatal(berr)
-	}
 	if err := st.PluginKVPut(store.PluginScope{PluginID: id}, "working-set", "what the running release holds", true, 64, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 
 	fx := newRuntimeFixture(t)
 	pkg := nativePackage(t, id, child, role, runtimesJSON(t, fx))
+	h, berr := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindTestGrant(t, pkg, roots, broker.Grant{KV: true})}})
+	if berr != nil {
+		t.Fatal(berr)
+	}
 	// This host keeps no runtime directory, so the declared material can
 	// never be met here — the refusal the plugin would get on every pass
 	// while its tree was absent.
@@ -112,16 +112,16 @@ func TestStartingUnacquiredMaterialRefusesBeforeAnythingIsBound(t *testing.T) {
 	}
 	const id = "org.example.unacquired"
 	st := newBrokerStore(t)
-	h, berr := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
-	if berr != nil {
-		t.Fatal(berr)
-	}
 	if err := st.PluginKVPut(store.PluginScope{PluginID: id}, "working-set", "what the running release holds", true, 64, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 
 	fx := newRuntimeFixture(t)
 	pkg := nativePackage(t, id, child, role, runtimesJSON(t, fx))
+	h, berr := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindTestGrant(t, pkg, roots, broker.Grant{KV: true})}})
+	if berr != nil {
+		t.Fatal(berr)
+	}
 	opts := supervisedOpts(Options{Roots: roots, Broker: h, StoreDir: t.TempDir()})
 	res, verr := Verify(pkg, opts)
 	if verr != nil {

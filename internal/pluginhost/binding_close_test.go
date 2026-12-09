@@ -43,8 +43,8 @@ func TestARefusedActivationClosesItsBinding(t *testing.T) {
 			files, all)
 		return writePkg(t, packagetest.PackageSpec{Root: id + "-0.1.0", Manifest: manifest, InstallFiles: files})
 	}
-	rig := func(t *testing.T) (*Options, string) {
-		h, err := broker.New(broker.Config{Store: newBrokerStore(t), Grants: map[string]broker.Grant{id: {KV: true}}})
+	rig := func(t *testing.T, pkgPath string) (*Options, string) {
+		h, err := broker.New(broker.Config{Store: newBrokerStore(t), Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkgPath, broker.Grant{KV: true})}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,8 +63,9 @@ func TestARefusedActivationClosesItsBinding(t *testing.T) {
 	}
 
 	t.Run("control: admitted, the file is there until the close", func(t *testing.T) {
-		opts, data := rig(t)
-		ap, err := Activate(context.Background(), pkg(t, nil), newRegistry(t), opts)
+		p := pkg(t, nil)
+		opts, data := rig(t, p)
+		ap, err := Activate(context.Background(), p, newRegistry(t), opts)
 		if err != nil {
 			t.Fatalf("activate: %v", err)
 		}
@@ -80,8 +81,9 @@ func TestARefusedActivationClosesItsBinding(t *testing.T) {
 		}
 	})
 	t.Run("refused after the wall: the binding is closed", func(t *testing.T) {
-		opts, data := rig(t)
-		ap, err := Activate(context.Background(), pkg(t, map[string]any{"plugin_family": "channel_adapter"}), newRegistry(t), opts)
+		p := pkg(t, map[string]any{"plugin_family": "channel_adapter"})
+		opts, data := rig(t, p)
+		ap, err := Activate(context.Background(), p, newRegistry(t), opts)
 		if ap != nil {
 			_ = ap.CloseQuiet(context.Background())
 			t.Fatal("a channel-adapter family without the interface was activated")

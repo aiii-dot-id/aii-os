@@ -661,7 +661,7 @@ func TestNamingAnotherPlaceKeepsAStoreThatWasNotOpenedDraining(t *testing.T) {
 func TestTheWriterWaitsForRoomOnTheStoresVolume(t *testing.T) {
 	slot := slotIn(t, t.TempDir(), "identity-a")
 	f := newFetches()
-	r := newStoreRig(t, "", f, Options{store: storeOptions{freeDisk: func(string) (int64, error) { return 1 << 30, nil }}})
+	r := newStoreRig(t, "", f, Options{store: storeOptions{freeDisk: func(string) (int64, int64, error) { return 1 << 30, 0, nil }}})
 	l := r.link(newKey(t), slot)
 	need := NeedParams{Plugin: "org.example.room", Works: []pluginhost.StoreWork{viewWork(f.model("room.bin", []byte("needs room")))}}
 	res := l.needUntil(need, NeedWaiting, 10*time.Second)
@@ -860,7 +860,7 @@ func TestAnEndedJobReservesNoRoomOnTheStoresVolume(t *testing.T) {
 		}
 		return nil
 	}
-	r := newStoreRig(t, "", f, Options{store: storeOptions{freeDisk: func(string) (int64, error) { return margin + large, nil }}})
+	r := newStoreRig(t, "", f, Options{store: storeOptions{freeDisk: func(string) (int64, int64, error) { return margin + large, 0, nil }}})
 	ended, deliverEnd, delivered := holdFirstStoreEnd(r)
 	l := r.link(newKey(t), slot)
 	failed := NeedParams{Plugin: "org.example.large", Works: []pluginhost.StoreWork{viewWork(gone)}}

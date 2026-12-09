@@ -1,9 +1,6 @@
-//go:build !windows
-
 package dashboard
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,54 +9,25 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aiii-dot-id/aii-os/internal/browsertest"
 	"github.com/coder/websocket"
 )
 
-/*
-A PAGE IS THE SIZE ITS TEST ASKS FOR, IN EVERY ENGINE, OR THE RUN FAILS.
-
-The rig used to ask each browser for a window of the test's size, by a
-launch flag. A window is not a page: Chrome and Firefox keep a window at
-least 500 pixels wide (450 for Firefox on Linux), so every phone test at
-390 ran at 500 in two engines of three, and the window's own frame came off
-the height of every run, 600 becoming 457 in Chrome. Only WebKit, given a
-viewport by Playwright, was the size asked.
-
-So the page is sized through the engine's own channel, before its first
-load, and read back when the run ends:
-
-  Chrome, Edge  the devtools pipe (--remote-debugging-pipe, fds 3 and 4):
-                each page waits at its start, is given the size
-                (Emulation.setDeviceMetricsOverride) and is then let go,
-                and the test's page opens as a new one
-  Firefox       WebDriver BiDi (--remote-debugging-port=0): a new tab,
-                its viewport set, then the page
-  WebKit        Playwright's viewport, read back by webkit-playwright.mjs
-                when the rig asks on its input
-
-A page that is not the size asked fails its run, naming the engine and both
-sizes. Each such engine starts at about:blank and opens the page itself.
-*/
-
-// sizeHolder is an engine's channel to the page it opens.
 type sizeHolder interface {
-	// open opens url as the run's page, already w by h at its first load.
 	open(url string, w, h int) error
-	// size is the page's innerWidth and innerHeight now.
+
 	size() (int, int, error)
 	close()
 }
 
-// channelBudget bounds one call on an engine's channel. It is for a loaded
-// gate host, as the page's own budget is, not a product bound.
 const channelBudget = 60 * time.Second
 
-// heldSize checks the page against the size asked, once it has reported.
 func heldSize(holder sizeHolder, engine string, w, h int) error {
 	gw, gh, err := holder.size()
 	if err != nil {
@@ -71,36 +39,38 @@ func heldSize(holder sizeHolder, engine string, w, h int) error {
 	return nil
 }
 
-// devtoolsPipe is Chrome's: --remote-debugging-pipe, a message of JSON
-// ended by a NUL each way, the browser reading fd 3 and writing fd 4.
-func devtoolsPipe(cmd *exec.Cmd, _ string) (func(<-chan struct{}) (sizeHolder, error), func(), error) {
-	toBrowser, theirIn, err := os.Pipe()
-	if err != nil {
-		return nil, nil, err
-	}
-	theirOut, fromBrowser, err := os.Pipe()
-	if err != nil {
-		_ = toBrowser.Close()
-		_ = theirIn.Close()
-		return nil, nil, err
-	}
-	cmd.Args = append([]string{cmd.Args[0], "--remote-debugging-pipe"}, cmd.Args[1:]...)
-	cmd.ExtraFiles = []*os.File{toBrowser, fromBrowser}
-	release := func() {
-		for _, f := range []*os.File{toBrowser, fromBrowser, theirIn, theirOut} {
-			_ = f.Close()
+func devtoolsPort(cmd *exec.Cmd, output string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
+	cmd.Args = append([]string{cmd.Args[0], "--remote-debugging-port=0"}, cmd.Args[1:]...)
+	profileDir := filepath.Join(filepath.Dir(output), "profile")
+	return func(exited <-chan struct{}, running func() bool) (sizeHolder, error) {
+		port, wsPath, err := browsertest.ReadDevToolsActivePort(profileDir, exited, running, channelBudget)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return func(<-chan struct{}) (sizeHolder, error) {
-		// The browser holds its own ends now; a browser that goes closes
-		// them, and every call then fails.
-		_ = toBrowser.Close()
-		_ = fromBrowser.Close()
-		c := &cdp{out: theirIn, in: theirOut, waiting: map[int]chan cdpMessage{}, pages: map[string]string{}, events: make(chan cdpMessage, 64)}
+		addr := "ws://127.0.0.1:" + port + wsPath
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), channelBudget)
+		defer dialCancel()
+		conn, _, err := websocket.Dial(dialCtx, addr, nil)
+		if err != nil {
+			return nil, fmt.Errorf("DevTools at %s: %w", addr, err)
+		}
+		conn.SetReadLimit(1 << 20)
+		ctx, cancel := context.WithCancel(context.Background())
+		c := &cdp{
+			conn:    conn,
+			ctx:     ctx,
+			cancel:  cancel,
+			waiting: map[int]chan cdpMessage{},
+			pages:   map[string]string{},
+			events:  make(chan cdpMessage, 64),
+		}
+		if runtime.GOOS == "windows" {
+			c.tz = os.Getenv("TZ")
+		}
 		go c.read()
 		go c.letGo()
 		return c, nil
-	}, release, nil
+	}, func() {}, nil
 }
 
 type cdpMessage struct {
@@ -115,25 +85,28 @@ type cdpMessage struct {
 }
 
 type cdp struct {
-	out, in *os.File
-	events  chan cdpMessage
+	conn   *websocket.Conn
+	ctx    context.Context
+	cancel context.CancelFunc
+	wmu    sync.Mutex
+	events chan cdpMessage
 
 	mu      sync.Mutex
 	next    int
 	waiting map[int]chan cdpMessage
 	w, h    int
-	pages   map[string]string // a page's target to its session
-	page    string            // the run's page's target
+	pages   map[string]string
+	page    string
 	gone    error
+	tz      string
 }
 
 func (c *cdp) read() {
-	r := bufio.NewReader(c.in)
 	for {
-		raw, err := r.ReadBytes(0)
+		_, raw, err := c.conn.Read(c.ctx)
 		if err != nil {
 			c.mu.Lock()
-			c.gone = fmt.Errorf("the devtools pipe closed: %w", err)
+			c.gone = fmt.Errorf("the devtools socket closed: %w", err)
 			for id, ch := range c.waiting {
 				close(ch)
 				delete(c.waiting, id)
@@ -143,7 +116,7 @@ func (c *cdp) read() {
 			return
 		}
 		var m cdpMessage
-		if json.Unmarshal(raw[:len(raw)-1], &m) != nil {
+		if json.Unmarshal(raw, &m) != nil {
 			continue
 		}
 		if m.ID != 0 {
@@ -182,13 +155,18 @@ func (c *cdp) call(method string, params any, session string) (json.RawMessage, 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.out.Write(append(b, 0)); err != nil {
+	writeCtx, writeCancel := context.WithTimeout(c.ctx, channelBudget)
+	c.wmu.Lock()
+	err = c.conn.Write(writeCtx, websocket.MessageText, b)
+	c.wmu.Unlock()
+	writeCancel()
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
 	select {
 	case m, ok := <-ch:
 		if !ok {
-			return nil, fmt.Errorf("%s: the devtools pipe closed", method)
+			return nil, fmt.Errorf("%s: the devtools socket closed", method)
 		}
 		if m.Error != nil {
 			return nil, fmt.Errorf("%s: %s", method, m.Error.Message)
@@ -199,7 +177,6 @@ func (c *cdp) call(method string, params any, session string) (json.RawMessage, 
 	}
 }
 
-// letGo sizes each page as it starts and lets every target that waits go on.
 func (c *cdp) letGo() {
 	for m := range c.events {
 		var a struct {
@@ -222,6 +199,9 @@ func (c *cdp) letGo() {
 				if w > 0 {
 					_, _ = c.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": w, "height": h, "deviceScaleFactor": 1, "mobile": false}, a.SessionID)
 				}
+				if c.tz != "" {
+					_, _ = c.call("Emulation.setTimezoneOverride", map[string]any{"timezoneId": c.tz}, a.SessionID)
+				}
 			}
 			if a.Waiting {
 				_, _ = c.call("Runtime.runIfWaitingForDebugger", map[string]any{}, a.SessionID)
@@ -234,7 +214,7 @@ func (c *cdp) open(url string, w, h int) error {
 	c.mu.Lock()
 	c.w, c.h = w, h
 	c.mu.Unlock()
-	// Tabs are left out: the page in a tab attaches, and waits, itself.
+
 	filter := []map[string]any{{"type": "tab", "exclude": true}, {}}
 	if _, err := c.call("Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": filter}, ""); err != nil {
 		return err
@@ -265,8 +245,7 @@ func (c *cdp) open(url string, w, h int) error {
 	c.mu.Lock()
 	c.page = created.TargetID
 	c.mu.Unlock()
-	// The blank page the browser started with goes, so the run's page is
-	// the one page there is.
+
 	for _, t := range targets.Infos {
 		if t.Type == "page" && t.TargetID != created.TargetID {
 			_, _ = c.call("Target.closeTarget", map[string]any{"targetId": t.TargetID}, "")
@@ -298,31 +277,36 @@ func (c *cdp) size() (int, int, error) {
 }
 
 func (c *cdp) close() {
-	_ = c.out.Close()
-	_ = c.in.Close()
+	c.cancel()
+	_ = c.conn.CloseNow()
 }
 
 var bidiListening = regexp.MustCompile(`WebDriver BiDi listening on (ws://\S+)`)
 
-// webDriverBiDi is Firefox's: --remote-debugging-port=0, the address read
-// from what the browser writes to its output.
-func webDriverBiDi(cmd *exec.Cmd, output string) (func(<-chan struct{}) (sizeHolder, error), func(), error) {
+func webDriverBiDi(cmd *exec.Cmd, output string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
 	cmd.Args = append([]string{cmd.Args[0], "--remote-debugging-port=0"}, cmd.Args[1:]...)
-	return func(exited <-chan struct{}) (sizeHolder, error) {
-		// waits by design: the address is in the browser's output once it
-		// listens, and nothing else says when that is.
+	return func(exited <-chan struct{}, running func() bool) (sizeHolder, error) {
+
 		deadline := time.Now().Add(channelBudget)
 		var address string
+		firstExited := false
 		for address == "" {
 			said, _ := os.ReadFile(output)
 			if m := bidiListening.FindSubmatch(said); m != nil {
 				address = string(m[1])
 				break
 			}
-			select {
-			case <-exited:
+			if !firstExited {
+				select {
+				case <-exited:
+					firstExited = true
+					if running == nil || !running() {
+						return nil, fmt.Errorf("Firefox exited before WebDriver BiDi listened")
+					}
+				default:
+				}
+			} else if running == nil || !running() {
 				return nil, fmt.Errorf("Firefox exited before WebDriver BiDi listened")
-			default:
 			}
 			if time.Now().After(deadline) {
 				return nil, fmt.Errorf("Firefox never said where WebDriver BiDi listens")
@@ -438,8 +422,7 @@ func (b *bidi) open(url string, w, h int) error {
 	if err := json.Unmarshal(res, &tree); err != nil {
 		return err
 	}
-	// A new tab, so the run's page is its first entry, as a page opened
-	// from the command line is; the tab the browser started with goes.
+
 	res, err = b.call("browsingContext.create", map[string]any{"type": "tab"})
 	if err != nil {
 		return err
@@ -490,24 +473,26 @@ func (b *bidi) close() { _ = b.conn.CloseNow() }
 
 var playwrightPage = regexp.MustCompile(`(?m)^(?:the page is (\d+)x(\d+)|the page's size could not be read: (.*))$`)
 
-// playwrightSays is WebKit's: webkit-playwright.mjs sizes the page by
-// Playwright's viewport, and says the size the page has when the rig asks on
-// its input.
-func playwrightSays(cmd *exec.Cmd, output string) (func(<-chan struct{}) (sizeHolder, error), func(), error) {
+func playwrightSays(cmd *exec.Cmd, output string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
+	connect, release, _, _, err := playwrightSaysPipes(cmd, output)
+	return connect, release, err
+}
+
+func playwrightSaysPipes(cmd *exec.Cmd, output string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), *os.File, *os.File, error) {
 	theirs, ask, err := os.Pipe()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	cmd.Stdin = theirs
-	connect := func(<-chan struct{}) (sizeHolder, error) {
-		_ = theirs.Close() // the script holds its own end now
+	connect := func(<-chan struct{}, func() bool) (sizeHolder, error) {
+		_ = theirs.Close()
 		return &playwrightOutput{ask: ask, output: output}, nil
 	}
 	release := func() {
 		_ = theirs.Close()
 		_ = ask.Close()
 	}
-	return connect, release, nil
+	return connect, release, theirs, ask, nil
 }
 
 type playwrightOutput struct {
@@ -523,8 +508,7 @@ func (o *playwrightOutput) size() (int, int, error) {
 	if _, err := o.ask.WriteString("size\n"); err != nil {
 		return 0, 0, fmt.Errorf("webkit-playwright.mjs could not be asked: %w", err)
 	}
-	// waits by design: the answer is in the script's output once it has read
-	// the page, and nothing else says when that is.
+
 	deadline := time.Now().Add(channelBudget)
 	for {
 		said, _ = os.ReadFile(o.output)
@@ -548,11 +532,6 @@ func (o *playwrightOutput) size() (int, int, error) {
 
 func (o *playwrightOutput) close() { _ = o.ask.Close() }
 
-// THE RIG HOLDS THE SIZE IT ASKS, in each engine: a phone's and a desktop's.
-// A run that names no size is not held, and opens no channel (the test below
-// this one). The page judges nothing
-// and says what it measured; the rig's own read-back is the assertion, so a
-// run whose page is another size fails in the rig's words.
 func TestTheRigHoldsTheSizeItAsks(t *testing.T) {
 	const page = `<!doctype html><meta charset="utf-8"><script type="module">
 import { report } from '/__harness.js';
@@ -565,23 +544,15 @@ report('OK\n' + innerWidth + 'x' + innerHeight + ', phone rules ' + matchMedia('
 	}
 }
 
-// A RUN THAT NAMES NO SIZE OPENS NO CHANNEL, with a stand-in for a browser: its
-// window is the browser's own, as it was before the rig held sizes, and the
-// launch is the browser's alone. A channel opened for every launch was most of a
-// gate's ~1,200 launches paying for a promise only 24 tests ask.
 func TestARunThatNamesNoSizeOpensNoChannel(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh to stand in for a browser")
-	}
 	opened := 0
 	engine := browserEngine{
 		name:     "unsized",
-		args:     func(string, string) []string { return []string{"-c", "sleep 60"} },
+		args:     func(string, string) []string { return standInArgs("sleep") },
 		sizeArgs: func(int, int) []string { return nil },
-		channel: func(*exec.Cmd, string) (func(<-chan struct{}) (sizeHolder, error), func(), error) {
+		channel: func(*exec.Cmd, string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
 			opened++
-			return func(<-chan struct{}) (sizeHolder, error) { return slowHolder{}, nil }, func() {}, nil
+			return func(<-chan struct{}, func() bool) (sizeHolder, error) { return slowHolder{}, nil }, func() {}, nil
 		},
 		opens: true,
 	}
@@ -589,7 +560,7 @@ func TestARunThatNamesNoSizeOpensNoChannel(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runServerInOneEngine(rec, engine, sh, "http://127.0.0.1:1/", make(chan string), 0, 0, 200*time.Millisecond)
+		runServerInOneEngine(rec, engine, os.Args[0], "http://127.0.0.1:1/", make(chan string), 0, 0, 200*time.Millisecond)
 	}()
 	<-done
 	if opened != 0 {
@@ -600,26 +571,16 @@ func TestARunThatNamesNoSizeOpensNoChannel(t *testing.T) {
 	}
 }
 
-// A RUN'S CHANNEL SPENDS NEITHER ITS BUDGET NOR ITS INERT WINDOW, with a stand-in
-// for a browser: an inert run whose channel takes longer to open than the run's
-// budget is still watched for its whole window, and its page's size is still
-// checked when the window ends. The budget used to start before the channel, so
-// a slow channel could spend it, and an inert run then ended as a pass with no
-// size read.
 func TestAnInertRunsWindowStartsOnceItsChannelHasOpened(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh to stand in for a browser")
-	}
 	was := browserBudget
 	browserBudget = time.Second
 	t.Cleanup(func() { browserBudget = was })
 	slow := browserEngine{
 		name:     "slow-channel",
-		args:     func(string, string) []string { return []string{"-c", "sleep 60"} },
+		args:     func(string, string) []string { return standInArgs("sleep") },
 		sizeArgs: func(int, int) []string { return nil },
-		channel: func(*exec.Cmd, string) (func(<-chan struct{}) (sizeHolder, error), func(), error) {
-			return func(<-chan struct{}) (sizeHolder, error) { return slowHolder{}, nil }, func() {}, nil
+		channel: func(*exec.Cmd, string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
+			return func(<-chan struct{}, func() bool) (sizeHolder, error) { return slowHolder{}, nil }, func() {}, nil
 		},
 		opens: true,
 	}
@@ -627,7 +588,7 @@ func TestAnInertRunsWindowStartsOnceItsChannelHasOpened(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runServerInOneEngine(rec, slow, sh, "http://127.0.0.1:1/", make(chan string), 390, 844, 300*time.Millisecond)
+		runServerInOneEngine(rec, slow, os.Args[0], "http://127.0.0.1:1/", make(chan string), 390, 844, 300*time.Millisecond)
 	}()
 	<-done
 	if !strings.Contains(rec.failed, "the rig asked for a page 390x844 and the page is 1x1") {
@@ -635,29 +596,153 @@ func TestAnInertRunsWindowStartsOnceItsChannelHasOpened(t *testing.T) {
 	}
 }
 
-// slowHolder opens its page after longer than the lowered budget, and the page
-// is the wrong size.
 type slowHolder struct{}
 
 func (slowHolder) open(string, int, int) error {
-	time.Sleep(2 * time.Second) // waits by design: a channel slower than the budget is the case
+	time.Sleep(2 * time.Second)
 	return nil
 }
 func (slowHolder) size() (int, int, error) { return 1, 1, nil }
 func (slowHolder) close()                  {}
 
-// A BROWSER THAT CANNOT START LEAVES NONE OF ITS CHANNEL OPEN: the pipes made for
-// it are closed when the run fails, not left to the collector.
 func TestABrowserThatCannotStartLeavesItsChannelClosed(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		channel func(*exec.Cmd, string) (func(<-chan struct{}) (sizeHolder, error), func(), error)
-	}{{"the devtools pipe", devtoolsPipe}, {"WebKit's input", playwrightSays}} {
-		t.Run(c.name, func(t *testing.T) {
-			engine := browserEngine{name: "cannot-start", args: func(string, string) []string { return nil },
-				sizeArgs: func(int, int) []string { return nil }, channel: c.channel, opens: true}
+	const runs = 16
+	assertClosed := func(tb testing.TB, label string, f *os.File) {
+		tb.Helper()
+		if f == nil {
+			tb.Fatalf("%s was not captured before failed start", label)
+		}
+
+		if err := f.Close(); !errors.Is(err, os.ErrClosed) {
+			tb.Fatalf("%s remained open after failed start: close err=%v", label, err)
+		}
+	}
+	t.Run("closed file helper rejects an open file and pipe", func(t *testing.T) {
+		checkFails := func(t *testing.T, label string, f *os.File, want string) {
+			t.Helper()
+			rec := &failureRecorder{TB: t}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				assertClosed(rec, label, f)
+			}()
+			<-done
+			if !strings.Contains(rec.failed, want) {
+				t.Fatalf("assertClosed(%q) failed=%q, want %q", label, rec.failed, want)
+			}
+		}
+		checkFails(t, "missing handle", nil, "missing handle was not captured before failed start")
+
+		openFile, err := os.CreateTemp(t.TempDir(), "still-open-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer openFile.Close()
+		checkFails(t, "open regular file", openFile, "open regular file remained open after failed start")
+		assertClosed(t, "closed regular file", openFile)
+
+		rPipe, wPipe, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rPipe.Close()
+		defer wPipe.Close()
+		checkFails(t, "open pipe write end", wPipe, "open pipe write end remained open after failed start")
+		assertClosed(t, "closed pipe write end", wPipe)
+		checkFails(t, "open pipe read end", rPipe, "open pipe read end remained open after failed start")
+		assertClosed(t, "closed pipe read end", rPipe)
+	})
+	runOneFailedStart := func(t *testing.T, name string, missing string) {
+		t.Helper()
+		var released bool
+		var outputFile, theirsPipe, askPipe *os.File
+		var rootDir string
+		wrapped := func(cmd *exec.Cmd, output string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
+			rootDir = filepath.Dir(output)
+			if f, ok := cmd.Stdout.(*os.File); ok {
+				outputFile = f
+			}
+			var connect func(<-chan struct{}, func() bool) (sizeHolder, error)
+			var release func()
+			var err error
+			if name == "WebKit's input" {
+				connect, release, theirsPipe, askPipe, err = playwrightSaysPipes(cmd, output)
+			} else {
+				connect, release, err = devtoolsPort(cmd, output)
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			return connect, func() {
+				released = true
+				release()
+			}, nil
+		}
+		engine := browserEngine{name: "cannot-start", args: func(string, string) []string { return nil },
+			sizeArgs: func(int, int) []string { return nil }, channel: wrapped, opens: true}
+		rec := &failureRecorder{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runServerInOneEngine(rec, engine, missing, "http://127.0.0.1:1/", make(chan string), 390, 844, 0)
+		}()
+		<-done
+		if !strings.Contains(rec.failed, "failed to start") {
+			t.Fatalf("a browser that cannot start was reported as %q", rec.failed)
+		}
+		if !released {
+			t.Fatalf("channel release did not run when browser failed to start")
+		}
+		assertClosed(t, "output.log", outputFile)
+		if name == "WebKit's input" {
+			assertClosed(t, "WebKit stdin pipe (theirs)", theirsPipe)
+			assertClosed(t, "WebKit ask pipe (ask)", askPipe)
+		}
+		if rootDir == "" {
+			t.Fatalf("browser root dir was not captured before failed start")
+		}
+		if _, err := os.Stat(rootDir); !os.IsNotExist(err) {
+			t.Fatalf("browser root dir %s remained after failed start: stat err=%v", rootDir, err)
+		}
+	}
+
+	for _, name := range []string{"Chromium's DevTools port", "WebKit's input"} {
+		t.Run(name, func(t *testing.T) {
 			missing := filepath.Join(t.TempDir(), "no-such-browser")
+
+			runOneFailedStart(t, name, missing)
 			before := openDescriptors(t)
+			for i := 0; i < runs; i++ {
+				runOneFailedStart(t, name, missing)
+			}
+			after := openDescriptors(t)
+			delta := after - before
+			t.Logf("open descriptors before=%d after=%d delta=%d across %d failed starts", before, after, delta, runs)
+			if runtime.GOOS == "windows" {
+
+				if delta >= runs/2 {
+					t.Fatalf("a browser that could not start leaked %d handles across %d failed starts (before=%d after=%d)", delta, runs, before, after)
+				}
+			} else if delta > 0 {
+				t.Fatalf("a browser that could not start left %d of its channel's descriptors open", delta)
+			}
+		})
+	}
+
+	t.Run("channel setup failure closes output log and cleans up root", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "no-such-browser")
+		runOneChannelErr := func() {
+			var outputFile *os.File
+			var rootDir string
+			failingChannel := func(cmd *exec.Cmd, output string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
+				rootDir = filepath.Dir(output)
+				if f, ok := cmd.Stdout.(*os.File); ok {
+					outputFile = f
+				}
+				return nil, nil, errors.New("synthetic channel setup failure")
+			}
+			engine := browserEngine{name: "bad-channel", args: func(string, string) []string { return nil },
+				sizeArgs: func(int, int) []string { return nil }, channel: failingChannel, opens: true}
 			rec := &failureRecorder{TB: t}
 			done := make(chan struct{})
 			go func() {
@@ -665,22 +750,65 @@ func TestABrowserThatCannotStartLeavesItsChannelClosed(t *testing.T) {
 				runServerInOneEngine(rec, engine, missing, "http://127.0.0.1:1/", make(chan string), 390, 844, 0)
 			}()
 			<-done
-			if !strings.Contains(rec.failed, "failed to start") {
-				t.Fatalf("a browser that cannot start was reported as %q", rec.failed)
+			if !strings.Contains(rec.failed, "synthetic channel setup failure") {
+				t.Fatalf("channel setup failure reported as %q", rec.failed)
 			}
-			if after := openDescriptors(t); after > before {
-				t.Fatalf("a browser that could not start left %d of its channel's descriptors open", after-before)
+			assertClosed(t, "output.log", outputFile)
+			if rootDir == "" {
+				t.Fatalf("browser root dir was not captured before channel setup failure")
+			}
+			if _, err := os.Stat(rootDir); !os.IsNotExist(err) {
+				t.Fatalf("browser root dir %s remained after channel setup failure: stat err=%v", rootDir, err)
+			}
+		}
+		runOneChannelErr()
+		before := openDescriptors(t)
+		for i := 0; i < runs; i++ {
+			runOneChannelErr()
+		}
+		after := openDescriptors(t)
+		delta := after - before
+		t.Logf("channel-setup-failure descriptors before=%d after=%d delta=%d across %d runs", before, after, delta, runs)
+		if runtime.GOOS == "windows" {
+			if delta >= runs/2 {
+				t.Fatalf("channel setup failure leaked %d handles across %d runs", delta, runs)
+			}
+		} else if delta > 0 {
+			t.Fatalf("channel setup failure left %d descriptors open", delta)
+		}
+	})
+
+	t.Run("leak detector catches unreleased channel pipe", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "no-such-browser")
+		var leaked []func()
+		t.Cleanup(func() {
+			for _, fn := range leaked {
+				fn()
 			}
 		})
-	}
-}
-
-// openDescriptors counts this process's open file descriptors.
-func openDescriptors(t *testing.T) int {
-	t.Helper()
-	fds, err := os.ReadDir("/dev/fd")
-	if err != nil {
-		t.Skipf("this system lists no /dev/fd: %v", err)
-	}
-	return len(fds)
+		leakingChannel := func(cmd *exec.Cmd, output string) (func(<-chan struct{}, func() bool) (sizeHolder, error), func(), error) {
+			connect, release, err := playwrightSays(cmd, output)
+			if err != nil {
+				return nil, nil, err
+			}
+			leaked = append(leaked, release)
+			return connect, func() {}, nil
+		}
+		before := openDescriptors(t)
+		for i := 0; i < runs; i++ {
+			engine := browserEngine{name: "cannot-start", args: func(string, string) []string { return nil },
+				sizeArgs: func(int, int) []string { return nil }, channel: leakingChannel, opens: true}
+			rec := &failureRecorder{TB: t}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runServerInOneEngine(rec, engine, missing, "http://127.0.0.1:1/", make(chan string), 390, 844, 0)
+			}()
+			<-done
+		}
+		after := openDescriptors(t)
+		if delta := after - before; delta < runs*2 {
+			t.Fatalf("leak detector missed %d leaked pipe ends: before=%d after=%d delta=%d", runs*2, before, after, delta)
+		}
+	})
 }

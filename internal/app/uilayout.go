@@ -57,8 +57,11 @@ var overlayShippedSeeds = []string{
 	"c24fcd7d6801fd686ab392973af9f40d78e805989e2af4f1fbf95d6f73461f79",
 	"d6e7044b0faee05305b446b16d0ae30f831bd0187f7e660c43efa76fefa38a37",
 	"6ce335e477c4699703fadf1e77e366602ce5b4ae3f9f546e877208d2c8c12216",
-	"3b239b04334069dbbe991bd99df4aa49e91d57d15b5f81814133699487b09e23",
 	"b4ccdcfcc1d09769025c047bd749934508469a952d9946b39f8f70935ee1b8a4",
+	"3b239b04334069dbbe991bd99df4aa49e91d57d15b5f81814133699487b09e23",
+	"68c6edc3b6b2e518f1a00b8e91c910d1ee28117376ebd6413551535e49bcc508",
+	"c268095c5a6cedd723958f705ac262829bf7c329097b9ecddb8afb1055c708cf",
+	"2fc64a919842ae8b0f984ee2b4e308d36a742e2230e8503b5df1f35a3b4ae1df",
 }
 
 func (a *App) seedOverlayREADME() {
@@ -68,6 +71,7 @@ func (a *App) seedOverlayREADME() {
 		return
 	}
 	seedDoc(filepath.Join(dir, "README.md"), overlayREADME, nil, overlayShippedSeeds, a.seedRecordPath(overlayRecordName), "[ui-overlay] seed")
+	a.maybeNotifySupersededUINameFile()
 }
 
 type dashState struct {

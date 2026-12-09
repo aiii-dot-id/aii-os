@@ -102,25 +102,36 @@ func TestBehindAWallAnInlineProgramsCodeIsNoPath(t *testing.T) {
 	})
 }
 
-// WITH THE SANDBOX OFF, PATHLIB'S / IS NO PATH BEHIND THE WALL. It was
-// refused as the root that holds the home (TestAnAbsoluteWordOfAnInline-
-// ProgramIsToldNoCwd); a quoted root still is.
-func TestWithTheSandboxOffAProgramsSlashIsNoPathBehindTheWall(t *testing.T) {
+// WITH THE SANDBOX OFF NO WORD OF A PROGRAM IS ASKED, BEHIND A WALL OR
+// NOT (A11P2). With it on, behind a wall that holds the kept places,
+// pathlib's "/" is no path and a quoted root is refused as outside the
+// sandbox; where no wall holds them pathlib's "/" is refused too
+// (TestAnAbsoluteWordOfAnInlineProgramIsToldNoCwd).
+func TestWithTheSandboxOffAProgramsSlashIsNotAskedBehindTheWallOrNot(t *testing.T) {
 	g := newOffRig(t)
-	g.r.SetSandboxOff(true)
 	look := g.r.policy.Look()
 	program := "python3 - <<'PY'\nfrom pathlib import Path\np = Path('.')\nprint(p / 'x')\nPY"
+	quoted := "python3 - <<'PY'\nimport os\nprint(os.listdir('/'))\nPY"
 	keepsPlaces(t, true)
 	if why, _ := g.r.shellWallFrom(look, g.home, program); why != "" {
 		t.Fatalf("pathlib's / was refused behind the wall: %s", why)
 	}
-	quoted := "python3 - <<'PY'\nimport os\nprint(os.listdir('/'))\nPY"
-	if why, _, literal := g.r.shellWallWord(look, g.home, quoted); literal != "/" || !strings.Contains(why, holdsSubstrateWhy) {
-		t.Fatalf("a quoted / was not refused as the root that holds the home: %q %q", why, literal)
+	if why, _, _, literal := g.r.shellWallWord(look, g.home, quoted); literal != "/" || !strings.Contains(why, "is outside the sandbox") {
+		t.Fatalf("a quoted / was not refused as outside the sandbox: %q %q", why, literal)
 	}
 	keepsPlaces(t, false)
 	if why, _ := g.r.shellWallFrom(look, g.home, program); why == "" {
 		t.Fatal("pathlib's / was admitted where no wall holds the kept places")
+	}
+
+	g.r.SetSandboxOff(true)
+	for _, walled := range []bool{true, false} {
+		keepsPlaces(t, walled)
+		for _, cmd := range []string{program, quoted} {
+			if why, words, named, literal := g.r.shellWallWord(look, g.home, cmd); why != "" || words.lines != "" || named != "" || literal != "" {
+				t.Errorf("with the sandbox off (a wall that holds the kept places: %v) %q was asked: %q %q %q", walled, cmd, why, named, literal)
+			}
+		}
 	}
 }
 

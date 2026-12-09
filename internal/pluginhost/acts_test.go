@@ -145,6 +145,10 @@ func TestOperatorConfirmedOperationsThroughTheActivation(t *testing.T) {
 	if err != nil || !strings.Contains(res.Output, `"proposed":true`) {
 		t.Fatalf("a registry call proposes: %v %+v", err, res)
 	}
+	if len(prop.proposals) != 1 || prop.proposals[0].Owner != any(ap) ||
+		prop.proposals[0].Subject != (StandingSubject{Tier: ap.Tier, PublisherID: ap.PublisherID, PackageHash: ap.PackageHash}) {
+		t.Fatalf("proposal did not carry the proposing activation's owner and verified subject: %+v", prop.proposals)
+	}
 	ctx := WithOperatorAct(context.Background(), OperatorAct{ID: "act-test", ConfirmedAt: time.Now()})
 	res, err = reg.Execute(ctx, enroll, map[string]any{"label": "Quinn"})
 	if err != nil || !strings.Contains(res.Output, `"echoed":true`) {
@@ -165,7 +169,7 @@ type gatedProposer struct {
 	gated    []string
 }
 
-func (g *gatedProposer) StandingConfirmation(plugin, operation string) (OperatorAct, bool) {
+func (g *gatedProposer) StandingConfirmation(plugin, operation string, _ StandingSubject) (OperatorAct, bool) {
 	if g.standing[operation] {
 		return OperatorAct{ID: "auto", ConfirmedAt: time.Date(2026, 9, 12, 17, 0, 0, 0, time.UTC)}, true
 	}

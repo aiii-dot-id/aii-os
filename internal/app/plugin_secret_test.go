@@ -11,6 +11,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/broker"
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/fileperm"
+	"github.com/aiii-dot-id/aii-os/internal/firewall"
 	"github.com/aiii-dot-id/aii-os/internal/genesis"
 	"github.com/aiii-dot-id/aii-os/internal/genesis/genesistest"
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
@@ -129,7 +130,7 @@ func TestAPluginKeyPastedOnItsCardIsKeptAndWired(t *testing.T) {
 	path := filepath.Join(dir, "credentials", "profiles", name+".key")
 	c := app.configSnapshot()
 	prof, ok := c.Plugins.AuthProfiles[name]
-	if !ok || prof.Scheme != "bearer" || prof.Host != "api.jev.test" || prof.Port != 443 || !samePath(prof.SecretFile, path) {
+	if !ok || prof.Scheme != "bearer" || prof.Host != "api.jev.test" || prof.Port != 443 || firewall.ResolveSlot(prof.SecretFile) != firewall.ResolveSlot(path) {
 		t.Fatalf("the profile rides the kept file to the declared host only: %+v", prof)
 	}
 	g := c.Plugins.Grants[id]
@@ -263,6 +264,7 @@ func TestAPluginKeyNeverTakesOverAnOperatorProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stopApp(t, app)
+	bindTestActiveGrants(t, app)
 	if err := app.SetPluginSecret(id, "api_key", "sk-x"); err == nil {
 		t.Fatal("a paste must not overwrite the operator's profile")
 	}

@@ -82,7 +82,7 @@ func facilityShapes() []requestShape {
 			},
 		},
 		{
-			name: "facility_operator_note", about: "R263, the note to the operator: the brief's pass's second request, once the brief is kept",
+			name: "facility_operator_note", about: "the note to the operator: the brief's pass's second request, once the brief is kept",
 			send: func(t *testing.T) sentRequest {
 				return sentRequest{body: briefPass(t, 1), dir: briefPassDir, more: func(s string) string {
 					return briefNowPattern.ReplaceAllString(s, "Current time: <now>")

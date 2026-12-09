@@ -1,18 +1,7 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// WHAT THE CONVERSATION'S HEAD SAYS STANDS WHERE IT CAN BE READ, at a desktop's
-// width and a phone's (where Home's note was until the operator took Home away,
-// 2026-11-05). Their note stands at the conversation's column, on the first
-// screen; their alarms are not said there, since they already appear on a
-// settings page. A long note, new since the last visit, is open, and scrolls in its
-// own box, so the thread keeps its room; seen before, it stands closed under
-// its line. What is under way is said there on a phone, where there is no
-// sidebar to say it, and not twice on a desktop. When saving is slow, its line
-// starts where the reply box starts.
 const homeLayoutJS = homeReaderJS + `
 async function run() {
   const long = Array.from({ length: 40 }, (_, i) => 'Line ' + (i + 1) + ' of a long note, set out so it fills more than a screen.').join(' ');
@@ -22,17 +11,19 @@ async function run() {
   say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], charter: '', synthesis: '', note: { text: long, written_at: new Date().toISOString(), claims: [], not_succeeded: [] } } });
   const later = Date.now() + 3600000;
   say({ type: 'work', work: { live: [{ description: 'Reading the grant letter' }], queued: 0, alarms: [{ id: 'a1', message: 'Call your sister', due_at: later }] } }); await tick();
-  await until(() => ($('chat-note').textContent || '').includes('Line 1 of a long note'), 5000);
-  const box = document.querySelector('#chat-note > details.chat-head__note'), thread = $('thread');
+  await until(() => document.querySelector('#chat-note > a.chat-head__note-link'), 5000);
+  const link = document.querySelector('#chat-note > a.chat-head__note-link'), thread = $('thread');
   const reply = document.querySelector('.composer-row.c-reply__box').getBoundingClientRect();
   check(!/Call your sister/.test(document.body.innerText), 'their alarm is said on the conversation\'s page: ' + JSON.stringify(($('chat-head') || {}).innerText));
-  check(box && box.open, 'a note new since the last visit is not open');
-  const n = box.getBoundingClientRect(), th = thread.getBoundingClientRect();
-  check(n.bottom <= th.top + 0.5, 'the note does not stand above the thread: ' + [n.bottom, th.top].map(Math.round));
-  check(Math.abs(n.left - reply.left) <= 1 && Math.abs(n.right - reply.right) <= 1, 'the note does not stand at the conversation\'s column: ' + Math.round(n.left) + ' to ' + Math.round(n.right) + ', the reply box ' + Math.round(reply.left) + ' to ' + Math.round(reply.right));
-  check(n.top < reply.top, 'the note is not on the first screen');
-  check(n.height <= innerHeight * (innerWidth <= 767 ? 0.22 : 0.4) + 1 && box.scrollHeight > box.clientHeight, 'a long note does not scroll in its own box: ' + Math.round(n.height) + ' of ' + innerHeight);
-  check(th.height >= innerHeight * 0.2, 'the thread has no room under the note at ' + innerWidth + ': ' + Math.round(th.height) + ' of ' + innerHeight);
+  check(!document.querySelector('#chat-note details, #chat-note .c-note'), 'an expanding or inline note is rendered on chat');
+  check(!($('chat-note').textContent || '').includes('Line 1 of a long note'), 'note body text is rendered inline on chat');
+  check(link && link.getAttribute('href') === '#/note' && link.textContent === 'A note from Mira', 'compact link text/href wrong: ' + (link && link.outerHTML));
+  const n = link.getBoundingClientRect(), th = thread.getBoundingClientRect();
+  check(n.bottom <= th.top + 0.5, 'the note link does not stand above the thread: ' + [n.bottom, th.top].map(Math.round));
+  check(Math.abs(n.left - reply.left) <= 1 && n.right <= reply.right + 1, 'the note link does not align with the conversation\'s column: ' + Math.round(n.left) + ' to ' + Math.round(n.right) + ', the reply box ' + Math.round(reply.left) + ' to ' + Math.round(reply.right));
+  check(n.top < reply.top, 'the note link is not on the first screen');
+  check(n.height <= 48, 'the note link is not compact: height ' + Math.round(n.height));
+  check(th.height >= innerHeight * 0.4, 'the thread has no room under the compact note link at ' + innerWidth + ': ' + Math.round(th.height) + ' of ' + innerHeight);
   check(!document.body.innerText.includes('Reading the grant letter') && !$('chat-work'), 'what is under way is listed beside the conversation');
   // Saving is slow: its line starts where the reply box starts, on the screen.
   $('msg-input').value = 'And what should I call you?'; $('msg-input').dispatchEvent(new Event('input', { bubbles: true }));
@@ -47,29 +38,22 @@ async function run() {
 run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e)));
 `
 
-// A NOTE SEEN BEFORE STANDS CLOSED under its own line, a press away, and opens
-// when pressed: the page decides from this browser's last visit, once it has
-// read when their record began, and their own press holds.
-const homeNoteSeenJS = homeReaderJS + `
-import { firstEntryTime } from '/views/identity/record-read.js';
+const homeNoteCompactLinkJS = homeReaderJS + `
 async function run() {
-  const written = new Date(Date.now() - 3600000).toISOString();
+  const written = CASE === 'seen' ? new Date(Date.now() - 3600000).toISOString() : new Date().toISOString();
   held.recorded.push(row(1, 'operator', 'Hello'), row(2, 'resident', 'Hi.'));
   await open();
   S.go('chat'); await serve(); await tick();
   say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], charter: '', synthesis: '', note: { text: 'Good morning.', written_at: written, claims: [], not_succeeded: [] } } });
-  await until(() => document.querySelector('#chat-note > details.chat-head__note'), 5000);
-  // Until the page has read when their record began, the note opens (the test
-  // of a note drawn before the visit is known holds that); the page's own read
-  // is waited for, and the drawing it brings.
-  await firstEntryTime().catch(() => {}); await tick();
-  const box = document.querySelector('#chat-note > details.chat-head__note');
-  check(box && !box.open, 'a note written before the last visit is open');
-  check(box && box.querySelector(':scope > summary').textContent === 'A note from Mira', 'the closed note does not say whose it is: ' + (box && box.querySelector(':scope > summary').textContent));
-  box.querySelector(':scope > summary').click(); await tick();
-  check(box.open, 'pressing its line does not open the note');
+  await until(() => document.querySelector('#chat-note > a.chat-head__note-link'), 5000);
+  const link = document.querySelector('#chat-note > a.chat-head__note-link');
+  check(link && link.textContent === 'A note from Mira' && link.getAttribute('href') === '#/note', 'compact link wrong: ' + (link && link.outerHTML));
+  check(!document.querySelector('#chat-note details, #chat-note .c-note'), 'inline expansion appeared on chat');
   say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], charter: '', synthesis: '', note: { text: 'Good morning.', written_at: written, claims: [], not_succeeded: [] } } }); await tick();
-  check(document.querySelector('#chat-note > details.chat-head__note') === box && box.open, 'a redraw undid their press');
+  check(document.querySelector('#chat-note > a.chat-head__note-link') === link, 'the compact link was recreated from nothing on redraw');
+  link.click();
+  await until(() => S.view === 'note' && document.querySelector('#view-note .c-note .c-note__voice'), 5000);
+  check(S.view === 'note' && document.querySelector('#view-note .c-note').textContent.includes('Good morning.'), 'clicking compact link did not open note page');
   done();
 }
 run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e)));
@@ -81,67 +65,13 @@ func TestWhatTheConversationsHeadSaysStandsWhereItCanBeRead(t *testing.T) {
 	}
 }
 
-// aMinuteAgoJS is a last visit a minute ago, kept before the page loads.
 const aMinuteAgoJS = `try { localStorage.setItem('aii.lastSeenAt', String(Date.now() - 60000)); localStorage.removeItem('aii.view'); } catch (e) {}
 `
 
-func TestANoteSeenBeforeStandsClosedAPressAway(t *testing.T) {
-	runRealPage(t, aMinuteAgoJS+statusFakeSocketJS, homeNoteSeenJS, homeStyles)
-}
-
-// recordReadHeldJS stands in for views/identity/record-read.js: the real
-// module, with the read of when their record began held until the test lets
-// it go, and then answered within the same step (a promise, no fetch), so the
-// page settles before the browser reports a press it has queued.
-const recordReadHeldJS = `export * from './record-read-real.js';
-let release;
-const held = new Promise(r => { release = r; });
-window.__releaseRecord = () => release(Date.parse('2026-09-02T10:00:00Z'));
-export const firstEntryTime = () => held;
-`
-
-func servedRecordReadHeld(t *testing.T) map[string][]byte {
-	t.Helper()
-	real, err := staticFS.ReadFile("static/views/identity/record-read.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return map[string][]byte{"/views/identity/record-read.js": []byte(recordReadHeldJS), "/views/identity/record-read-real.js": real}
-}
-
-// A NOTE DRAWN BEFORE THE VISIT IS KNOWN SETTLES, UNLESS THEIR HAND MOVED IT
-// (a review's read of the host stack, 2026-11-05). Their note can come before the
-// page has read when their record began, so before it is known whether this
-// browser's last visit was to them: it opens. Once that is known, a note seen
-// before closes. A new note they closed with their own press stays closed.
-const homeNoteOrderJS = homeReaderJS + `
-async function run() {
-  held.recorded.push(row(1, 'operator', 'Hello'), row(2, 'resident', 'Hi.'));
-  await open();
-  S.go('chat'); await serve(); await tick();
-  const written = CASE === 'seen' ? new Date(Date.now() - 3600000).toISOString() : new Date().toISOString();
-  say({ type: 'identity', identity: { beliefs: [], intentions: [], experiences: [], charter: '', synthesis: '', note: { text: 'Good morning.', written_at: written, claims: [], not_succeeded: [] } } });
-  await until(() => document.querySelector('#chat-note > details.chat-head__note'), 5000);
-  const box = document.querySelector('#chat-note > details.chat-head__note');
-  check(box && box.open, 'a note drawn before the visit is known is not open');
-  // Their press and the record's read land in the same step, before the browser
-  // reports the toggle: the press still holds.
-  if (CASE === 'theirs') { box.querySelector(':scope > summary').click(); check(!box.open, 'their press did not close the note'); }
-  window.__releaseRecord();
-  // waits by design: the page has drawn again on the read, and any toggle the browser queued has been reported.
-  await new Promise(r => setTimeout(r, 300));
-  check(document.querySelector('#chat-note > details.chat-head__note') === box, 'the note was drawn again from nothing');
-  if (CASE === 'seen') check(!box.open, 'a note seen before stayed open once the visit was known');
-  if (CASE === 'theirs') check(!box.open, 'the page reopened a note their own press had closed');
-  done();
-}
-run().catch(e => report('FAIL: the run stopped: ' + ((e && e.message) || e)));
-`
-
-func TestANoteDrawnBeforeTheVisitIsKnownSettlesUnlessTheyMovedIt(t *testing.T) {
-	for _, c := range []string{"seen", "theirs"} {
+func TestANoteShowsOnlyACompactLinkOnChatAndOpensItsOwnPage(t *testing.T) {
+	for _, c := range []string{"new", "seen"} {
 		t.Run(c, func(t *testing.T) {
-			runRealPageServing(t, aMinuteAgoJS+statusFakeSocketJS, "const CASE = '"+c+"';\n"+homeNoteOrderJS, homeStyles, servedRecordReadHeld(t))
+			runRealPage(t, aMinuteAgoJS+statusFakeSocketJS, "const CASE = '"+c+"';\n"+homeNoteCompactLinkJS, homeStyles)
 		})
 	}
 }

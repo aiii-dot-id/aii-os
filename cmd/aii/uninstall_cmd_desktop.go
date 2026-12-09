@@ -35,7 +35,7 @@ Exit status: 0 done, 3 stopped part way (do what it says, then run it
 again), 1 an error or a refusal, 2 a usage error.
 `
 
-var uninstallEnv = func() uninstall.Env { return uninstall.DefaultEnv(slotKey, slotService) }
+var uninstallEnv = func() uninstall.Env { return uninstall.DefaultEnv(slotKey, slotService, slotBorn) }
 
 var uninstallInput io.Reader = os.Stdin
 
@@ -99,7 +99,7 @@ func writeReport(w io.Writer, r uninstall.Report, asJSON bool) {
 			if id.Running {
 				state = " (running)"
 			}
-			fmt.Fprintf(w, "  %-12s %-20s %s%s\n", id.Slot, nameOrUnborn(id.Name), id.Path, state)
+			fmt.Fprintf(w, "  %-12s %-20s %s%s\n", id.Slot, nameOr(id), id.Path, state)
 		}
 	}
 	if r.Plan {
@@ -126,8 +126,8 @@ func writeReport(w io.Writer, r uninstall.Report, asJSON bool) {
 			if s.RealPath != "" && s.RealPath != s.Path {
 				where += " -> " + s.RealPath
 			}
-			if s.Name != "" {
-				where += " (" + s.Name + ")"
+			if s.Birth != "" {
+				where += " (" + s.Birth + ")"
 			}
 			if where != "" {
 				where += ": "
@@ -147,11 +147,11 @@ func writeReport(w io.Writer, r uninstall.Report, asJSON bool) {
 	}
 }
 
-func nameOrUnborn(name string) string {
-	if name == "" {
-		return "(not yet born)"
+func nameOr(id uninstall.Identity) string {
+	if id.Name != "" {
+		return id.Name
 	}
-	return name
+	return "(" + id.Birth + ")"
 }
 
 func bytesSaid(n int64) string {

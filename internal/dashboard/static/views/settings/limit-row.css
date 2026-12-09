@@ -10,7 +10,7 @@ input.limit-row__input--value { flex:0 1 120px; }
 .limit-row__unlimited { display:inline-flex; align-items:center; gap:var(--s-1); min-height:40px; font-size:var(--t-sm); color:var(--text); cursor:pointer; }
 .limit-row__unlimited input { width:20px; height:20px; margin:0; accent-color:var(--accent); }
 .limit-row__add > summary:focus-visible, .limit-row__fields select:focus-visible, input.limit-row__input:focus-visible, .limit-row__unlimited input:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .limit-row__add > summary { min-height:var(--target-phone); padding:11px 0; }
   input.limit-row__input { min-height:var(--target-phone); font-size:16px; flex-basis:100%; }
   input.limit-row__input--value { flex:1 1 120px; }

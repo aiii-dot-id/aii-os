@@ -15,17 +15,15 @@ import (
 	"github.com/coder/websocket"
 )
 
-// continuity_test.go — the person's door onto backups and the escrow, at
-// the server: what each act reaches, what it never echoes, and when a
-// passphrase may cross the socket at all.
-
 type backupsRig struct {
-	created, checked [][]byte // the passphrases the hooks were handed (copies)
+	created, checked [][]byte
 	files            [][]byte
 	takes, verifies  []string
-	owned            int  // slow acts handed to the owner of their lifetime
-	stopping         bool // the owner refuses new work
-	noOwner          bool // no owner is wired at all
+	newKeys          int
+	putBacks         int
+	owned            int
+	stopping         bool
+	noOwner          bool
 }
 
 func (r *backupsRig) hooks() *ContinuityHooks {
@@ -35,7 +33,7 @@ func (r *backupsRig) hooks() *ContinuityHooks {
 			return false
 		}
 		r.owned++
-		work() // the owner runs it; a test needs no second goroutine to see it ran
+		work()
 		return true
 	}
 	if r.noOwner {
@@ -59,6 +57,14 @@ func (r *backupsRig) hooks() *ContinuityHooks {
 			r.created = append(r.created, append([]byte(nil), pass...))
 			return []byte("sealed-bytes"), "escrow-abc-20260920.age", nil
 		},
+		EscrowPutBack: func(sealed, pass []byte) (ContinuityView, error) {
+			r.putBacks++
+			return view(), nil
+		},
+		SnapshotKeyNew: func() (string, error) {
+			r.newKeys++
+			return "A new snapshot key is in place.", nil
+		},
 		EscrowCheck: func(sealed, pass []byte) (ContinuityView, error) {
 			r.files = append(r.files, append([]byte(nil), sealed...))
 			r.checked = append(r.checked, append([]byte(nil), pass...))
@@ -75,8 +81,6 @@ func backupsConn(t *testing.T, rig *backupsRig) *websocket.Conn {
 	return conn
 }
 
-// backupsConnAs is a page on a dashboard that asks for its token (and the
-// page signed in with it) or asks for none.
 func backupsConnAs(t *testing.T, rig *backupsRig, token bool) (*websocket.Conn, *Server) {
 	t.Helper()
 	s := New("127.0.0.1", 0, &WSHandler{Continuity: rig.hooks()})
@@ -107,8 +111,6 @@ func askBackups(t *testing.T, conn *websocket.Conn, id string, req ContinuityReq
 	return m.Backups
 }
 
-// EACH ACT REACHES ITS HOOK AND ANSWERS ITS ASKER, and the view rides every
-// answer — refusals too — so the page shows the state the act left.
 func TestTheBackupsDoorReachesEachAct(t *testing.T) {
 	rig := &backupsRig{}
 	conn := backupsConn(t, rig)
@@ -130,9 +132,6 @@ func TestTheBackupsDoorReachesEachAct(t *testing.T) {
 	}
 }
 
-// THE ESCROW ACTS: two passphrases are held to each other HERE — the page's
-// comparison is a courtesy — the sealed file is what goes back and the
-// passphrase never does; the picked file arrives byte for byte.
 func TestTheEscrowActsNeverEchoAPassphrase(t *testing.T) {
 	rig := &backupsRig{}
 	conn := backupsConn(t, rig)
@@ -157,7 +156,7 @@ func TestTheEscrowActsNeverEchoAPassphrase(t *testing.T) {
 			t.Errorf("A REPLY ECHOED THE PASSPHRASE: %q", raw)
 		}
 	}
-	// A file past the bound, and one that is not base64, never reach the hook.
+
 	if r := askBackups(t, conn, "k2", ContinuityRequest{Action: "escrow_check", Passphrase: pass, FileB64: strings.Repeat("A", maxEscrowFileB64+4)}); r.Error == "" || len(rig.files) != 1 {
 		t.Errorf("a file larger than any escrow reached the hook: %+v", r)
 	}
@@ -166,10 +165,6 @@ func TestTheEscrowActsNeverEchoAPassphrase(t *testing.T) {
 	}
 }
 
-// A PASSPHRASE CROSSES ONLY A PRIVATE CONNECTION. Over TLS or from this
-// machine it is accepted; on any other connection the escrow acts are refused
-// BEFORE the hook sees a byte of it, the refusal says what to change, and
-// every view tells the page not to offer the forms.
 func TestAPassphraseIsRefusedOnAConnectionThatIsNotPrivate(t *testing.T) {
 	for addr, want := range map[string]bool{"127.0.0.1:51000": true, "[::1]:51000": true, "192.168.1.20:51000": false, "10.0.0.5:4000": false, "garbage": false} {
 		if got := remoteIsLoopback(addr); got != want {
@@ -191,7 +186,7 @@ func TestAPassphraseIsRefusedOnAConnectionThatIsNotPrivate(t *testing.T) {
 	if len(rig.created)+len(rig.checked) != 0 {
 		t.Fatalf("A PASSPHRASE FROM A CONNECTION THAT IS NOT PRIVATE REACHED THE HOST: %q %q", rig.created, rig.checked)
 	}
-	// The other acts carry no secret and are answered on any admitted connection.
+
 	var got *ContinuityReply
 	s.answerBackupsForTest(ClientMessage{Type: "backups", Backups: &ContinuityRequest{Action: "status"}}, false, func(r ContinuityReply) { got = &r })
 	if got == nil || got.View == nil || got.View.SecretsOK {
@@ -199,15 +194,10 @@ func TestAPassphraseIsRefusedOnAConnectionThatIsNotPrivate(t *testing.T) {
 	}
 }
 
-// answerBackupsForTest asks the door as a connection of the given privacy
-// would, without a socket: a test cannot dial from another machine.
 func (s *Server) answerBackupsForTest(msg ClientMessage, secretsOK bool, got func(ContinuityReply)) {
 	s.answerBackups(context.Background(), msg, secretsOK, false, got, func(string) {})
 }
 
-// A RESTORE AT THE DOOR: the plan is read, a refusal restarts nothing, and a
-// request that was written is answered BEFORE the runtime goes down — so the
-// page can say what is happening.
 func TestTheRestoreActsAtTheDoor(t *testing.T) {
 	rig := &backupsRig{}
 	hooks := rig.hooks()
@@ -242,9 +232,6 @@ func TestTheRestoreActsAtTheDoor(t *testing.T) {
 	}
 }
 
-// FIRST BOOT'S RESTORE DOOR AT THE SERVER: offered only where the runtime
-// gives it, private connections only — refused BEFORE the passphrase is read
-// — and the upload route walled like every other state-changing route.
 func TestTheNewMachineDoorAtTheServer(t *testing.T) {
 	var gotKeys [][2]string
 	var uploads []string
@@ -291,7 +278,7 @@ func TestTheNewMachineDoorAtTheServer(t *testing.T) {
 	if _, refused := ask(true, RestoreNewRequest{Action: "delete"}); refused == "" {
 		t.Error("an act this door does not have was answered")
 	}
-	// Once an identity lives here the door is gone.
+
 	live := New("127.0.0.1", 0, &WSHandler{})
 	var refused string
 	live.answerRestoreNew(context.Background(), ClientMessage{Type: "restore_new", RestoreNew: &RestoreNewRequest{Action: "hello"}}, true, func(RestoreNewReply) {}, func(text string) { refused = text })
@@ -299,7 +286,6 @@ func TestTheNewMachineDoorAtTheServer(t *testing.T) {
 		t.Errorf("the door on a machine that holds an identity: %q", refused)
 	}
 
-	// THE UPLOAD ROUTE.
 	post := func(srv *Server, remote, origin, query, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/restore/upload?"+query, strings.NewReader(body))
 		req.RemoteAddr = remote
@@ -310,8 +296,7 @@ func TestTheNewMachineDoorAtTheServer(t *testing.T) {
 		srv.handleRestoreUpload(deadlineRecorder{w}, req)
 		return w
 	}
-	// A connection that takes no read deadline is refused before anything
-	// is read: nothing would end an upload over it that stopped.
+
 	bare, plain := httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "http://127.0.0.1/restore/upload?snapshot=ledger-20260920T101500Z-seq7.tar.age", strings.NewReader("bytes"))
 	plain.RemoteAddr = "127.0.0.1:5000"
 	s.handleRestoreUpload(bare, plain)
@@ -338,12 +323,6 @@ func TestTheNewMachineDoorAtTheServer(t *testing.T) {
 	}
 }
 
-// SLOW WORK BELONGS TO WHOEVER CAN WAIT FOR IT. Taking and proving a snapshot
-// run for as long as a database takes to copy, and read the store again when
-// they finish. The door does not launch them itself: it hands them to the
-// owner of their lifetime, says so when that owner is stopping, and starts
-// nothing when there is no owner — a goroutine nobody joins is how Stop came
-// to close the store under a reader.
 func TestSlowBackupActsAreOwnedNotDetached(t *testing.T) {
 	ask := func(rig *backupsRig, action, name string) (replies []ContinuityReply, refused []string) {
 		s := New("127.0.0.1", 0, &WSHandler{Continuity: rig.hooks()})
@@ -405,8 +384,6 @@ func TestTheKeysLeaveOnlyForAPageSignedInWithTheToken(t *testing.T) {
 	}
 }
 
-// deadlineRecorder is a recorder whose connection takes a read deadline,
-// as a served one does (http.ResponseController).
 type deadlineRecorder struct{ *httptest.ResponseRecorder }
 
 func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
@@ -473,5 +450,38 @@ func TestASnapshotDownloadIsWalledAndHandsOverTheKeptFile(t *testing.T) {
 				t.Error("a snapshot download can be cached")
 			}
 		})
+	}
+}
+
+func TestTheNewSnapshotKeyActReachesItsHook(t *testing.T) {
+	rig := &backupsRig{}
+	conn := backupsConn(t, rig)
+	r := askBackups(t, conn, "k1", ContinuityRequest{Action: "snapshot_key_new"})
+	if r.Error != "" || r.Said != "A new snapshot key is in place." || rig.newKeys != 1 || r.View == nil {
+		t.Fatalf("the act did not reach its hook, or its answer is not said: %+v, %d", r, rig.newKeys)
+	}
+	s := New("127.0.0.1", 0, &WSHandler{Continuity: &ContinuityHooks{View: func() ContinuityView { return ContinuityView{} }}})
+	addr, err := s.Start(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Shutdown(context.Background()) })
+
+	bare := dialWS(t, addr)
+	sendMsg(t, bare, ClientMessage{RequestID: "k2", Type: "backups", Backups: &ContinuityRequest{Action: "snapshot_key_new"}})
+	if m := drainUntil(t, bare, "error"); m.RequestID != "k2" || !strings.Contains(m.Message, "not available") || m.Backups != nil {
+		t.Fatalf("a door with no hook did something, or did not refuse its asker: %+v", m)
+	}
+}
+
+func TestThePutBackIsItsOwnActAtTheDoor(t *testing.T) {
+	rig := &backupsRig{}
+	conn := backupsConn(t, rig)
+	file := base64.StdEncoding.EncodeToString([]byte("sealed"))
+	if r := askBackups(t, conn, "p1", ContinuityRequest{Action: "escrow_check", Passphrase: "pass", FileB64: file}); r.Error != "" || rig.putBacks != 0 || len(rig.files) != 1 {
+		t.Fatalf("a plain check reached the put-back, or not the check: %+v, put-backs %d", r, rig.putBacks)
+	}
+	if r := askBackups(t, conn, "p2", ContinuityRequest{Action: "snapshot_key_put_back", Passphrase: "pass", FileB64: file}); r.Error != "" || rig.putBacks != 1 || len(rig.files) != 1 {
+		t.Fatalf("the put-back did not reach its own hook: %+v, put-backs %d", r, rig.putBacks)
 	}
 }

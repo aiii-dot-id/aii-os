@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -83,9 +84,11 @@ func TestASlashSearchRefusalNamesTheGrepTool(t *testing.T) {
 	if _, ok := r.Get("shell"); !ok {
 		t.Skip("no shell on this host")
 	}
+	var res Result
 	shell := func(cmd string) string {
 		t.Helper()
-		res, err := r.ExecuteModel(context.Background(), "shell", map[string]any{"command": cmd})
+		var err error
+		res, err = r.ExecuteModel(context.Background(), "shell", map[string]any{"command": cmd})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,10 +105,15 @@ func TestASlashSearchRefusalNamesTheGrepTool(t *testing.T) {
 		rows[`/usr/bin/egrep -r '/api' .`] = "/api"
 	}
 	for cmd, refused := range rows {
-		want := "access denied: " + refused + " is outside the sandbox " + home + wall +
-			"\nif that is search text and not a path, the grep tool takes any pattern: grep pattern=\"" + refused + "\" path=\"…\""
+		// The searched text is the caller's: it stands in the frame, and the
+		// grep line stands on its own.
+		want := "access denied: a word of the command is outside the sandbox " + home + wall +
+			"\nif that is search text and not a path, the grep tool takes it, and any pattern, as its pattern argument: grep pattern=\"…\" path=\"…\""
 		if got := shell(cmd); got != want {
 			t.Errorf("%s:\n got %q\nwant %q", cmd, got, want)
+		}
+		if res.Output != strconv.Quote(refused) || res.Foreign != "words of your command, quoted, one to a line" {
+			t.Errorf("%s: the refused text is not framed apart: %q %q", cmd, res.Output, res.Foreign)
 		}
 	}
 	// The last: a search program outside the sandbox is refused as the

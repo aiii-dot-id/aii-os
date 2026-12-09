@@ -446,6 +446,11 @@ func TestTwoProcessesInterleavedOnOneProgramKeepTheOriginalRecovery(t *testing.T
 					if err != nil {
 						t.Fatalf("B after A died having published must find it installed: %v", err)
 					}
+				case !step.left.backup:
+					var failed *FailedHereError
+					if !errors.As(err, &failed) || failed.Version != rel.version || failed.Cause != rollbackCauseUnfinishedUpdate {
+						t.Fatalf("B after A died leaving a zero-attempt no-backup record must be refused as unfinished (%s), got %v", rel.version, err)
+					}
 				default:
 					if !errors.Is(err, ErrUpdatePending) {
 						t.Fatalf("B after A died mid-replacement must be refused by A's record, got %v", err)
@@ -461,7 +466,12 @@ func TestTwoProcessesInterleavedOnOneProgramKeepTheOriginalRecovery(t *testing.T
 				if exists(tgt.backup) || exists(tgt.record) {
 					t.Fatalf("A's healthy boot did not settle the update it left at %s", step.name)
 				}
-				if err := rel.checker(dirB).applyTo(context.Background(), exe); err != nil {
+				if step.left.record && !step.left.backup {
+					var failed *FailedHereError
+					if err := rel.checker(dirB).applyTo(context.Background(), exe); !errors.As(err, &failed) || failed.Version != rel.version || failed.Cause != rollbackCauseUnfinishedUpdate {
+						t.Fatalf("once A settled a zero-attempt no-backup record, B's retry of %s must still be barred as unfinished, got %v", rel.version, err)
+					}
+				} else if err := rel.checker(dirB).applyTo(context.Background(), exe); err != nil {
 					t.Fatalf("once A settled, B's apply must not be refused: %v", err)
 				}
 			})

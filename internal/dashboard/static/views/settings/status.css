@@ -21,7 +21,7 @@
 .status__answer { margin:0; font-size:var(--t-sm); line-height:var(--t-sm-lh); color:var(--text); }
 .status__answer:empty { display:none; }
 .status__glance { display:none; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   #view-status { padding:var(--s-4) 0; }
   .status__blocks { grid-template-columns:minmax(0, 1fr); }
   .stage[data-view="status"][data-board] .status__glance { order:-1; display:flex; align-items:center; gap:var(--s-2);

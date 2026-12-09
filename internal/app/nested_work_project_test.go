@@ -12,8 +12,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// Project focus may move while work remains alive. A spawn keeps its bound
-// parent's project, including through the runner's host-stamped child context.
 func TestSpawnProjectFollowsBoundParentAcrossFocusSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -48,12 +46,11 @@ func TestSpawnProjectFollowsBoundParentAcrossFocusSwitch(t *testing.T) {
 			}
 			spawn := func(ctx context.Context, goal string) identity.SubagentRequest {
 				t.Helper()
-				// A forged parent or project is not an argument of work: the
-				// call is refused before anything runs (UNKNOWN_ARGUMENT).
+
 				forged, _ := json.Marshal(map[string]any{"action": "spawn", "goal": goal, "parent_work_session_id": "forged-parent", "project_id": "forged-project"})
 				var refused llm.ToolCall
 				refused.ID, refused.Type, refused.Function.Name, refused.Function.Arguments = "forged-"+goal, "function", "work", string(forged)
-				if obs := a.executeToolCall(ctx, refused); !obs.Refused || obs.ReasonCode != tools.ReasonUnknownArgument || !strings.Contains(obs.Text, "work does not take parent_work_session_id, project_id;") {
+				if obs := a.executeToolCall(ctx, refused); !obs.Refused || obs.ReasonCode != tools.ReasonUnknownArgument || !strings.Contains(obs.Text, "work does not take an argument this call gave it; nothing ran.") {
 					t.Fatalf("a forged parent and project were not refused: %+v", obs)
 				}
 				args, err := json.Marshal(map[string]any{"action": "spawn", "goal": goal})

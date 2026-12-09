@@ -59,7 +59,7 @@
   .c-rail .p-state.safe b { color: var(--bad); }
   .c-rail .p-state.degraded b { color: var(--warn); }
 }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .c-rail__who { display: none; }
   .c-top-bar { min-height: calc(var(--s-7) + var(--s-2)); padding: 0 var(--s-2) 0 var(--s-4); gap: calc(var(--s-1) * 2.5); border-bottom: 1px solid var(--line); }
   .c-top-bar::after { content: none; }
@@ -98,6 +98,6 @@
 .c-top-bar__mark { display: inline-flex; height: 32px; }
 .c-top-bar__mark img { display: block; width: 32px; height: 32px; }
 .c-top-bar__mark .c-mark { color: var(--accent); flex: 0 0 auto; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .c-top-bar__mark, .c-top-bar__mark img, .c-top-bar__mark .c-mark { width: 28px; height: 28px; }
 }

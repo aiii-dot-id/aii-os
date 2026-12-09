@@ -336,9 +336,11 @@ func TestOnlyOnePostureWriteBypassesTheFreeze(t *testing.T) {
 		}
 		sites = append(sites, found...)
 	}
+	// The third site takes the raw pool for the one-time name notice, and refuses while frozen; it is held below.
 	want := []string{
 		"(*Store).SetContinuityStatus: s.postureMeta(ContinuityStatusKey, string(raw))",
 		"(*Store).postureMeta: setRuntimeMeta(s.db, key, value)",
+		"(*Store).MarkUINameNoticeTold: setRuntimeMeta(s.db, uiNameSupersededMetaPrefix+key, \"1\")",
 	}
 	if !reflect.DeepEqual(sites, want) {
 		t.Errorf("raw posture write and its only caller changed:\n got %v\nwant %v", sites, want)
@@ -346,6 +348,12 @@ func TestOnlyOnePostureWriteBypassesTheFreeze(t *testing.T) {
 	// And it is the one it is meant to be.
 	s := testStore(t)
 	s.SetFrozen(true, "an integrity failure")
+	if err := s.MarkUINameNoticeTold("while-frozen"); !errors.As(err, new(*FrozenError)) {
+		t.Errorf("the name notice wrote through the raw pool while frozen: %v", err)
+	}
+	if told, err := s.UINameNoticeTold("while-frozen"); err != nil || told {
+		t.Errorf("a refused name notice was recorded anyway: %v %v", told, err)
+	}
 	if err := s.SetContinuityStatus(ContinuityStatus{Outcome: ContinuitySafe}); err != nil {
 		t.Fatalf("the host could not record its own conduct while frozen: %v", err)
 	}

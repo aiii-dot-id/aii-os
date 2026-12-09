@@ -10,7 +10,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/publicname"
 )
 
-// jsonKeys is every key a configuration block can state, by its own fields.
 func jsonKeys(prefix string, block any) []string {
 	var keys []string
 	t := reflect.TypeOf(block)
@@ -26,9 +25,7 @@ func jsonKeys(prefix string, block any) []string {
 func TestEveryDashboardAndCertificateSettingIsReadOnTheCard(t *testing.T) {
 	read := func(cfg *Config) map[string]dashboard.SettingRead {
 		t.Helper()
-		// The view reads the providers' registry beside the configuration
-		// and writes a first one where there is none: beside this test's
-		// own file, not in the package's directory.
+
 		cfg.SourcePath = filepath.Join(t.TempDir(), "config.json")
 		rows := New(cfg).configState().Dashboard.Settings
 		by := map[string]dashboard.SettingRead{}
@@ -54,7 +51,6 @@ func TestEveryDashboardAndCertificateSettingIsReadOnTheCard(t *testing.T) {
 		t.Errorf("%d rows for %d keys", len(rows), len(keys))
 	}
 
-	// What is in force with nothing stated: each default, by name.
 	for key, want := range map[string]string{
 		"dashboard.access_code_seconds":          "120 seconds",
 		"dashboard.refused_pauses":               "32",
@@ -67,6 +63,7 @@ func TestEveryDashboardAndCertificateSettingIsReadOnTheCard(t *testing.T) {
 		"dashboard.carried_idle_seconds":         "15 seconds",
 		"dashboard.start_wait_seconds":           "60 seconds",
 		"dashboard.port_search_span":             "100",
+		"dashboard.bind_retry_seconds":           "5 seconds",
 		"dashboard.channels":                     "on",
 		"dashboard.direct_wait_ms":               "3000 ms",
 		"dashboard.direct_ready_allowance_ms":    "1500 ms",
@@ -94,8 +91,6 @@ func TestEveryDashboardAndCertificateSettingIsReadOnTheCard(t *testing.T) {
 		t.Errorf("the certificate service in force by default is read as %+v", got)
 	}
 
-	// What config.json states is read as stated, a value outside its
-	// bounds as what is used, and the two secrets never.
 	const token, credential = "fixture-secret-token-0123456789", "fixture-turn-credential"
 	off := false
 	cfg := defaultConfig()

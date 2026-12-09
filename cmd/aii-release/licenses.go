@@ -60,7 +60,7 @@ func modulesForTarget(goBin, repo, platform, goarch string) ([]thirdPartyModule,
 	if len(commands) == 0 {
 		return nil, fmt.Errorf("no shipped commands are named for %s", platform)
 	}
-	args := append([]string{"list", "-deps", "-f", `{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}`}, commands...)
+	args := append([]string{"list", "-buildvcs=false", "-deps", "-f", `{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}`}, commands...)
 	out, err := goTool(goBin, repo, []string{"GOOS=" + goos, "GOARCH=" + goarch, "CGO_ENABLED=0", "GOFLAGS=-mod=readonly", "GOWORK=off"}, args...)
 	if err != nil {
 		return nil, fmt.Errorf("go list for %s/%s: %v", goos, goarch, err)

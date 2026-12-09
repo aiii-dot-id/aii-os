@@ -77,3 +77,21 @@ func TestRecordingLocationSurvivesImmediateTransientEviction(t *testing.T) {
 		t.Fatal("test did not evict the original record")
 	}
 }
+
+// An open work receipt needs the source identity, including in SAFE. Reading
+// that ID repeatedly must cost the same with a full transcript as with none.
+func TestReadingTheTransientIncarnationDoesNotCopyItsRecords(t *testing.T) {
+	e := &Engine{safeTranscript: make([]SafeTurn, 200)}
+	id := e.TransientIncarnation()
+	full, rows, _ := e.TransientInteractions()
+	if id == "" || full != id || len(rows) != 200 {
+		t.Fatalf("source %q, page %q with %d records", id, full, len(rows))
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		if e.TransientIncarnation() != id {
+			t.Fatal("source identity changed")
+		}
+	}); allocs != 0 {
+		t.Fatalf("read of source identity allocated %.1f objects", allocs)
+	}
+}

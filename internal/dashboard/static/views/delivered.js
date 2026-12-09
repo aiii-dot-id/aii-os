@@ -1,5 +1,6 @@
 import { S } from '../state.js';
-import { esc, composing } from '../util.js';
+import { esc, h, composing } from '../util.js';
+import { morphHTML } from '../dom.js';
 import { send } from '../ws.js';
 import { holdReloadWhile } from '../overlay.js';
 import { recordedHTML } from './work-recorded.js';
@@ -26,7 +27,7 @@ function gradeHTML(w) {
     '" aria-pressed="' + (d.grade === g[0]) + '"' + disabled + '>' + g[1] + '</button>').join('') +
     '<span class="grade-note" role="status">' + esc(d.note || '') + '</span>' +
     (d.grade && d.grade !== 'served'
-      ? '<div class="grade-reply"><textarea rows="2" class="grade-input" data-grade-session="' + esc(w.id) +
+      ? '<div class="grade-reply"><textarea rows="2" class="grade-input" name="grade-comment-' + esc(w.id) + '" data-grade-session="' + esc(w.id) +
         '" maxlength="500" placeholder="What was missing? (optional)"' + disabled + '>' + esc(d.comment || '') +
         '</textarea><button class="btn" data-grade-send="1"' + disabled + '>Record</button></div>'
       : '') + '</div>';
@@ -95,9 +96,10 @@ export function wireDelivered(root) {
         d.grade = b.dataset.grade;
         if (d.grade === 'served') { sendGrade(root, session, d.grade, ''); return; }
         if (!box.querySelector('.grade-input')) {
-          box.insertAdjacentHTML('beforeend',
-            '<div class="grade-reply"><textarea rows="2" class="grade-input" data-grade-session="' + esc(session) +
-            '" maxlength="500" placeholder="What was missing? (optional)"></textarea><button class="btn" data-grade-send="1">Record</button></div>');
+          const reply = h('div', { class: 'grade-reply' },
+            h('textarea', { rows: '2', class: 'grade-input', name: 'grade-comment-' + session, 'data-grade-session': session, maxlength: '500', placeholder: 'What was missing? (optional)' }),
+            h('button', { class: 'btn', 'data-grade-send': '1' }, 'Record'));
+          box.appendChild(reply);
           box.querySelector('.grade-input').value = d.comment;
           wireGradeInput(root, box, session);
         }
@@ -181,10 +183,11 @@ export function deliveredHTML(showHeading) {
 export function renderDelivered(host, showHeading, keep) {
   if (!host) return;
   const html = deliveredHTML(showHeading);
-  host.innerHTML = html;
-  activeRoot = host;
-  if (html) wireDelivered(host);
-  restoreGradeFocus(host, keep);
+  morphHTML(host, html, () => {
+    activeRoot = host;
+    if (html) wireDelivered(host);
+    restoreGradeFocus(host, keep);
+  });
 }
 
 export function gradeFocusOf() {
@@ -196,7 +199,8 @@ export function gradeFocusOf() {
 function restoreGradeFocus(root, keep) {
   if (!keep || !root) return;
   const el = root.querySelector('.grade-input[data-grade-session="' + CSS.escape(keep.session) + '"]');
-  if (!el || el.disabled) return;
+  const cur = document.activeElement;
+  if (!el || el.disabled || (cur && cur !== document.body)) return;
   el.focus();
   el.setSelectionRange(keep.start, keep.end);
 }

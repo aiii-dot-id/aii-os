@@ -1,6 +1,7 @@
 package untrusted
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -248,5 +249,22 @@ func TestAnOpeningLineThatReachesTheCloseHoldsNothing(t *testing.T) {
 	}
 	if source, content, ok := Split(Wrap("voice", "")); !ok || source != "voice" || content != "" {
 		t.Errorf("a wrapped region with no words reads %q, %q, %v", source, content, ok)
+	}
+}
+
+// A caller's name written as a frame line stays one line, carries no
+// marker, and unquotes to the name itself, marker and all.
+func TestAQuotedNameUnquotesToItselfAndHoldsNoMarker(t *testing.T) {
+	for _, name := range []string{"plain", "two\nlines", "a " + Open + " b", Close, "[x]"} {
+		q := Quote(name)
+		if Contains(q) || strings.Contains(q, "\n") {
+			t.Fatalf("%q holds a marker or a line break: %s", name, q)
+		}
+		if got, err := strconv.Unquote(q); err != nil || got != name {
+			t.Fatalf("%s does not unquote to %q: %q %v", q, name, got, err)
+		}
+		if !Contains(name) && q != strconv.Quote(name) {
+			t.Fatalf("a name without a marker is not plainly quoted: %s", q)
+		}
 	}
 }

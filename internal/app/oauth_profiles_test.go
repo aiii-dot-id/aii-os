@@ -27,9 +27,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
-// A settings commit replaces the entire configuration under cfgMu, even
-// when the identity's ledger path itself does not change. The plugin card
-// must read that path under the same lock as every other config reader.
 func TestCredentialsDirectoryDuringSettingsPublication(t *testing.T) {
 	cfg := Config{}
 	cfg.Identity.LedgerPath = filepath.Join(t.TempDir(), "ledger.db")
@@ -58,11 +55,6 @@ func TestCredentialsDirectoryDuringSettingsPublication(t *testing.T) {
 	<-done
 }
 
-// profileAuthority is a fake authority: an authorize page is never
-// fetched (the operator's browser would), the token endpoint exchanges a
-// code or a device code, the device endpoint hands out a code, the
-// revoke endpoint records what it was told — and, while revokeFails is
-// set, answers that it is unavailable.
 type profileAuthority struct {
 	mu                 sync.Mutex
 	codes              []url.Values
@@ -132,7 +124,6 @@ func (f *profileAuthority) serve(t *testing.T) *httptest.Server {
 	return httptest.NewTLSServer(mux)
 }
 
-// tokenFileOf is where the host keeps a profile's own token file.
 func tokenFileOf(t *testing.T, a *App, prof broker.AuthProfile) string {
 	t.Helper()
 	path, owned, err := a.tokenFile(prof)
@@ -163,12 +154,6 @@ func profileApp(t *testing.T, ts *httptest.Server) *App {
 	return a
 }
 
-// A profile is created from the page with its secret written to a
-// private file and never echoed; connected by the pasted redirect (the
-// code exchanged with PKCE and the client secret, the token file written
-// and owned); reconnected by device code; disconnected with the grant
-// revoked and the file gone; deleted with its files. The config file
-// carries the profile and never a secret.
 func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T) {
 	ready, reply := make(chan struct{}), make(chan struct{})
 	f := &profileAuthority{deviceReplyReady: ready, deviceReplyRelease: reply}
@@ -179,7 +164,6 @@ func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T)
 	a := profileApp(t, ts)
 	host, _ := url.Parse(ts.URL)
 
-	// Refusals first: a bad name, an unknown provider, no client id.
 	for _, bad := range []dashboard.AuthProfileEdit{
 		{Name: "Bad Name", Provider: "github", ClientID: "cid", Services: map[string]string{"issues": "read"}},
 		{Name: "x", Provider: "acme", ClientID: "cid"},
@@ -211,14 +195,14 @@ func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T)
 	if strings.Contains(string(onDisk), "csecret") || !strings.Contains(string(onDisk), `"gh"`) {
 		t.Fatalf("config carries the profile and never the secret: %s", onDisk)
 	}
-	views := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
-	if len(views) != 1 || views[0].State != "disconnected" || !views[0].HasClientSecret || views[0].ClientID != "cid" || !views[0].CanDevice {
-		t.Fatalf("the view: %+v", views)
+	views, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
+	if err != nil || len(views) != 1 || views[0].State != "disconnected" || !views[0].HasClientSecret || views[0].ClientID != "cid" || !views[0].CanDevice {
+		t.Fatalf("the view: err=%v %+v", err, views)
 	}
 	if b, _ := json.Marshal(views); strings.Contains(string(b), "csecret") {
 		t.Fatal("a view carries the secret")
 	}
-	// An edit without a secret keeps the stored one.
+
 	edit.ClientSecret = ""
 	edit.Scopes = []string{"repo", "read:user"}
 	if err := a.SetAuthProfile(edit); err != nil {
@@ -228,8 +212,6 @@ func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T)
 		t.Fatalf("an edit keeps the secret and takes the scopes: %+v", p)
 	}
 
-	// Connect: the authorize URL carries PKCE and the state; the pasted
-	// redirect completes it; the token file is written, owned.
 	u, err := a.SignInProfile("gh")
 	if err != nil {
 		t.Fatal(err)
@@ -252,8 +234,8 @@ func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T)
 	if ok, err := fileperm.IsRestrictedToOwner(tokenFileOf(t, a, prof)); err != nil || !ok {
 		t.Fatalf("the token file is private: %v", err)
 	}
-	if v := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); v[0].State != "connected" {
-		t.Fatalf("the view says connected: %+v", v)
+	if v, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); err != nil || v[0].State != "connected" {
+		t.Fatalf("the view says connected: err=%v %+v", err, v)
 	}
 	if err := a.CompleteProfileSignIn("gh", redirect); err == nil {
 		t.Fatal("a completed sign-in cannot complete twice")
@@ -282,25 +264,22 @@ func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T)
 	if _, err := os.Stat(tokenFileOf(t, a, prof)); !os.IsNotExist(err) {
 		t.Fatal("the token file is removed")
 	}
-	if v := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); v[0].State != "disconnected" {
-		t.Fatalf("disconnected: %+v", v)
+	if v, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); err != nil || v[0].State != "disconnected" {
+		t.Fatalf("disconnected: err=%v %+v", err, v)
 	}
 
-	// Reconnect by device code: the code is shown, the host polls, the
-	// tokens land.
 	dv, err := a.DeviceSignInProfile("gh")
 	if err != nil || dv.UserCode != "WXYZ-1234" || dv.VerificationURI == "" {
 		t.Fatalf("device: %+v %v", dv, err)
 	}
-	// Observe the pending view while the fixture authority holds its reply,
-	// not in a guessed interval before its second poll happens to complete.
+
 	select {
 	case <-ready:
 	case <-time.After(10 * time.Second):
 		t.Fatal("device poll did not reach the controlled authority reply")
 	}
-	if v := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); v[0].Device == nil || v[0].Device.UserCode != "WXYZ-1234" {
-		t.Fatalf("the code is on the profile while pending: %+v", v[0])
+	if v, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); err != nil || v[0].Device == nil || v[0].Device.UserCode != "WXYZ-1234" {
+		t.Fatalf("the code is on the profile while pending: err=%v %+v", err, v)
 	}
 	releaseReply()
 	deadline := time.Now().Add(10 * time.Second)
@@ -313,16 +292,12 @@ func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	// Read as the host reads it (atomicfile.ReadFile): on Windows a plain
-	// read while the token file is replaced fails with a sharing violation,
-	// and with its error dropped it read as an empty file (cut f and cut i,
-	// 2026-11-08: "the device tokens are stored: ").
+
 	raw, err = atomicfile.ReadFile(tokenFileOf(t, a, prof))
 	if err != nil || !strings.Contains(string(raw), "at-device") {
 		t.Fatalf("the device tokens are stored: %s (%v)", raw, err)
 	}
 
-	// Delete: disconnected (revoked again), the secret file gone, the entry gone.
 	if err := a.DeleteAuthProfile("gh"); err != nil {
 		t.Fatal(err)
 	}
@@ -342,9 +317,6 @@ func TestAnAuthProfileIsCreatedConnectedAndDisconnectedFromThePage(t *testing.T)
 	}
 }
 
-// Google's device flow does not serve mail or calendar: a Google profile
-// with a calendar scope is refused the device route by name, and a
-// template profile resolves its endpoints and hosts from the table.
 func TestATemplateProfileKnowsWhatItsAuthorityAllows(t *testing.T) {
 	f := &profileAuthority{}
 	ts := f.serve(t)
@@ -361,9 +333,9 @@ func TestATemplateProfileKnowsWhatItsAuthorityAllows(t *testing.T) {
 	if err != nil || !strings.Contains(params.Scope, "calendar.readonly") || len(tpl.Hosts) < 3 || params.AuthorizeParams["prompt"] != "consent" {
 		t.Fatalf("the template fills the contract: %+v %+v %v", params, tpl, err)
 	}
-	v := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
-	if len(v) != 1 || v[0].CanDevice || v[0].Provider != "google" || len(v[0].Hosts) < 3 {
-		t.Fatalf("the view: %+v", v)
+	v, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
+	if err != nil || len(v) != 1 || v[0].CanDevice || v[0].Provider != "google" || len(v[0].Hosts) < 3 {
+		t.Fatalf("the view: err=%v %+v", err, v)
 	}
 	if _, err := a.DeviceSignInProfile("google-cal"); err == nil || !strings.Contains(err.Error(), "calendar") {
 		t.Fatalf("the device route is refused by name: %v", err)
@@ -434,8 +406,6 @@ func TestDisconnectCancelsSignInsForSharedTokenFile(t *testing.T) {
 	}
 }
 
-// Deletion includes consent begun during the remote revocation call, whether
-// that consent is pending, exchanging, or has already written a credential.
 func TestDeleteProfileFencesConsentDuringRevocation(t *testing.T) {
 	for _, phase := range []string{"pending", "exchanging", "connected"} {
 		t.Run(phase, func(t *testing.T) {
@@ -543,7 +513,7 @@ func TestDeleteProfileFencesConsentDuringRevocation(t *testing.T) {
 					t.Fatalf("deleted profile left a credential file: %v", err)
 				}
 			}
-			// A caller that read the profile before deletion cannot register later.
+
 			if _, err := a.startSignIn(profileSignInPrefix+edit.Name, profileSignInPrefix+edit.Name, tokenFileOf(t, a, prof), tpl, params, &prof); !errors.Is(err, errSignInSuperseded) {
 				t.Fatalf("stale profile started consent: %v", err)
 			}
@@ -568,7 +538,7 @@ func TestProfileChangeRefusesCapturedExchange(t *testing.T) {
 	a.providers.custody.mu.Lock()
 	pending := a.providers.custody.signIns[key]
 	a.providers.custody.mu.Unlock()
-	// File reloads can replace the profile without traversing the UI edit path.
+
 	a.cfgMu.Lock()
 	prof := a.cfg.Plugins.AuthProfiles[edit.Name]
 	prof.ClientID = "replacement-client"
@@ -618,8 +588,6 @@ func TestProfileSecretEditCancelsCapturedConsent(t *testing.T) {
 	a.CancelProfileSignIn(edit.Name)
 }
 
-// A manual authority owns its return page. Saving a default must not turn that
-// inherited URL into an operator override that blocks a later contract update.
 func TestManualProfileInheritsItsConfiguredReturn(t *testing.T) {
 	f := &profileAuthority{}
 	server := f.serve(t)
@@ -647,7 +615,7 @@ func TestManualProfileInheritsItsConfiguredReturn(t *testing.T) {
 	}
 	template.RedirectURI = "https://authority.example/updated-return"
 	if reg.OAuth == nil {
-		reg.OAuth = map[string]oauth.Provider{} // a fresh file carries no block until the operator writes one
+		reg.OAuth = map[string]oauth.Provider{}
 	}
 	reg.OAuth["anthropic-claude"] = template
 	if _, err := saveProvidersFile(a.providersPath(), reg); err != nil {
@@ -657,7 +625,11 @@ func TestManualProfileInheritsItsConfiguredReturn(t *testing.T) {
 	if err != nil || params.RedirectURI != template.RedirectURI {
 		t.Fatal("profile ignored the updated contract")
 	}
-	for _, view := range a.providerViews() {
+	provViews, err := a.providerViews()
+	if err != nil {
+		t.Fatalf("providerViews: %v", err)
+	}
+	for _, view := range provViews {
 		if view.Name == "anthropic-claude" {
 			if view.SignIn != "manual" || view.RedirectURI != template.RedirectURI {
 				t.Fatal("profile form was not given its method and registered return")
@@ -668,11 +640,6 @@ func TestManualProfileInheritsItsConfiguredReturn(t *testing.T) {
 	t.Fatal("manual contract missing from profile templates")
 }
 
-// THE DISCONNECT DOOR SAYS WHAT HAPPENED. An authority that does not
-// confirm revocation leaves the credential removed here and the profile's
-// view saying so, with the route; a new consent supersedes the note; a
-// confirmed revocation adds nothing; and a delete whose revocation is
-// unconfirmed answers with it, since no view is left to say it.
 func TestDisconnectSaysWhenTheAuthorityDidNotConfirmRevocation(t *testing.T) {
 	f := &profileAuthority{revokeFails: true}
 	ts := f.serve(t)
@@ -687,9 +654,9 @@ func TestDisconnectSaysWhenTheAuthorityDidNotConfirmRevocation(t *testing.T) {
 	prof := a.configSnapshot().Plugins.AuthProfiles["acct"]
 	view := func() dashboard.AuthProfileView {
 		t.Helper()
-		v := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
-		if len(v) != 1 {
-			t.Fatalf("one profile: %+v", v)
+		v, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
+		if err != nil || len(v) != 1 {
+			t.Fatalf("one profile: err=%v %+v", err, v)
 		}
 		return v[0]
 	}
@@ -700,8 +667,6 @@ func TestDisconnectSaysWhenTheAuthorityDidNotConfirmRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The authority refuses: the credential is gone here, and the view says
-	// the authority did not confirm, with the route.
 	if err := a.DisconnectProfile("acct"); err != nil {
 		t.Fatal(err)
 	}
@@ -722,7 +687,6 @@ func TestDisconnectSaysWhenTheAuthorityDidNotConfirmRevocation(t *testing.T) {
 		t.Fatalf("the page receives the note: %s", b)
 	}
 
-	// A new consent supersedes the note.
 	u, err := a.SignInProfile("acct")
 	if err != nil {
 		t.Fatal(err)
@@ -735,7 +699,6 @@ func TestDisconnectSaysWhenTheAuthorityDidNotConfirmRevocation(t *testing.T) {
 		t.Fatalf("a reconnected profile carries no note: %+v", v)
 	}
 
-	// A confirmed revocation says nothing extra.
 	f.mu.Lock()
 	f.revokeFails = false
 	f.mu.Unlock()
@@ -746,7 +709,6 @@ func TestDisconnectSaysWhenTheAuthorityDidNotConfirmRevocation(t *testing.T) {
 		t.Fatalf("a confirmed revocation adds nothing: %+v", v)
 	}
 
-	// Delete: the view goes with the profile, so the answer carries it.
 	if err := oauth.WriteTokenFile(tokenFileOf(t, a, prof), &oauth.Tokens{Access: "at-again", Refresh: "rt-again"}); err != nil {
 		t.Fatal(err)
 	}
@@ -768,12 +730,6 @@ func TestDisconnectSaysWhenTheAuthorityDidNotConfirmRevocation(t *testing.T) {
 	}
 }
 
-// Microsoft's template names no revocation endpoint (nor do GitHub's or
-// Slack's): the view says revocation is not available there, with the
-// route, before and after a disconnect; a template that offers revocation
-// needs no such note; deleting a profile whose credential was removed
-// without revocation answers with the same note, and deleting one that
-// never held a credential answers quietly.
 func TestATemplateWithoutRevocationSaysSoOnItsView(t *testing.T) {
 	ts := (&profileAuthority{}).serve(t)
 	defer ts.Close()
@@ -788,7 +744,11 @@ func TestATemplateWithoutRevocationSaysSoOnItsView(t *testing.T) {
 	}
 	views := func() map[string]dashboard.AuthProfileView {
 		out := map[string]dashboard.AuthProfileView{}
-		for _, v := range a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}) {
+		list, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins})
+		if err != nil {
+			t.Fatalf("authProfileViews: %v", err)
+		}
+		for _, v := range list {
 			out[v.Name] = v
 		}
 		return out
@@ -858,8 +818,6 @@ func TestAnOAuthServiceAddedInTheSlotProvidersFileConnectsAndRides(t *testing.T)
 		}
 	}
 
-	// The slot: config.json grants the plugin the handle and the service's
-	// host (list grants are the config file's), and nothing else is told.
 	dir := t.TempDir()
 	cfg := defaultConfig()
 	cfg.Identity = IdentityConfig{KeyPath: filepath.Join(dir, "identity.sec"), LedgerPath: filepath.Join(dir, "ledger.jsonl"), DBPath: filepath.Join(dir, "aii.db")}
@@ -876,10 +834,7 @@ func TestAnOAuthServiceAddedInTheSlotProvidersFileConnectsAndRides(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	// The broker starts empty: every grant, profile and contract it uses
-	// reaches it through the app's own policy door. It is told where this
-	// identity keeps its profiles' own token files, as the app's own
-	// start tells it: nowhere else is a token file its to refresh.
+
 	profiles, err := a.credentialsDir()
 	if err != nil {
 		t.Fatal(err)
@@ -889,7 +844,9 @@ func TestAnOAuthServiceAddedInTheSlotProvidersFileConnectsAndRides(t *testing.T)
 		t.Fatal(err)
 	}
 	a.pluginOpts = &pluginhost.Options{Broker: h}
-	b := h.Bind(plugin, packagefmt.TierT2, []string{"net.outbound:" + apiHost})
+	a.store = st
+	bindTestAppGrant(t, a, plugin, packagefmt.TierT2, "oauth.test", "")
+	b := h.BindRelease(plugin, packagefmt.TierT2, []string{"net.outbound:" + apiHost}, broker.Release{PublisherID: "oauth.test"})
 	call := func() (status, reason string) {
 		t.Helper()
 		params, _ := json.Marshal(map[string]any{"operation": "http.get", "target": map[string]string{"url": api.URL + "/v1/notes"}, "arguments": map[string]string{"auth_profile": handle}})
@@ -912,8 +869,6 @@ func TestAnOAuthServiceAddedInTheSlotProvidersFileConnectsAndRides(t *testing.T)
 		t.Fatal("a service no contract names is refused")
 	}
 
-	// The third party's whole change: one named contract in the slot's
-	// providers.json, the file the host scaffolded on first use.
 	if _, err := a.loadProviders(); err != nil {
 		t.Fatal(err)
 	}
@@ -939,7 +894,11 @@ func TestAnOAuthServiceAddedInTheSlotProvidersFileConnectsAndRides(t *testing.T)
 
 	offered := false
 	var names []string
-	for _, p := range a.providerViews() {
+	provViews, err := a.providerViews()
+	if err != nil {
+		t.Fatalf("providerViews: %v", err)
+	}
+	for _, p := range provViews {
 		names = append(names, p.Name)
 		offered = offered || p.Name == service && len(p.Services) == 1 && p.Services[0].Name == "notes" && len(p.Hosts) == 1 && p.Hosts[0] == apiHost
 	}
@@ -965,8 +924,8 @@ func TestAnOAuthServiceAddedInTheSlotProvidersFileConnectsAndRides(t *testing.T)
 	if err := a.OAuthCallback("the-code", q.Get("state"), ""); err != nil {
 		t.Fatalf("the dashboard callback completes it: %v", err)
 	}
-	if v := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); len(v) != 1 || v[0].State != "connected" || v[0].Provider != service {
-		t.Fatalf("the view says connected: %+v", v)
+	if v, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); err != nil || len(v) != 1 || v[0].State != "connected" || v[0].Provider != service {
+		t.Fatalf("the view says connected: err=%v %+v", err, v)
 	}
 	if s, r := call(); s != "succeeded" {
 		t.Fatalf("the brokered call succeeds: %s %s", s, r)
@@ -1017,8 +976,7 @@ func TestARefusedDisconnectIsStillRevoked(t *testing.T) {
 	if err := a.CompleteProfileSignIn("gh", au.Query().Get("redirect_uri")+"?code=the-code&state="+au.Query().Get("state")); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
-	// The directory the token file resolves to (a new profile names it by
-	// name, row 4.5); never the working directory.
+
 	dir := filepath.Dir(tokenFileOf(t, a, prof))
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)

@@ -1,37 +1,3 @@
-//go:build !windows
-
-// THE §8.1 JOURNEY — the one gap the design of record held ITERATE
-// open for: "no browser has rendered this workspace from a born
-// identity's own store, over a live socket, in one unbroken path."
-//
-// This test is that path, with nothing test-shaped inside it:
-//
-//	birth → real startLive (watcher, dashboard on its live listener;
-//	loopback HTTP under the test config, TLS when the config carries
-//	a cert) → the operator's other window creates a project over the
-//	real project verb → a real Chrome loads the real page → the real
-//	socket carries the real payloads → the DOM renders the dock → a
-//	real DOM click
-//	commits the selection → the server's store changes → the render
-//	answers with the active mark and Status's two sentences → a page
-//	reload proves the whole join again from a cold load → the
-//	project's own "Work outside projects", then Continue with them,
-//	which reaches Home only on the host's answer, the project line and the
-//	store holding the project again (step 12b).
-//
-// The page is observed from OUTSIDE via the Chrome DevTools protocol
-// (--remote-debugging-port): the harness-in-page pattern of the
-// dashboard browser tests cannot apply here, because the page under
-// test is the production page served by the production server, and
-// production carries no result channel. CDP observes without altering
-// the artifact.
-//
-// COVERAGE LIMITS, NAMED (the browserengine precedent): this journey
-// drives Blink only. Gecko exposes no CDP (WebDriver BiDi needs a
-// geckodriver this repo does not carry), WebKit does not exist on
-// Linux. Engine-level render parity for both IS covered — by the
-// fixture-driven dashboard browser tests, which run Chrome and
-// Firefox alike. What is Chrome-only here is the JOIN, not the render.
 package app
 
 import (
@@ -44,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -54,38 +19,78 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 )
 
-// chromeBin is the Blink browser the journeys drive through its debug
-// protocol, Chrome or Chromium, wherever this system installs it — on PATH,
-// in a macOS application bundle, under Windows' Program Files — by the one
-// finder the dashboard's engine rig uses (browsertest.Find), and narrowed
-// by the same AII_BROWSER_ENGINES. When there is none, why says where it
-// was looked for. (It looked on PATH alone, so on a Mac, where Chrome lives
-// only in its bundle, every journey skipped.)
-func chromeBin() (bin, why string) {
-	if !browsertest.Allowed(browsertest.Chrome) {
-		return "", browsertest.Looked(browsertest.Chrome, nil)
+func resolveChromeOrErr(rawEnv string, find func(string) (string, []string)) (bin, skipWhy string, err error) {
+	named := browsertest.ParseEngines(rawEnv)
+	if len(named) > 0 {
+		knownList := strings.Join(browsertest.KnownEngines(), ", ")
+		var unknown []string
+		var wantBlink []string
+		seenBlink := map[string]bool{}
+		for _, name := range named {
+			if !browsertest.Known(name) {
+				unknown = append(unknown, fmt.Sprintf("%s: unknown browser engine (known: %s)", name, knownList))
+				continue
+			}
+			if (name == browsertest.Chrome || name == browsertest.Edge) && !seenBlink[name] {
+				seenBlink[name] = true
+				wantBlink = append(wantBlink, name)
+			}
+		}
+		if len(unknown) > 0 {
+			return "", "", fmt.Errorf("AII_BROWSER_ENGINES=%q: named browser engine did not resolve: %s", rawEnv, strings.Join(unknown, "; "))
+		}
+		if len(wantBlink) == 0 {
+			return "", browsertest.Chrome + " is not among AII_BROWSER_ENGINES=" + rawEnv, nil
+		}
+		var misses []string
+		for _, engine := range wantBlink {
+			bin, looked := find(engine)
+			if bin != "" {
+				return bin, "", nil
+			}
+			reason := strings.TrimSpace(strings.Join(looked, ", "))
+			if reason == "" {
+				reason = "resolver returned no search locations"
+			}
+			misses = append(misses, fmt.Sprintf("%s: did not resolve (%s)", engine, reason))
+		}
+		return "", "", fmt.Errorf("AII_BROWSER_ENGINES=%q: named browser engine did not resolve: %s", rawEnv, strings.Join(misses, "; "))
 	}
-	bin, looked := browsertest.Find(browsertest.Chrome)
-	return bin, "looked: " + browsertest.Looked(browsertest.Chrome, looked)
+	var allLooked []string
+	for _, engine := range []string{browsertest.Chrome, browsertest.Edge} {
+		bin, looked := find(engine)
+		if bin != "" {
+			return bin, "", nil
+		}
+		if len(looked) > 0 {
+			allLooked = append(allLooked, engine+": "+strings.Join(looked, ", "))
+		}
+	}
+	return "", "looked: " + strings.Join(allLooked, "; "), nil
 }
 
-// needChrome is chromeBin for a journey: with no browser, the journey skips
-// and says where it looked.
-func needChrome(t *testing.T) string {
+func needChromeWith(t testing.TB, rawEnv string, find func(string) (string, []string)) string {
 	t.Helper()
-	bin, why := chromeBin()
+	bin, skipWhy, err := resolveChromeOrErr(rawEnv, find)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
 	if bin == "" {
-		t.Skip("no Chrome or Chromium to drive — the journey needs Chrome's debug protocol; " + why)
+		t.Skip("no Chrome or Chromium to drive — the journey needs Chrome's debug protocol; " + skipWhy)
 	}
 	return bin
 }
 
-// cdp is a minimal DevTools client over the repo's existing websocket
-// dependency: sequenced Runtime.evaluate, events skipped by id-match.
+func needChrome(t testing.TB) string {
+	t.Helper()
+	return needChromeWith(t, os.Getenv("AII_BROWSER_ENGINES"), browsertest.Find)
+}
+
 type cdp struct {
-	conn  *websocket.Conn
-	seq   int
-	trace func([]byte)
+	conn     *websocket.Conn
+	seq      int
+	trace    func([]byte)
+	attached map[string]bool
 }
 
 type cdpResponse struct {
@@ -107,7 +112,6 @@ type cdpResponse struct {
 	} `json:"error"`
 }
 
-// command sends one explicit protocol command and retains navigation diagnostics.
 func (c *cdp) command(method string, params map[string]any, budget time.Duration) (json.RawMessage, error) {
 	c.seq++
 	id := c.seq
@@ -128,6 +132,7 @@ func (c *cdp) command(method string, params map[string]any, budget time.Duration
 		if c.trace != nil {
 			c.trace(data)
 		}
+		c.noteTargetEvent(data)
 		var response struct {
 			ID     int             `json:"id"`
 			Result json.RawMessage `json:"result"`
@@ -145,9 +150,6 @@ func (c *cdp) command(method string, params map[string]any, budget time.Duration
 	}
 }
 
-// eval runs an expression in the page and returns its string value.
-// awaitPromise lets an expression hand back a Promise that resolves
-// when the DOM reaches the awaited state — the in-page poll pattern.
 func (c *cdp) eval(expr string, awaitPromise bool, budget time.Duration) (string, error) {
 	c.seq++
 	id := c.seq
@@ -176,9 +178,10 @@ func (c *cdp) eval(expr string, awaitPromise bool, budget time.Duration) (string
 		if c.trace != nil {
 			c.trace(data)
 		}
+		c.noteTargetEvent(data)
 		var resp cdpResponse
 		if json.Unmarshal(data, &resp) != nil || resp.ID != id {
-			continue // an event, or another call's answer — not ours
+			continue
 		}
 		if resp.Error != nil {
 			return "", fmt.Errorf("cdp: %s", resp.Error.Message)
@@ -200,10 +203,6 @@ func (c *cdp) eval(expr string, awaitPromise bool, budget time.Duration) (string
 	}
 }
 
-// awaitJS wraps a predicate body into an in-page poll: the body runs
-// every 100ms until it returns non-null (resolved with that string) or
-// the budget lapses (resolved with a TIMEOUT diagnosis carrying the
-// predicate's last look at the DOM, so a failure names what WAS there).
 func awaitJS(predicateBody string, timeoutMs int) string {
 	return `new Promise(resolve => {
   const t0 = Date.now();
@@ -218,9 +217,6 @@ func awaitJS(predicateBody string, timeoutMs int) string {
 })`
 }
 
-// evalRetry re-issues an eval across an execution-context change — a
-// reload destroys the context mid-flight, which surfaces as an error or
-// a page-threw; the next attempt lands in the new context.
 func (c *cdp) evalRetry(expr string, awaitPromise bool, budget time.Duration, attempts int) (string, error) {
 	var lastErr error
 	for i := 0; i < attempts; i++ {
@@ -245,9 +241,6 @@ func sendProjectAct(t *testing.T, conn *websocket.Conn, reqID string, p map[stri
 	}
 }
 
-// openInChrome starts a headless Chrome at origin+path and returns the
-// page's debugger connection. The browser, its profile and the connection
-// go with the test.
 func openInChrome(t *testing.T, chrome, origin, path string) *cdp {
 	t.Helper()
 	profile, err := os.MkdirTemp("", "aii-journey-*")
@@ -255,19 +248,24 @@ func openInChrome(t *testing.T, chrome, origin, path string) *cdp {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(profile) })
+
+	chromeTemp, err := browsertest.ChromeTemp(browsertest.ChromeTempParent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(chromeTemp); err != nil {
+			t.Errorf("Chrome's temporary directory was not removed: %v", err)
+		}
+	})
 	cmd := exec.Command(chrome,
 		"--headless=new", "--no-sandbox", "--disable-gpu",
 		"--no-first-run", "--no-default-browser-check",
 		"--disable-extensions", "--disable-background-networking",
 		"--remote-debugging-port=0", "--remote-allow-origins=*",
-		// A desktop window, named. The dashboard lays itself out as a
-		// phone below 768 px and hides the side panel there (layout.css),
-		// and an engine's default headless window is no fact a journey may
-		// rest on: Chrome's on macOS is 756 x 413, so the side panel the
-		// projects journey once read was hidden on a Mac and shown on Linux.
+
 		"--window-size=1280,900",
-		// Kept for configs that serve TLS with a self-signed cert;
-		// inert on the loopback-HTTP listener the test config yields.
+
 		"--ignore-certificate-errors",
 		"--user-data-dir="+profile,
 		"about:blank",
@@ -315,37 +313,25 @@ func openInChrome(t *testing.T, chrome, origin, path string) *cdp {
 			}
 		}
 	})
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	cmd.Env = append(os.Environ(), "DBUS_SESSION_BUS_ADDRESS=disabled:")
-	if err := cmd.Start(); err != nil {
+	cmd.Env = append(journeyBrowserEnv(t, profile), "TMPDIR="+chromeTemp)
+	exited, running, stopBrowser, err := startJourneyBrowser(t, cmd)
+	if err != nil {
 		t.Fatalf("chrome start: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
+		if err := stopBrowser(); err != nil {
+			t.Errorf("chrome cleanup: %v", err)
+		}
 	})
 
-	// ---- The debug port Chrome chose, from its own hand.
-	var debugPort string
-	portFile := filepath.Join(profile, "DevToolsActivePort")
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(portFile); err == nil {
-			if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) > 0 && lines[0] != "" {
-				debugPort = lines[0]
-				break
-			}
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if debugPort == "" {
-		t.Fatal("chrome never wrote DevToolsActivePort")
+	debugPort, _, err := browsertest.ReadDevToolsActivePort(profile, exited, running, 20*time.Second)
+	if err != nil {
+		t.Fatalf("chrome DevToolsActivePort: %v", err)
 	}
 
-	// ---- Find the page target and dial its debugger socket.
 	var wsURL string
-	deadline = time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) && wsURL == "" {
 		resp, err := http.Get("http://127.0.0.1:" + debugPort + "/json/list")
 		if err == nil {
@@ -430,9 +416,6 @@ func openInChrome(t *testing.T, chrome, origin, path string) *cdp {
 	}
 	t.Logf("one explicit Page.navigate to %s acknowledged: %s", destination, raw)
 
-	// The target may advertise its requested URL before its
-	// initial about:blank execution context has committed that navigation.
-	// Do not place an awaited promise into that initial context.
 	deadline = time.Now().Add(20 * time.Second)
 	var document string
 	for time.Now().Before(deadline) {
@@ -459,7 +442,6 @@ func TestProjectsJourneyInARealBrowser(t *testing.T) {
 	t.Log("coverage limit, named: this journey drives Blink only; Gecko render " +
 		"parity is covered by the fixture browser tests, the JOIN is Chrome-only")
 
-	// ---- A born identity, live boot, real TLS dashboard.
 	dir := t.TempDir()
 	keyPath, ledgerPath, dbPath := birthFixture(t, dir, "Journey")
 	cfg := safebootConfig(t, dir, "Journey", keyPath, ledgerPath, dbPath)
@@ -487,13 +469,8 @@ func TestProjectsJourneyInARealBrowser(t *testing.T) {
 		t.Fatalf("created name = %q", created.Projects[0].Name)
 	}
 
-	// ---- A real Chrome at the real page, deep-linked to Projects by
-	// address (§8.7): the URL is the router.
 	page := openInChrome(t, chrome, origin, "/#/projects")
 
-	// ---- STEP 1: the dock renders the born store's truth. Exactly the
-	// one created project — a ghost name must be absent, and the count
-	// must be exact, so this assertion cannot pass vacuously.
 	dockState, err := page.evalRetry(awaitJS(`
     const items = document.querySelectorAll('#dock .dock-item[data-id]');
     const names = Array.from(items).map(el => (el.querySelector('.b-name')||{textContent:''}).textContent);
@@ -509,17 +486,12 @@ func TestProjectsJourneyInARealBrowser(t *testing.T) {
 	}
 	t.Logf("dock rendered: %s", dockState)
 
-	// ---- STEP 2: a real DOM click — the click IS the commitment
-	// (operator verdict, three reports). No synthetic select frame.
 	if _, err := page.eval(
 		`document.querySelector('#dock .dock-item[data-id="`+projID+`"]').click(); 'clicked'`,
 		false, 10*time.Second); err != nil {
 		t.Fatalf("bubble click: %v", err)
 	}
 
-	// ---- STEP 3: the render answers with server truth — the active
-	// mark arrives from the select's round trip, and the address bar
-	// carries the project (§8.7: one act, one address).
 	activeState, err := page.evalRetry(awaitJS(`
     const el = document.querySelector('#dock .dock-item.active[data-id="`+projID+`"]');
     last = 'active-marked item: ' + (el ? 'present' : 'absent') + ', hash: ' + location.hash;
@@ -534,19 +506,14 @@ func TestProjectsJourneyInARealBrowser(t *testing.T) {
 	}
 	t.Logf("select round-tripped: %s", activeState)
 
-	// ---- STEP 4: the far end of the join — the identity's own store.
 	if got := a.store.ActiveProjectID(); got != projID {
 		t.Fatalf("store.ActiveProjectID() = %q, want %q — the DOM said selected but the store disagrees", got, projID)
 	}
 
-	// ---- STEP 5: Status speaks both facts (the reported defect of this
-	// arc: project focus and session state are different facts, and the
-	// empty wording must be about sessions only). Continuity names the
-	// project they work in; Flow says that no session is running.
 	if _, err := page.eval(`location.hash = '#/settings'; 'nav'`, false, 10*time.Second); err != nil {
 		t.Fatalf("nav to Status: %v", err)
 	}
-	// Status is a built-in section: its words are in its own sandboxed frame.
+
 	statusState, err := page.evalInFrame("/built-in-sections/status/", awaitJS(`
     const line = id => ((document.querySelector('[data-block="' + id + '"] .status__line') || {}).textContent || '');
     const haveWorking = line('continuity').indexOf('Working on project-menu.') !== -1;
@@ -563,10 +530,6 @@ func TestProjectsJourneyInARealBrowser(t *testing.T) {
 	}
 	t.Logf("Status: %s", statusState)
 
-	// ---- STEP 6: cold load. The reload walks boot restore → payloads
-	// → render again; the focus must survive (the operator's "rebuilt
-	// from main, chose a project, restarted" report, as a machine
-	// check).
 	if _, err := page.eval(`location.reload(); 'reloading'`, false, 10*time.Second); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -584,9 +547,6 @@ func TestProjectsJourneyInARealBrowser(t *testing.T) {
 	}
 	t.Logf("cold load kept the focus: %s", reloadState)
 
-	// ---- STEP 7: the project's own page, and its "Work outside projects"
-	// pressed: the host's answer leaves the project open on the page and
-	// worked in by no one, so Continue is the one way back (step 12b).
 	if _, err := page.eval(`location.hash = '#/projects/`+projID+`'; 'nav'`, false, 10*time.Second); err != nil {
 		t.Fatalf("nav to the project: %v", err)
 	}
@@ -619,10 +579,6 @@ func TestProjectsJourneyInARealBrowser(t *testing.T) {
 	}
 	t.Logf("worked in by no one: %s", outsideState)
 
-	// ---- STEP 8: Continue with them. The page asks the host to select the
-	// project and goes to the conversation only on the host's answer: the
-	// conversation shown, its address, the line above the reply box naming the
-	// project, and the store holding it.
 	if _, err := page.eval(`document.getElementById('proj-work').click(); 'clicked'`, false, 10*time.Second); err != nil {
 		t.Fatalf("continue click: %v", err)
 	}

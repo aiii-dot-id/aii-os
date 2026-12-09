@@ -77,17 +77,18 @@ type Desired struct {
 type Instance struct {
 	RetryAt time.Time
 
-	ReadmitFor   string
-	ID           string
-	Dir          string
-	Version      string
-	Package      string
-	PackageHash  string
-	ManifestHash string
-	Family       string
-	Desired      Desired
-	Verified     bool
-	Since        time.Time
+	ReadmitFor    string
+	ID            string
+	Dir           string
+	Version       string
+	Package       string
+	PackageHash   string
+	ManifestHash  string
+	ArchiveSHA256 string
+	Family        string
+	Desired       Desired
+	Verified      bool
+	Since         time.Time
 
 	Activations []*Activation
 	Budget      Budget

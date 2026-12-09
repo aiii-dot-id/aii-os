@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/atomicfile"
 	"github.com/aiii-dot-id/aii-os/internal/hostcap"
@@ -51,6 +53,10 @@ func Register(slot string) (started bool, notes []string, err error) {
 		exe = resolved
 	}
 
+	if err := os.MkdirAll(filepath.Join(dir, "log"), 0o700); err != nil {
+		return false, nil, fmt.Errorf("create %s: %w", filepath.Join(dir, "log"), err)
+	}
+
 	if published, err := atomicfile.WriteReplace(path, []byte(agentPlist(label, exe, dir)), 0o644); err != nil {
 		if published {
 			return false, nil, fmt.Errorf("write %s: published but not durable: %w", path, err)
@@ -59,11 +65,11 @@ func Register(slot string) (started bool, notes []string, err error) {
 	}
 
 	domain := "gui/" + strconv.Itoa(os.Getuid())
-	_, _ = run("launchctl", "bootout", domain+"/"+label)
+	if out, err := run("launchctl", "bootout", domain+"/"+label); err != nil && exitStatus(err) != launchctlNothingThere {
+		return false, notes, fmt.Errorf("unload %s to replace it: %v: %s", label, err, out)
+	}
 	if out, err := run("launchctl", "bootstrap", domain, path); err != nil {
-		if !strings.Contains(out, "already") {
-			return false, notes, fmt.Errorf("load %s: %v: %s", label, err, out)
-		}
+		return false, notes, fmt.Errorf("load %s: %v: %s", label, err, out)
 	}
 	notes = append(notes, "it will start again at login; macOS lists it under Settings → General → Login Items")
 	return true, notes, nil
@@ -101,15 +107,17 @@ func agentPlist(label, exe, dir string) string {
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>` + label + `</string>
+	<string>` + xmlText(label) + `</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>` + exe + `</string>
+		<string>` + xmlText(exe) + `</string>
 		<string>-dir</string>
-		<string>` + dir + `</string>
+		<string>` + xmlText(dir) + `</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>` + dir + `</string>
+	<string>` + xmlText(dir) + `</string>
+	<key>StandardErrorPath</key>
+	<string>` + xmlText(filepath.Join(dir, "log", "stderr.log")) + `</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -134,14 +142,52 @@ func Stop(slot string) error {
 		return err
 	}
 	label := Unit + slot
-	domain := "gui/" + strconv.Itoa(os.Getuid())
-	if out, err := run("launchctl", "kill", "SIGTERM", domain+"/"+label); err != nil {
-		if exitStatus(err) == launchctlNothingThere {
+	target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + label
+	deadline := time.Now().Add(StopWait)
+	if out, err := runWithin(deadline, "launchctl", "kill", "SIGTERM", target); err != nil {
+		switch {
+		case errors.Is(err, errNoAnswerInTime):
+			return &StopError{Err: ErrStopUnknown, Seen: "launchctl kill did not answer within " + StopWait.String(), Cause: err}
+		case exitStatus(err) == launchctlNothingThere:
 			return ErrNotRunning
 		}
-		return fmt.Errorf("stop %s: %v: %s", label, err, out)
+		return fmt.Errorf("stop %s: %v: %s", label, err, strings.TrimSpace(out))
 	}
-	return nil
+	return awaitStopped("launchd", target, deadline, StopWait, func(deadline time.Time) (stopLook, error) {
+		out, err := runWithin(deadline, "launchctl", "print", target)
+		switch {
+		case errors.Is(err, errNoAnswerInTime):
+			return lookNeither, err
+		case err != nil && exitStatus(err) == launchctlNoSuchService:
+			return lookGone, nil
+		case err != nil:
+			return lookNeither, fmt.Errorf("ask launchd whether %s stopped: %v: %s", target, err, strings.TrimSpace(out))
+		}
+		return readLaunchd(out), nil
+	})
+}
+
+var launchdLine = regexp.MustCompile(`(?m)^\t(state|pid) = (.*?)\s*$`)
+
+func readLaunchd(out string) stopLook {
+	var states, pids []string
+	for _, m := range launchdLine.FindAllStringSubmatch(out, -1) {
+		if m[1] == "state" {
+			states = append(states, m[2])
+		} else {
+			pids = append(pids, m[2])
+		}
+	}
+	if len(states) != 1 || len(pids) > 1 {
+		return lookNeither
+	}
+	switch {
+	case states[0] == "not running" && len(pids) == 0:
+		return lookGone
+	case states[0] == "running" && len(pids) == 1 && pids[0] != "" && strings.Trim(pids[0], "0123456789") == "":
+		return lookRunning
+	}
+	return lookNeither
 }
 
 const launchctlNothingThere = 3

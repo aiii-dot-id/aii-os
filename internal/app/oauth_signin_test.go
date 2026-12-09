@@ -26,15 +26,61 @@ func testJWT(t *testing.T, accountID string) string {
 	return hdr + "." + base64.RawURLEncoding.EncodeToString(b) + ".sig"
 }
 
-// signInFixture: an app with an identity directory, a fake authority
-// reached through the entry's own oauth_token_url, and a free redirect
-// port. calls counts authority round-trips.
+type loopbackProbe struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (p *loopbackProbe) hits(wantPath string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, got := range p.paths {
+		if got == wantPath {
+			n++
+		}
+	}
+	return n
+}
+
+func (p *loopbackProbe) observed() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, len(p.paths))
+	copy(out, p.paths)
+	return out
+}
+
+func bindDiscoveryToLoopback(t *testing.T, e *providerEntry) *loopbackProbe {
+	t.Helper()
+	p := &loopbackProbe{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		p.mu.Lock()
+		p.paths = append(p.paths, r.URL.Path)
+		p.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"test-model"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	e.URL = srv.URL
+	if e.CredentialOptions == nil {
+		e.CredentialOptions = map[string]string{}
+	}
+	e.CredentialOptions["base_url"] = srv.URL
+	return p
+}
+
 type signInFixture struct {
 	a        *App
 	name     string
 	opts     map[string]string
 	redirect string
 	calls    *int32
+	probe    *loopbackProbe
 }
 
 func newSignInFixture(t *testing.T, credential string) *signInFixture {
@@ -43,8 +89,7 @@ func newSignInFixture(t *testing.T, credential string) *signInFixture {
 	fixtureSignInContext(t, a)
 	dir, _ := os.Getwd()
 	a.cfg.Identity.LedgerPath = filepath.Join(dir, "data", "ledger.jsonl")
-	// Isolate both platform home variables so sign-in fixtures cannot read
-	// credentials belonging to the account running the test.
+
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -61,14 +106,15 @@ func newSignInFixture(t *testing.T, credential string) *signInFixture {
 	redirect := "http://127.0.0.1:" + strconv.Itoa(port) + "/oauth/callback"
 	const name = "ChatGPT (Plus/Pro)"
 	reg := providerRegistry{OAuth: map[string]oauth.Provider{"fixture": {SignIn: "callback"}}, Providers: []providerEntry{{
-		OAuth: "fixture", Name: name, APIType: "openai", URL: "https://chatgpt.com/backend-api/codex", Credential: credential,
+		OAuth: "fixture", Name: name, APIType: "openai", Credential: credential,
 		CredentialOptions: map[string]string{
 			"oauth_client_id": "app_test", "oauth_authorize_url": "https://auth.example/authorize", "oauth_token_url": authority.URL,
 			"oauth_redirect_uri": redirect, "oauth_account_claim": `["https://api.openai.com/auth","chatgpt_account_id"]`, "oauth_scope": "openid", "query_client_version": "1.0.0",
-			// The header the claim rides in: an entry naming a claim names it.
+
 			"account_header": "ChatGPT-Account-ID",
 		},
 	}}}
+	probe := bindDiscoveryToLoopback(t, &reg.Providers[0])
 	if _, err := saveProvidersFile(a.providersPath(), &reg); err != nil {
 		t.Fatal(err)
 	}
@@ -76,15 +122,9 @@ func newSignInFixture(t *testing.T, credential string) *signInFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &signInFixture{a: a, name: name, opts: loaded.Providers[0].CredentialOptions, redirect: redirect, calls: &calls}
+	return &signInFixture{a: a, name: name, opts: loaded.Providers[0].CredentialOptions, redirect: redirect, calls: &calls, probe: probe}
 }
 
-// THE IDENTITY'S OWN SIGN-IN IS RENEWED BY THE HOST, so its access token's
-// expiry asks nothing of the operator. The status line used to say "no
-// longer usable — refresh it with its own tool; the identity cannot think
-// until you do" and the card showed EXPIRED with the sign-in controls, from
-// the skew boundary until the next request refreshed the token. Each was
-// false: there is no other tool, and the next turn refreshes it.
 func TestAnOwnedCredentialTheHostRenewsIsNotWarnedAboutNorShownExpired(t *testing.T) {
 	f := newSignInFixture(t, "codex")
 	authURL, err := f.a.SignInProvider(f.name)
@@ -94,8 +134,7 @@ func TestAnOwnedCredentialTheHostRenewsIsNotWarnedAboutNorShownExpired(t *testin
 	if err := f.a.CompleteSignIn(f.name, f.redirect+"?code=c1&state="+stateOf(t, authURL)); err != nil {
 		t.Fatalf("complete by paste: %v", err)
 	}
-	// The same file five minutes from its nominal expiry: inside the skew,
-	// so a borrowed credential in this state is refused and warned about.
+
 	owned, err := f.a.ownedCredentialPath("codex")
 	if err != nil {
 		t.Fatal(err)
@@ -122,24 +161,12 @@ func TestAnOwnedCredentialTheHostRenewsIsNotWarnedAboutNorShownExpired(t *testin
 	}
 }
 
-// credentialReplacedMark reads the runtime's mark that the running client
-// holds a credential source a sign-in has replaced.
 func credentialReplacedMark(a *App) bool {
 	a.providers.runtime.mu.RLock()
 	defer a.providers.runtime.mu.RUnlock()
 	return a.providers.runtime.credentialReplaced
 }
 
-// THE RUNNING CLIENT TAKES A NEW SIGN-IN. A client holds the credential
-// source it was built with, so one built on Claude Code's or a review's file
-// went on reading that file after the operator signed in: the page said
-// connected, the probe said ok, and every turn failed on the borrowed
-// file's expiry until a restart. A sign-in that writes the file the
-// identity's entry resolves marks the runtime as no longer matching, which
-// is what has the reload rebuild the client. The file decides: the identity
-// keeps one for a credential kind, so a sign-in begun from another entry of
-// that kind marks it too, and a sign-in for a credential the identity is
-// not on marks nothing.
 func TestASignInThatWritesTheCredentialTheIdentityIsOnMarksItsClientForRebuild(t *testing.T) {
 	signIn := func(t *testing.T, on func(providerEntry) providerEntry) *signInFixture {
 		t.Helper()
@@ -215,7 +242,7 @@ func TestAClientResolvedBeforeASignInIsStillMarkedWhenItIsAdopted(t *testing.T) 
 		t.Fatal("the fixture's first client is not on the borrowed file")
 	}
 	f.a.adoptRuntime(running, nil)
-	// A door resolves its candidate and waits for the turn in progress.
+
 	candidate, _ := resolve()
 
 	authURL, err := f.a.SignInProvider(f.name)
@@ -229,13 +256,11 @@ func TestAClientResolvedBeforeASignInIsStillMarkedWhenItIsAdopted(t *testing.T) 
 		t.Fatal("the sign-in did not mark the running client")
 	}
 
-	// The turn ends and the door adopts what it resolved before the sign-in.
 	f.a.adoptRuntime(candidate, nil)
 	if !credentialReplacedMark(f.a) {
 		t.Fatal("adopting a client resolved before the sign-in spent the mark: the identity is on the borrowed file and nothing rebuilds its client")
 	}
-	// What a reload resolves now is on the identity's own file, and adopting
-	// that spends the mark.
+
 	fresh, owned := resolve()
 	if !owned {
 		t.Fatal("a client resolved after the sign-in is not on the identity's own file")
@@ -284,9 +309,6 @@ func stateOf(t *testing.T, authURL string) string {
 	return u.Query().Get("state")
 }
 
-// END TO END: unresolvable before; sign-in offered; PKCE URL; completed by
-// paste; the identity's own 0600 file; the provider resolves THAT file
-// as an OWNED source and yields a credential; no second completion.
 func TestNativeSignInWritesAnOwnedFileTheProviderThenResolves(t *testing.T) {
 	f := newSignInFixture(t, "codex")
 	if _, err := f.a.credentialSource("codex", f.opts); err == nil {
@@ -322,8 +344,6 @@ func TestNativeSignInWritesAnOwnedFileTheProviderThenResolves(t *testing.T) {
 	}
 }
 
-// PATH CONFINEMENT: the credential kind is configurable and never
-// reaches a path. An unknown kind gets no file, no attempt, no offer.
 func TestSignInRefusesAnUnsupportedCredentialKind(t *testing.T) {
 	f := newSignInFixture(t, "../../escape")
 	if f.a.providerDirectory().Providers[0].CanSignIn {
@@ -340,7 +360,6 @@ func TestSignInRefusesAnUnsupportedCredentialKind(t *testing.T) {
 	}
 }
 
-// SUPERSESSION: a newer attempt makes the older one uncompletable.
 func TestASupersededSignInCannotComplete(t *testing.T) {
 	f := newSignInFixture(t, "codex")
 	urlA, err := f.a.SignInProvider(f.name)
@@ -354,12 +373,11 @@ func TestASupersededSignInCannotComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A's own callback arriving late: its login is no longer registered.
+
 	if err := f.a.finishSignIn("provider:"+f.name, loginA, "cA", loginA.State()); err == nil {
 		t.Fatal("the superseded attempt's callback completed")
 	}
-	// A stale paste for A against the current attempt: refused without
-	// consuming the current attempt.
+
 	if err := f.a.CompleteSignIn(f.name, f.redirect+"?code=cA&state="+stateOf(t, urlA)); err == nil {
 		t.Fatal("a stale paste completed the current attempt")
 	}
@@ -374,8 +392,6 @@ func TestASupersededSignInCannotComplete(t *testing.T) {
 	}
 }
 
-// ONE COMPLETION: concurrent completions of the same attempt claim it
-// once — one exchange, one writer.
 func TestOnlyOneCompletionWins(t *testing.T) {
 	f := newSignInFixture(t, "codex")
 	authURL, _ := f.a.SignInProvider(f.name)
@@ -398,12 +414,10 @@ func TestOnlyOneCompletionWins(t *testing.T) {
 	}
 }
 
-// BOUND AT START: a provider edit during the sign-in cannot change the
-// kind the result is written under.
 func TestASignInBindsItsKindAtStart(t *testing.T) {
 	f := newSignInFixture(t, "codex")
 	authURL, _ := f.a.SignInProvider(f.name)
-	// The operator edits the entry mid-flight to a different (also known) kind.
+
 	reg, _ := f.a.loadProviders()
 	reg.Providers[0].Credential = "claude-code"
 	if _, err := saveProvidersFile(f.a.providersPath(), reg); err != nil {
@@ -422,17 +436,13 @@ func TestASignInBindsItsKindAtStart(t *testing.T) {
 	}
 }
 
-// CANNOT-SEE IS NOT ABSENT: when the identity's own file cannot be
-// inspected, resolution refuses rather than silently using a borrowed
-// file that would speak as a different account.
 func TestCannotSeeOwnedCredentialIsNotBorrowed(t *testing.T) {
 	f := newSignInFixture(t, "codex")
-	// A borrowed file exists and would otherwise be used.
+
 	home := os.Getenv("HOME")
 	os.MkdirAll(filepath.Join(home, ".codex"), 0o700)
 	os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte(`{"tokens":{"access_token":"`+testJWT(t, "acct-borrowed")+`","account_id":"acct-borrowed"}}`), 0o600)
-	// Make the credentials DIRECTORY a regular file: Stat of the owned
-	// path answers ENOTDIR — not ENOENT — deterministically, root or not.
+
 	owned, _ := f.a.ownedCredentialPath("codex")
 	os.MkdirAll(filepath.Dir(filepath.Dir(owned)), 0o755)
 	os.WriteFile(filepath.Dir(owned), []byte("not a directory"), 0o600)
@@ -441,8 +451,6 @@ func TestCannotSeeOwnedCredentialIsNotBorrowed(t *testing.T) {
 	}
 }
 
-// LIFECYCLE: an attempt whose callback times out is dropped, so a stale
-// paste finds no attempt.
 func TestASignInTimeoutDropsThePendingAttempt(t *testing.T) {
 	f := newSignInFixture(t, "codex")
 	f.a.signInTimeout = 200 * time.Millisecond

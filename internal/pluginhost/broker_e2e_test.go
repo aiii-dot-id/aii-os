@@ -176,12 +176,12 @@ func TestKVPairThroughActivationTempAtT0(t *testing.T) {
 		[]byte(`{"operation":"kv.get","target":{"key":"greeting"},"arguments":{}}`),
 	)
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
+	reg := newRegistry(t)
+	pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"roundtrip"}, guest, nil))
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := newRegistry(t)
-	pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"roundtrip"}, guest, nil))
 	ap, err := Activate(context.Background(), pkg, reg, &Options{Broker: h})
 	if err != nil {
 		t.Fatal(err)
@@ -255,16 +255,18 @@ func TestSignedT1NetFetchE2E(t *testing.T) {
 
 	st := newBrokerStore(t)
 	reg := newRegistry(t)
+	pkg := writePkg(t, spec)
+	roots := signerRoots(t)
 	h, err := broker.New(broker.Config{
 		Store:        st,
-		Grants:       map[string]broker.Grant{id: {Hosts: []string{hostPort}}},
+		Grants:       map[string]broker.Grant{id: bindTestGrant(t, pkg, roots, broker.Grant{Hosts: []string{hostPort}})},
 		Guard:        guardAdmitting(ts),
 		ObserveFetch: reg.NotifyFetch,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ap, err := Activate(context.Background(), writePkg(t, spec), reg, &Options{Roots: signerRoots(t), Broker: h})
+	ap, err := Activate(context.Background(), pkg, reg, &Options{Roots: roots, Broker: h})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,11 +325,13 @@ func TestSignedT2SecretE2E(t *testing.T) {
 
 	st := newBrokerStore(t)
 	reg := newRegistry(t)
+	pkg := writePkg(t, spec)
+	roots := signerRoots(t)
 	h, err := broker.New(broker.Config{
 		Store: st,
-		Grants: map[string]broker.Grant{id: {
+		Grants: map[string]broker.Grant{id: bindTestGrant(t, pkg, roots, broker.Grant{
 			Hosts: []string{hostPort}, CredentialHandles: []string{"api"},
-		}},
+		})},
 		AuthProfiles: map[string]broker.AuthProfile{
 			"api": {SecretEnv: "AII_E2E_BROKER_SECRET", Host: host, Port: port},
 		},
@@ -337,7 +341,7 @@ func TestSignedT2SecretE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ap, err := Activate(context.Background(), writePkg(t, spec), reg, &Options{Roots: signerRoots(t), Broker: h})
+	ap, err := Activate(context.Background(), pkg, reg, &Options{Roots: roots, Broker: h})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,12 +383,13 @@ func TestReceiptForgingResponderRefused(t *testing.T) {
 	guest := wasmgen.CannedResponder([]byte(frame))
 
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true}}})
+	reg := newRegistry(t)
+	pkg := writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"claim"}, guest, nil))
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, pkg, broker.Grant{KV: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := newRegistry(t)
-	ap, err := Activate(context.Background(), writePkg(t, brokerPkgSpec(id, "0.1.0", []string{"claim"}, guest, nil)), reg, &Options{Broker: h})
+	ap, err := Activate(context.Background(), pkg, reg, &Options{Broker: h})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,4 +410,25 @@ func TestReceiptForgingResponderRefused(t *testing.T) {
 
 func asResponseContractError(err error, target **ResponseContractError) bool {
 	return errors.As(err, target)
+}
+
+func bindTestGrant(t *testing.T, pkgPath string, roots packagefmt.TrustRoots, g broker.Grant) broker.Grant {
+	t.Helper()
+	res, err := packagefmt.VerifyFile(pkgPath, roots)
+	if err != nil {
+		t.Fatalf("verify test package %s for grant binding: %v", pkgPath, err)
+	}
+	if res.Tier == packagefmt.TierT3 && res.Tier.PublisherProven() {
+		g.PlatformRelease = true
+	} else if res.Tier.PublisherProven() {
+		g.PublisherID = res.PublisherID
+	} else {
+		g.PackageHash = res.PackageHash
+	}
+	return g
+}
+
+func bindUnsignedTestGrant(t *testing.T, pkgPath string, g broker.Grant) broker.Grant {
+	t.Helper()
+	return bindTestGrant(t, pkgPath, packagefmt.TrustRoots{}, g)
 }

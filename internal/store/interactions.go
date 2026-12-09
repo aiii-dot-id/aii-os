@@ -44,7 +44,7 @@ func (s *Store) RecordInteractionAnnotated(ctx context.Context, in InteractionIn
 	if (in.Kind != interaction.Message && in.Kind != interaction.Notice) || in.Source != nil || in.Details.Work != nil {
 		return InteractionRef{}, interaction.Invalid("this kind requires its owner operation")
 	}
-	if mark != nil && (mark.Kind == "" || mark.Kind == AnnotationSaid || mark.Kind == AnnotationTurnSource || mark.Kind == AnnotationPress || mark.Kind == AnnotationRequest || mark.Kind == AnnotationPlanStep || mark.Kind == AnnotationPlanStepServed || !json.Valid([]byte(mark.Payload))) {
+	if mark != nil && (mark.Kind == "" || mark.Kind == AnnotationSaid || mark.Kind == AnnotationTurnSource || mark.Kind == AnnotationPress || mark.Kind == AnnotationRequest || mark.Kind == AnnotationPlanStep || mark.Kind == AnnotationPlanStepServed || mark.Kind == AnnotationLedgerEntry || !json.Valid([]byte(mark.Payload))) {
 		return InteractionRef{}, interaction.Invalid("an annotation beside a recorded row names a kind of its own and holds JSON")
 	}
 	changed := false

@@ -1,0 +1,57 @@
+[{
+    "id": "speech.session.cancel_synthesis",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  },{
+    "id": "speech.session.close",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  },{
+    "id": "speech.session.finish_input",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  },{
+    "id": "speech.session.open",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  },{
+    "id": "speech.session.playback_report",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  },{
+    "id": "speech.session.status",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  },{
+    "id": "speech.session.stop_playback",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  },{
+    "id": "speech.session.synthesize",
+    "summary": "",
+    "input": "",
+    "output": "",
+    "effects": "",
+    "capabilities": []
+  }]

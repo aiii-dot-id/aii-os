@@ -43,7 +43,7 @@ func ConvertDatabase(ctx context.Context, source, destination string, compressed
 			return false, err
 		}
 	}
-	if err := checkDatabaseImage(ctx, candidate); err != nil {
+	if err := checkDatabaseImage(ctx, candidate, filepath.Join(staging, "integrity")); err != nil {
 		return false, err
 	}
 	file, err := os.OpenFile(candidate, os.O_RDWR, 0)
@@ -107,15 +107,15 @@ func encodeDatabaseImage(ctx context.Context, source, destination string) (retEr
 	return compressvfs.EncodeImage(ctx, in, info.Size(), out)
 }
 
-func checkDatabaseImage(ctx context.Context, path string) (retErr error) {
+func checkDatabaseImage(ctx context.Context, path, scratchDir string) (retErr error) {
+	if err := integrityOnScratchCopy(ctx, path, scratchDir); err != nil {
+		return err
+	}
 	db, err := sql.Open("sqlite", databaseURI(path)+"?vfs="+compressvfs.Name+"&mode=ro&immutable=1&_pragma=query_only(1)")
 	if err != nil {
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, db.Close()) }()
 	db.SetMaxOpenConns(1)
-	if err := pragmaClean(ctx, db, "integrity_check", "ok"); err != nil {
-		return err
-	}
 	return pragmaClean(ctx, db, "foreign_key_check", "")
 }

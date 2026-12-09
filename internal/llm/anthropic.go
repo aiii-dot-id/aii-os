@@ -14,10 +14,16 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 )
 
-const (
-	anthropicVersionHeader  = "anthropic-version"
-	DefaultAnthropicVersion = "2023-06-01"
-)
+const anthropicVersionHeader = "anthropic-version"
+
+type HeaderNotConfiguredError struct {
+	Header string
+	Key    string
+}
+
+func (e *HeaderNotConfiguredError) Error() string {
+	return fmt.Sprintf("the %s request header is not configured: set %s in providers.json (no value is compiled in)", e.Header, e.Key)
+}
 
 type anthContent struct {
 	Raw          json.RawMessage `json:"-"`
@@ -141,11 +147,43 @@ type anthUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 }
 
+func clampAnthropicThinkingBudget(maxTokens, thinkingBudget int) *anthThinking {
+	if thinkingBudget <= 0 {
+		return nil
+	}
+	const (
+		anthVisibleFloor   = 1024
+		anthMinThinkBudget = 1024
+	)
+	budget := thinkingBudget
+	if maxTokens-budget < anthVisibleFloor {
+
+		budget = maxTokens - anthVisibleFloor
+	}
+
+	if budget < anthMinThinkBudget {
+		return nil
+	}
+	return &anthThinking{Type: "enabled", BudgetTokens: budget}
+}
+
 func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts ChatOptions) (*Response, error) {
 	policy, err := c.cachePolicy()
 	if err != nil {
 		return nil, err
 	}
+	req, err := c.buildAnthropicRequest(messages, opts, policy, c.effectiveMaxOutputTokens(ctx))
+	if err != nil {
+		return nil, err
+	}
+	ar, requestID, err := c.sendAnthropicRequest(ctx, req, messages, policy)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAnthropicResponse(ar, requestID)
+}
+
+func (c *Client) buildAnthropicRequest(messages []Message, opts ChatOptions, policy CachePolicy, maxTokens int) (anthRequest, error) {
 	slots := 4
 	marker := func(ttl string) *anthCache {
 		if policy.Mode == CacheOff || slots == 0 {
@@ -155,7 +193,7 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 		return &anthCache{Type: "ephemeral", TTL: ttl}
 	}
 	tools, thinkingBudget := opts.Tools, opts.ThinkingBudget
-	req := anthRequest{Model: c.model, MaxTokens: c.maxOutputTokens, Temperature: c.temperature, TopP: c.topP}
+	req := anthRequest{Model: c.model, MaxTokens: maxTokens, Temperature: c.temperature, TopP: c.topP}
 	if opts.DisableTools {
 		req.ToolChoice = &anthToolChoice{Type: "none"}
 	}
@@ -171,19 +209,13 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 		}
 	}
 	systemOnly := len(messages) == 1 && messages[0].Role == "system"
-	if req.MaxTokens <= 0 {
-
-		req.MaxTokens = DefaultMaxOutputTokens
-	}
 
 	switch c.thinkingMode {
 	case "adaptive":
 		req.Thinking = &anthThinking{Type: "adaptive"}
 	case "budget", "enabled":
 
-		if thinkingBudget > 0 {
-			req.Thinking = &anthThinking{Type: "enabled", BudgetTokens: thinkingBudget}
-		}
+		req.Thinking = clampAnthropicThinkingBudget(req.MaxTokens, thinkingBudget)
 	default:
 	}
 
@@ -191,7 +223,7 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 		req.Thinking.Display = plan.Wire
 	}
 
-	if plan := c.effortPlan(); plan.Sent {
+	if plan := c.effortPlan; plan.Sent {
 		req.OutputConfig = &anthOutputConfig{Effort: plan.Wire}
 	}
 	if c.creds != nil && c.oauthBillingText != "" {
@@ -242,6 +274,22 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 		req.Tools = append(req.Tools, at)
 	}
 
+	if err := appendAnthropicMessages(&req, messages, systemOnly, policy, marker); err != nil {
+		return anthRequest{}, err
+	}
+
+	if policy.Mode != CacheExplicit {
+		slots++
+		ttl := policy.TailTTL
+		if ttl == "" {
+			ttl = policy.TTL
+		}
+		markLastBlock(req.Messages, func() *anthCache { return marker(ttl) })
+	}
+	return req, nil
+}
+
+func appendAnthropicMessages(req *anthRequest, messages []Message, systemOnly bool, policy CachePolicy, marker func(string) *anthCache) error {
 	for _, m := range messages {
 		if m.CacheBefore && policy.Mode != CacheExplicit && m.Role == "user" {
 			markLastBlock(req.Messages, func() *anthCache { return marker(policy.TTL) })
@@ -257,7 +305,7 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 			if len(m.NativeContent) > 0 && (m.NativeDialect == "" || m.NativeDialect == "anthropic") {
 				var blocks []anthContent
 				if err := json.Unmarshal(m.NativeContent, &blocks); err != nil {
-					return nil, fmt.Errorf("invalid native assistant replay: %w", err)
+					return fmt.Errorf("invalid native assistant replay: %w", err)
 				}
 				req.Messages = append(req.Messages, anthMessage{Role: "assistant", Content: blocks})
 				continue
@@ -300,7 +348,7 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 				block := "image"
 				switch {
 				case !Writes(DialectAnthropic, img.MediaType):
-					return nil, unwritten(DialectAnthropic, img)
+					return unwritten(DialectAnthropic, img)
 				case img.MediaType == "application/pdf":
 					block = "document"
 				}
@@ -309,26 +357,24 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 			req.Messages = append(req.Messages, anthMessage{Role: "user", Content: append(content, anthContent{Type: "text", Text: m.Content})})
 		}
 	}
+	return nil
+}
 
-	if policy.Mode != CacheExplicit {
-		slots++
-		ttl := policy.TailTTL
-		if ttl == "" {
-			ttl = policy.TTL
-		}
-		markLastBlock(req.Messages, func() *anthCache { return marker(ttl) })
-	}
-
+func (c *Client) sendAnthropicRequest(ctx context.Context, req anthRequest, messages []Message, policy CachePolicy) (anthResponse, string, error) {
 	var promptID string
+	var err error
 	if c.creds != nil && c.claudeCode != nil {
 		promptID, err = c.prepareClaudeRequest(&req, messages)
 		if err != nil {
-			return nil, err
+			return anthResponse{}, "", err
 		}
+	} else {
+
+		req.Stream = !c.noStream
 	}
 	body, err := marshalAnthropic(req, c.claudeCode, c.creds != nil)
 	if err != nil {
-		return nil, fmt.Errorf("marshal anthropic request: %w", err)
+		return anthResponse{}, "", fmt.Errorf("marshal anthropic request: %w", err)
 	}
 	endpoint := strings.TrimSuffix(c.endpoint, "/")
 	if endpoint == "" {
@@ -346,36 +392,41 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 		if c.creds != nil {
 
 			applyAuth(httpReq, cred)
-		} else {
+		} else if cred.Token != "" {
 			httpReq.Header.Set("x-api-key", cred.Token)
 		}
-		if policy.Diagnostics {
-			httpReq.Header.Set("anthropic-beta", addBeta(httpReq.Header.Get("anthropic-beta"), "cache-diagnosis-2026-04-07"))
-		}
-
-		if httpReq.Header.Get(anthropicVersionHeader) == "" {
-			httpReq.Header.Set(anthropicVersionHeader, DefaultAnthropicVersion)
-		}
-
 		if c.creds != nil && c.claudeCode != nil {
 			for key, value := range c.claudeHeaders(promptID, uuid.New().String(), attempt) {
 				httpReq.Header.Set(key, value)
 			}
 			attempt++
 		}
+		if policy.Diagnostics {
+			if policy.DiagnosticsBeta == "" {
+				return &HeaderNotConfiguredError{Header: "anthropic-beta (cache diagnostics)", Key: "the provider entry's cache.diagnostics_beta"}
+			}
+			httpReq.Header.Set("anthropic-beta", addBeta(httpReq.Header.Get("anthropic-beta"), policy.DiagnosticsBeta))
+		}
 
+		if httpReq.Header.Get(anthropicVersionHeader) == "" {
+			key := `the provider entry's headers["anthropic-version"]`
+			if c.creds != nil {
+				key = `claude_code.headers["anthropic-version"] (or credential_options "header_anthropic-version")`
+			}
+			return &HeaderNotConfiguredError{Header: anthropicVersionHeader, Key: key}
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return anthResponse{}, "", err
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode != http.StatusOK {
 		refusal, err := refusalError(httpResp)
 		if err != nil {
-			return nil, err
+			return anthResponse{}, "", err
 		}
-		return nil, refusal
+		return anthResponse{}, "", refusal
 	}
 
 	var ar anthResponse
@@ -394,14 +445,19 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("decode anthropic response: %w", err)
+		return anthResponse{}, "", fmt.Errorf("decode anthropic response: %w", err)
 	}
 	if ar.cutCall {
 
 		logsink.Warn("llm.return", "%s %s reached its output limit inside the arguments of a call to the tool %q — the incomplete call was left out and not run; the reply is returned as cut off", c.providerLabel(), c.model, ar.cutTool)
 	}
+	return ar, httpResp.Header.Get("request-id"), nil
+}
+
+func decodeAnthropicResponse(ar anthResponse, requestID string) (*Response, error) {
 
 	var msg Message
+	var err error
 	msg.Role = "assistant"
 	msg.NativeDialect = "anthropic"
 	msg.NativeContent, err = json.Marshal(ar.Content)
@@ -456,7 +512,7 @@ func (c *Client) chatAnthropic(ctx context.Context, messages []Message, opts Cha
 
 	return &Response{
 		Choices: []Choice{{Message: msg, FinishReason: finish, ReasoningAccount: strings.Join(account, "\n\n")}},
-		Usage:   usage, ID: ar.ID, ModelID: string(ar.Model), RequestID: httpResp.Header.Get("request-id"), Diagnostics: ar.Diagnostics, StopDetails: ar.StopDetails,
+		Usage:   usage, ID: ar.ID, ModelID: string(ar.Model), RequestID: requestID, Diagnostics: ar.Diagnostics, StopDetails: ar.StopDetails,
 	}, nil
 }
 

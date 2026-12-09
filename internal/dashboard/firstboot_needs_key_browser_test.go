@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -29,7 +27,7 @@ try {
   connect();
   const socket = sockets[0];
   socket.open();
-  socket.say({ type: 'status', stats: { name: '(not born)' } });
+  socket.say({ type: 'status', stats: { born: false, name: '' } });
   // First run is fetched by the socket that finds no identity (step 22).
   await until(() => window.__fb && S.later && S.later.fbHint, 3000);
   S.providers = [{ name: 'Acme' }];
@@ -50,9 +48,6 @@ try {
 func TestTheBirthFormAsksForAKeyOnlyWhenTheServerSaysOneIsNeeded(t *testing.T) {
 	modules := wsProbeModules(t, firstbootNeedsKeyProbeJS)
 	modules["/views/firstrun/start.js"] = []byte(`window.__fb = { hints: [], results: [] };
-export const acceptFirstRunConfig = () => false;
-export const refuseFirstRunConfig = () => false;
-export const firstRunConfigArrived = () => {};
 export const fbHint = t => { window.__fb.hints.push(t); };
 export const fbResult = (kind, text) => { window.__fb.results.push(kind + ':' + text); };
 // A refusal ends the start: said, and Begin as it was (start.js beginAgain).

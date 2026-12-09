@@ -37,7 +37,7 @@ export default Object.freeze({
 
   movedAbout: "Memory, Identity and Record are now About {name}, as tabs.",
   movedPlugins: "Plugins are in Settings, under Plugins and permissions.",
-  movedChat: "Chat is reached from Home.",
+  movedChat: "Chat is first in the navigation, and opens from the top bar.",
   movedTheme: "The theme switch and the update notice are at the end of the top bar.",
 
   keysTitle: "Keys",

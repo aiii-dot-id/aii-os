@@ -309,7 +309,14 @@ func (c *ConsolidateFacility) waiting(n int) ([]rows.Experience, error) {
 
 func (c *ConsolidateFacility) HeldForRetry() ([]string, error) {
 	cfg := c.cfg()
-	if !c.refusedLast.Load() || !c.due(cfg) {
+	if !c.refusedLast.Load() {
+		return nil, nil
+	}
+	due, err := c.due(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if !due {
 		return nil, nil
 	}
 	held, err := c.waiting(cfg.Batch)

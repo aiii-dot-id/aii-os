@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -81,6 +79,8 @@ func TestPluginAndAccountDraftsSurviveReadbackAndComposition(t *testing.T) {
 	page := formRecoveryMarkup + `<script type="module">
 import {S} from '/state.js';import {renderPlugins} from '/views/plugins.js';import {run} from '/__harness.js';
 run(assert=>{` + pluginFormSetup + `
+ // A host value in a part of the page independent of the forms: the folders' home root.
+ S.sandbox={root:'/before',extra_roots:[]};
  type(limit(),'19');limit().focus();const number=limit();renderPlugins();
  assert(limit()===number&&limit().value==='19'&&document.activeElement===number,'readback lost plugin draft/node/focus');
  st.querySelector('[data-profile-new]').click();let provider=document.getElementById('pf-provider');provider.value='custom';provider.dispatchEvent(new Event('change',{bubbles:true}));
@@ -88,9 +88,15 @@ run(assert=>{` + pluginFormSetup + `
  type(name,'account draft');type(document.getElementById('pf-client'),'client draft');type(secret,'dummy-profile-secret');name.focus();name.setSelectionRange(2,6);
  renderPlugins();assert(document.getElementById('pf-name')===name&&name.value==='account draft'&&document.activeElement===name&&name.selectionStart===2&&name.selectionEnd===6,'account draft/focus/selection lost');
  assert(document.getElementById('pf-client').value==='client draft'&&document.getElementById('pf-secret').value==='dummy-profile-secret'&&!st.innerHTML.includes('dummy-profile-secret'),'account secret lost or serialized into markup');
- const drawn=st.firstElementChild;name.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));type(name,'composing');renderPlugins();assert(name.isConnected&&document.activeElement===name,'composition was interrupted');
- assert(st.firstElementChild===drawn,'a frame redrew the page under a composition');name.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
- assert(st.firstElementChild!==drawn,'the redraw that waited did not follow the composition');
+ assert(st.textContent.includes('/before'),'the folders card does not show the host\'s root before the composition');
+ name.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));type(name,'composing');
+ S.sandbox={root:'/after',extra_roots:[]};renderPlugins();assert(name.isConnected&&document.activeElement===name,'composition was interrupted');
+ // DROPPED: st.firstElementChild===drawn — the redraw morphs in place and keeps the first child whether or not it waited; the host value below shows whether it waited.
+ assert(st.textContent.includes('/before')&&!st.textContent.includes('/after'),'a frame redrew the page under a composition');
+ name.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+ // DROPPED: st.firstElementChild!==drawn — the redraw that waited morphs in place and keeps the first child; the host value below shows it ran.
+ assert(st.textContent.includes('/after')&&!st.textContent.includes('/before'),'the redraw that waited did not follow the composition');
+ assert(document.getElementById('pf-name')===name&&name.isConnected&&document.activeElement===name,'the redraw after the composition replaced the account name field or took its focus');
  assert(document.getElementById('pf-name').value==='composing','composition commit lost');
  st.querySelector('[data-profile-cancel]').click();st.querySelector('[data-profile-new]').click();
  assert(!document.getElementById('pf-name').value&&!document.getElementById('pf-secret').value,'Cancel resurrected old account edits');

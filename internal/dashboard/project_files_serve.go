@@ -57,35 +57,47 @@ func fromThisSite(r *http.Request) bool {
 }
 
 func (s *Server) serveFileIn(w http.ResponseWriter, r *http.Request, root, rel string, types map[string]string, maxBytes int64, download bool) {
-
-	if !fromThisSite(r) {
-		logsink.Info("dashboard.refusal", "a file of the identity was asked for from another site's page (Sec-Fetch-Site: %s): refused, whatever the path", r.Header.Get("Sec-Fetch-Site"))
-		http.Error(w, "this dashboard does not hand its files to a page of another site, or to a link pressed on one: open the dashboard and find the file there", http.StatusForbidden)
+	if refusedFromAnotherSite(w, r) {
 		return
 	}
-	rz, err := os.OpenRoot(root)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	defer rz.Close()
-
-	if st, err := rz.Stat(rel); err != nil || !st.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
-	f, err := rz.Open(rel)
-	if err != nil {
+	f, st, ok := OpenIn(root, rel)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
+	s.serveOpen(w, r, f, st, filepath.Base(filepath.FromSlash(rel)), types, maxBytes, download)
+}
+
+func refusedFromAnotherSite(w http.ResponseWriter, r *http.Request) bool {
+	if fromThisSite(r) {
+		return false
 	}
-	name := filepath.Base(filepath.FromSlash(rel))
+	logsink.Info("dashboard.refusal", "a file of the identity was asked for from another site's page (Sec-Fetch-Site: %s): refused, whatever the path", r.Header.Get("Sec-Fetch-Site"))
+	http.Error(w, "this dashboard does not hand its files to a page of another site, or to a link pressed on one: open the dashboard and find the file there", http.StatusForbidden)
+	return true
+}
+
+func OpenIn(root, rel string) (f *os.File, st os.FileInfo, ok bool) {
+	rz, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil, false
+	}
+	defer rz.Close()
+	if st, err = rz.Stat(rel); err != nil || !st.Mode().IsRegular() {
+		return nil, nil, false
+	}
+	if f, err = rz.OpenFile(rel, os.O_RDONLY|openNoWait, 0); err != nil {
+		return nil, nil, false
+	}
+	if st, err = f.Stat(); err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, false
+	}
+	return f, st, true
+}
+
+func (s *Server) serveOpen(w http.ResponseWriter, r *http.Request, f *os.File, st os.FileInfo, name string, types map[string]string, maxBytes int64, download bool) {
 	ctype, ok := types[strings.ToLower(filepath.Ext(name))]
 	if !ok {
 		http.NotFound(w, r)

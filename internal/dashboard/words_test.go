@@ -9,23 +9,12 @@ import (
 	"testing"
 )
 
-// THE WORDS MEET THE STANDARD (spec section 2; the guard of section 8, from
-// step 4 on). Every string the page says lives in static/strings/, and what
-// a script can check of the standard is checked here, as the annex's
-// check.py checks the drafts: the page never speaks as the identity (no
-// "I", "me", "my", "mine"); no run of three all-caps words; no
-// configuration key, file name or technical term outside the technical
-// words (settings-technical.js, settings-technical-forms.js, glossary.js); help (a key ending in Hint,
-// Line, Note, Explained, heading, intro, Does, Warns, Confirm or Risk) at
-// most 25 words. A longer string that is not help is a reader's to judge,
-// as the drafts' own check lists it, not a failure.
-
 var (
 	wordsHelpKey     = regexp.MustCompile(`(Hint|Line|Note|Explained|heading|intro|Does|Warns|Confirm|Risk)$`)
 	wordsFirstPerson = regexp.MustCompile(`\b(I|me|my|mine)\b`)
 	wordsCapsRun     = regexp.MustCompile(`\b[A-Z]{2,}\b(?:\s+\b[A-Z]{2,}\b){2,}`)
 	wordsKeyish      = regexp.MustCompile(`\b[a-z]+\.[a-z_]+_[a-z_]+\b|\b[a-z_]+\.json\b`)
-	wordsTechnical   = regexp.MustCompile(`\b(witness|seq|ticks|unanchored|SAFE|substrate)\b`)
+	wordsTechnical   = regexp.MustCompile(`\b((?i:witness(es|ed|ing)?|unwitnessed)|seq|ticks|unanchored|SAFE|substrate)\b`)
 	wordsString      = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
 	wordsKey         = regexp.MustCompile(`^([A-Za-z0-9_]+):\s*`)
 	wordsSlot        = regexp.MustCompile(`\{[A-Za-z_]+\}`)
@@ -36,7 +25,6 @@ type wordsLine struct {
 	line            int
 }
 
-// pageWords reads every string of static/strings/, with the key it is under.
 func pageWords(t *testing.T) []wordsLine {
 	t.Helper()
 	var out []wordsLine
@@ -95,15 +83,25 @@ func TestWordsMeetTheStandard(t *testing.T) {
 	}
 }
 
-// THE PAGE NEVER SPEAKS AS THEM (spec section 2 and 8). No string of the
-// page's says "I", "me", "my" or "mine": their words are theirs, sent by
-// the server, never written into the page.
+func TestTheWitnessFamilyIsTechnicalInAnyCase(t *testing.T) {
+	for _, s := range []string{"Witness on.", "Witnessed by a server.", "Unwitnessed, so far.", "WITNESSES", "a witnessing"} {
+		if !wordsTechnical.MatchString(s) {
+			t.Errorf("the guard does not see the witness family in %q", s)
+		}
+	}
+	for _, s := range []string{"Keep it safe.", "Sequence", "Ticks of a clock"} {
+		if wordsTechnical.MatchString(s) {
+			t.Errorf("the guard calls %q technical", s)
+		}
+	}
+}
+
 func TestPageNeverSpeaksAsThem(t *testing.T) {
 	for _, w := range pageWords(t) {
 		if w.file == "glossary.js" {
 			continue
 		}
-		// The operator's own answer on a button, in their words, not the identity's.
+
 		if w.key == "askVoiceYes" || w.key == "askVoiceNo" {
 			continue
 		}
@@ -113,9 +111,6 @@ func TestPageNeverSpeaksAsThem(t *testing.T) {
 	}
 }
 
-// SIGN IN IS A VERB, AND THE TOKEN IS NEVER NAMED. A
-// device signs in; nothing the page says calls a thing "the sign-in", and
-// no line names the access token, which a person never sees.
 var wordsSignInNoun = regexp.MustCompile(`(?i)\b(the|a|this) sign-in\b|\bsign-ins\b|\baccess token\b`)
 
 func TestThePageSaysSignInAsAVerbAndNeverTheToken(t *testing.T) {

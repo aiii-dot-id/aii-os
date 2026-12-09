@@ -46,18 +46,12 @@ func TestTheGoogleTemplateGainsPubSubAndLosesNothing(t *testing.T) {
 	if deviceExcluded(g, []string{pubsubScope}) != "pubsub" || deviceExcluded(g, want["drive"][1]) != "" || deviceExcluded(g, want["gmail"][0]) != "gmail" {
 		t.Errorf("device exclusion: pubsub %q drive %q gmail %q", deviceExcluded(g, []string{pubsubScope}), deviceExcluded(g, want["drive"][1]), deviceExcluded(g, want["gmail"][0]))
 	}
-	// Pub/Sub has no read-only consent: its modify scopes carry it, and only they.
+
 	if !servesService(g.Scopes["pubsub"], []string{pubsubScope}) || servesService(g.Scopes["pubsub"], want["gmail"][1]) {
 		t.Error("pubsub is served by its scope alone")
 	}
 }
 
-// What was consented stays what was consented. A profile made before Pub/Sub
-// existed keeps its scopes — it is not a Pub/Sub account — while, as a
-// template follower, it may now be sent to the new host if an operator grants
-// a plugin that host and that handle; one that named its own hosts is
-// unchanged. A plugin that asks only for Gmail is offered such a profile as
-// before; one that also asks for Pub/Sub is told to add it.
 func TestAProfileMadeBeforePubSubKeepsWhatItConsentedTo(t *testing.T) {
 	catalog := embeddedRegistry().OAuth
 	old := broker.AuthProfile{Scheme: broker.SchemeOAuth2, Provider: "google", ClientID: "cid", TokenFile: "/x.json",
@@ -83,7 +77,7 @@ func TestAProfileMadeBeforePubSubKeepsWhatItConsentedTo(t *testing.T) {
 	if err := accountFit("old", old, both, host, catalog); err == nil || !strings.Contains(err.Error(), "old was not set up for pubsub") {
 		t.Errorf("a plugin that also asks for Pub/Sub is told to add it: %v", err)
 	}
-	// And a profile that has it is offered to both.
+
 	fresh := old
 	fresh.Scopes = append(append([]string(nil), old.Scopes...), pubsubScope)
 	if err := accountFit("fresh", fresh, both, []string{"gmail.googleapis.com:443", "pubsub.googleapis.com:443"}, catalog); err != nil {
@@ -94,9 +88,6 @@ func TestAProfileMadeBeforePubSubKeepsWhatItConsentedTo(t *testing.T) {
 	}
 }
 
-// The New profile door: Pub/Sub is chosen as modify — the only consent it has —
-// and "read" is refused in words rather than granting nothing; every service
-// that has a read consent still takes it.
 func TestAPubSubAccountIsMadeAsModifyAndReadIsRefused(t *testing.T) {
 	f := &profileAuthority{}
 	ts := f.serve(t)
@@ -116,7 +107,7 @@ func TestAPubSubAccountIsMadeAsModifyAndReadIsRefused(t *testing.T) {
 	if !slices.Contains(p.Scopes, pubsubScope) || !slices.Contains(p.Scopes, "https://www.googleapis.com/auth/gmail.readonly") || slices.Contains(p.Scopes, "https://www.googleapis.com/auth/gmail.modify") || len(p.Hosts) != 0 {
 		t.Fatalf("the profile: %+v", p)
 	}
-	if v := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); len(v) != 1 || v[0].CanDevice {
-		t.Fatalf("a Pub/Sub account is not offered the device flow: %+v", v)
+	if v, err := a.authProfileViews(&Config{Plugins: a.configSnapshot().Plugins}); err != nil || len(v) != 1 || v[0].CanDevice {
+		t.Fatalf("a Pub/Sub account is not offered the device flow: err=%v %+v", err, v)
 	}
 }

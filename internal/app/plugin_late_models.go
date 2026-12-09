@@ -35,13 +35,15 @@ func (a *App) reconcileLateModels() {
 			late.Forget(ap.ID)
 			continue
 		}
-		absent := ap.ModelsAbsent(want)
-		if len(absent) == 0 {
-			late.Forget(ap.ID)
+		need := ap.ModelsNeedAcquisition(want)
+		if len(need) == 0 {
+			if !lateModelJobActive(late, ap.ID, want) {
+				late.Forget(ap.ID)
+			}
 			continue
 		}
 
-		late.Want(ap.LateMaterial(absent))
+		late.Want(ap.LateMaterial(need))
 	}
 
 	late.Keep(running)
@@ -75,17 +77,21 @@ func (a *App) settingModelsView(c *Config, ap *pluginhost.ActivePlugin, key stri
 		}
 	}
 	view := &dashboard.SettingModelsView{State: dashboard.SettingModelsReady}
-	for _, st := range ap.ModelStatuses(mine) {
+	verified := 0
+	for i, st := range ap.ModelStatuses(mine) {
 		view.FilesTotal++
 		view.BytesTotal += st.Size
 		if st.Present {
 			view.FilesPresent++
 			view.BytesPresent += st.Size
+			if ap.ModelVerified(mine[i]) {
+				verified++
+			}
 		} else {
 			view.BytesPresent += st.Partial
 		}
 	}
-	if view.FilesPresent == view.FilesTotal {
+	if verified == view.FilesTotal && !lateModelJobActive(a.lateModels, ap.ID, mine) {
 		return view
 	}
 	view.State = dashboard.SettingModelsAbsent
@@ -107,4 +113,22 @@ func (a *App) settingModelsView(c *Config, ap *pluginhost.ActivePlugin, key stri
 		}
 	}
 	return view
+}
+
+func lateModelJobActive(late *pluginhost.Acquirer, id string, models []pluginhost.ModelDecl) bool {
+	if late == nil || len(models) == 0 {
+		return false
+	}
+	st, ok := late.Status(id)
+	if !ok || st.Phase == pluginhost.PhaseReady {
+		return false
+	}
+	for _, want := range models {
+		for _, ms := range st.Models {
+			if ms.Name == want.Name {
+				return true
+			}
+		}
+	}
+	return false
 }

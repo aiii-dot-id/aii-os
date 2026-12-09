@@ -16,8 +16,12 @@ import (
 
 const communicationsBeforeUpgrade = "communications_before_upgrade"
 
-func historicalCommunicationTables() []string {
+func HistoricalCommunicationTables() []string {
 	return []string{"correspondents", "reach", "outbox_route"}
+}
+
+func historicalCommunicationTables() []string {
+	return HistoricalCommunicationTables()
 }
 
 type communicationValue struct {

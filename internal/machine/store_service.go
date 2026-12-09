@@ -48,7 +48,7 @@ type storeOptions struct {
 
 	collected func()
 
-	freeDisk func(string) (int64, error)
+	freeDisk func(string) (free, total int64, err error)
 
 	after func(time.Duration) <-chan time.Time
 }
@@ -75,8 +75,10 @@ type storeService struct {
 
 	drain []*plugstore.Writer
 
-	works  map[string]pluginhost.StoreWork
-	adopt  map[string]pluginhost.Adoption
+	works map[string]pluginhost.StoreWork
+	adopt map[string]pluginhost.Adoption
+
+	floor  map[string]pluginhost.DiskFloor
 	repair map[string]bool
 	ended  map[string]error
 
@@ -84,7 +86,7 @@ type storeService struct {
 }
 
 func (s *Server) openStore(ctx context.Context) {
-	ss := &storeService{s: s, kick: make(chan struct{}, 1), works: map[string]pluginhost.StoreWork{}, adopt: map[string]pluginhost.Adoption{},
+	ss := &storeService{s: s, kick: make(chan struct{}, 1), works: map[string]pluginhost.StoreWork{}, adopt: map[string]pluginhost.Adoption{}, floor: map[string]pluginhost.DiskFloor{},
 		repair: map[string]bool{}, ended: map[string]error{}, linked: map[string]bool{}}
 	ss.ctx, ss.cancel = context.WithCancel(ctx)
 	s.store = ss
@@ -218,6 +220,9 @@ func (ss *storeService) startPendingLocked(pending []Pending) {
 		if p.Adopt != nil {
 			ss.adopt[p.Entry] = *p.Adopt
 		}
+		if p.DiskFloor != nil {
+			ss.floor[p.Entry] = *p.DiskFloor
+		}
 		logsink.Info("machine.decision", "the plugin store resumes %s, pending since %s", p.Entry, p.Since)
 		ss.acq.Want(pluginhost.WorkMaterial(ss.w.Dir, p.Work))
 	}
@@ -260,6 +265,7 @@ func (ss *storeService) attempt(ctx context.Context, m pluginhost.Material, fetc
 	ss.mu.Lock()
 	w := ss.w
 	adopt := ss.adoptionLocked(work.Entry)
+	floor := ss.floor[work.Entry]
 	repair := ss.repair[work.Entry]
 
 	var others []pluginhost.StoreWork
@@ -272,7 +278,7 @@ func (ss *storeService) attempt(ctx context.Context, m pluginhost.Material, fetc
 	if w == nil {
 		return &pluginhost.MaterialWait{Cause: "the plugin store cannot be written", After: time.Minute}
 	}
-	if err := pluginhost.StoreRoom(w.Dir, work, others, ss.s.opts.store.freeDisk); err != nil {
+	if err := pluginhost.StoreRoom(w.Dir, work, others, ss.s.opts.store.freeDisk, floor); err != nil {
 		return err
 	}
 	logf := func(format string, args ...any) { logsink.Info("machine.decision", format, args...) }
@@ -308,6 +314,7 @@ func (ss *storeService) published(entry string) {
 	}
 	delete(ss.works, entry)
 	delete(ss.adopt, entry)
+	delete(ss.floor, entry)
 	delete(ss.ended, entry)
 	if err := ss.clearPending(entry); err != nil {
 		logsink.Warn("machine.error", "the plugin store's %s is published and still recorded pending: %v", entry, err)
@@ -448,6 +455,12 @@ func (ss *storeService) need(l *link, p NeedParams) (NeedResult, *Refusal) {
 	}
 	var plans []plan
 	var pending []Pending
+
+	var asked pluginhost.DiskFloor
+	if p.DiskFloor != nil {
+		asked = *p.DiskFloor
+	}
+	refloor := map[string]bool{}
 	for _, w := range p.Works {
 		pl := plan{entry: w.Entry, state: NeedPresent}
 		damaged := slices.Contains(p.Damaged, w.Entry)
@@ -466,10 +479,13 @@ func (ss *storeService) need(l *link, p NeedParams) (NeedResult, *Refusal) {
 			if has && !ready && !p.Retry && !damaged && sameWork(running, merged) {
 
 				pl.state, pl.cause = ss.jobState(w.Entry, merged)
+				if ss.floor[w.Entry] != asked {
+					refloor[w.Entry] = true
+				}
 				break
 			}
 			a := unionAdoption(ss.adopt[w.Entry], adopt)
-			pending = append(pending, Pending{Entry: w.Entry, Since: now, Work: merged, Adopt: &a})
+			pending = append(pending, Pending{Entry: w.Entry, Since: now, Work: merged, Adopt: &a, DiskFloor: p.DiskFloor})
 			pl.state, pl.want, pl.adopt, pl.damaged, pl.retry = NeedPending, &merged, a, damaged, parked || p.Retry
 		}
 		plans = append(plans, pl)
@@ -489,6 +505,11 @@ func (ss *storeService) need(l *link, p NeedParams) (NeedResult, *Refusal) {
 			st.Pending = slices.DeleteFunc(st.Pending, func(o Pending) bool { return o.Entry == pe.Entry })
 			st.Pending = append(st.Pending, pe)
 		}
+		for i := range st.Pending {
+			if refloor[st.Pending[i].Entry] {
+				st.Pending[i].DiskFloor = p.DiskFloor
+			}
+		}
 		return nil
 	})
 	if errors.Is(err, errForgotten) {
@@ -496,6 +517,13 @@ func (ss *storeService) need(l *link, p NeedParams) (NeedResult, *Refusal) {
 	}
 	if err != nil {
 		return NeedResult{}, &Refusal{Reason: ReasonNotRecorded, Message: "the need could not be recorded: " + err.Error()}
+	}
+	for e := range refloor {
+		if p.DiskFloor != nil {
+			ss.floor[e] = *p.DiskFloor
+		} else {
+			delete(ss.floor, e)
+		}
 	}
 	res := NeedResult{Store: ss.w.Dir, State: NeedPresent}
 
@@ -511,6 +539,11 @@ func (ss *storeService) need(l *link, p NeedParams) (NeedResult, *Refusal) {
 
 			delete(ss.ended, pl.entry)
 			ss.works[pl.entry], ss.adopt[pl.entry] = *pl.want, pl.adopt
+			if p.DiskFloor != nil {
+				ss.floor[pl.entry] = *p.DiskFloor
+			} else {
+				delete(ss.floor, pl.entry)
+			}
 			if pl.damaged {
 				ss.repair[pl.entry] = true
 			}
@@ -569,6 +602,8 @@ func endedState(cause error) string {
 	return NeedEnded
 }
 
+const maxDiskFloorCapBytes = int64(1) << 40
+
 func checkNeed(p NeedParams) *Refusal {
 	bad := func(format string, args ...any) *Refusal {
 		return &Refusal{Reason: ReasonBadRequest, Message: "a need " + fmt.Sprintf(format, args...)}
@@ -580,6 +615,9 @@ func checkNeed(p NeedParams) *Refusal {
 		return bad("names %d entries; one need names 1 to %d", len(p.Works), maxNeedWorks)
 	case len(p.Adopt.Stores) > 0:
 		return bad("names stores to adopt from; which stores the writer adopts from is the service's own")
+	case p.DiskFloor != nil && (p.DiskFloor.Percent < 0 || p.DiskFloor.Percent > 100 || p.DiskFloor.CapBytes < 0 || p.DiskFloor.CapBytes > maxDiskFloorCapBytes):
+
+		return bad("names a disk floor of %d%% capped at %d bytes; the share is 0 to 100 and the cap 0 to %d bytes", p.DiskFloor.Percent, p.DiskFloor.CapBytes, maxDiskFloorCapBytes)
 	}
 	seen := map[string]bool{}
 	for _, w := range p.Works {
@@ -686,6 +724,7 @@ func (ss *storeService) letGoLocked(f func(*State)) error {
 		ss.acq.Forget(e)
 		delete(ss.works, e)
 		delete(ss.adopt, e)
+		delete(ss.floor, e)
 		delete(ss.repair, e)
 		delete(ss.ended, e)
 		logsink.Info("machine.decision", "the plugin store's %s is referred to by no slot now; its acquisition stops", e)

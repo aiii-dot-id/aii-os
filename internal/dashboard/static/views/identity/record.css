@@ -32,7 +32,7 @@
 .record__half .ledger-payload { margin:0; padding:var(--s-3); border:1px solid var(--line); border-radius:var(--r-control); background:var(--surface); color:var(--text); font-family:var(--font-code); font-size:var(--t-xs); line-height:var(--t-xs-lh); }
 .record__half .ledger-acts, .record__half .ledger-note { font-family:var(--font-page); font-size:var(--t-xs); line-height:var(--t-xs-lh); color:var(--text-2); }
 .record__older { align-self:flex-start; }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .record__filters { display:grid; grid-template-columns:max-content minmax(0, 1fr); }
   .record__filters > .c-filter, .record__filters > .c-filter__dates:not([hidden]), .record__filters > .c-filter__dates > .c-filter { display:grid; grid-template-columns:subgrid; grid-column:1 / -1; row-gap:var(--s-2); }
   .record__search, .record__witnessed { grid-column:1 / -1; }

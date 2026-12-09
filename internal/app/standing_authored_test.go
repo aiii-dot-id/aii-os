@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aiii-dot-id/aii-os/internal/conversation"
 )
 
 // backdateStanding sets the stored authoring time, as an old row has it.
@@ -68,20 +66,24 @@ func TestADatedStandingStateHoldsStillBetweenTurns(t *testing.T) {
 	if first[0].Content != second[0].Content {
 		t.Fatal("the system message moved between two turns with nothing re-authored")
 	}
-	ring4 := func(msgs []wireMessage) string {
+	ring4 := func(msgs []wireMessage, question string) string {
 		last := msgs[len(msgs)-1].Content
-		at := strings.Index(last, conversation.TurnOpen+"\n# What Is Right in Front of You")
+		inside, errMsg := extractTurnBlock("standing state", last, question)
+		if errMsg != "" {
+			t.Fatalf("%s", errMsg)
+		}
+		at := strings.Index(inside, "\n# What Is Right in Front of You")
 		if at < 0 {
 			t.Fatalf("no working state in the block: %q", last)
 		}
-		block := last[at:]
+		block := inside[at:]
 		end := strings.Index(block, "waiting on the review")
 		if end < 0 {
 			t.Fatalf("the standing state is not in the block: %q", block)
 		}
 		return block[:end+len("waiting on the review")]
 	}
-	a, b := ring4(first), ring4(second)
+	a, b := ring4(first, "first question"), ring4(second, "second question")
 	if a != b {
 		t.Fatalf("the working state moved between turns:\n%q\n%q", a, b)
 	}

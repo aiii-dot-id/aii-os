@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/identity"
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
+	"github.com/aiii-dot-id/aii-os/internal/untrusted"
 )
 
 const PromptToolDefinitionCeiling = 32
@@ -116,37 +118,36 @@ func readOnlyShellCommand(command string) bool {
 	}
 }
 
+func quotedLines(values []string) string {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = untrusted.Quote(v)
+	}
+	return strings.Join(quoted, "\n")
+}
+
+func conflictingKeysRefused(conflicts []string, name, args string) conversation.Observation {
+	logsink.Warn("tool.refusal", "conflicting argument keys %v in %s call — REFUSED, nothing executed (raw %.200q)", conflicts, name, args)
+	said := "Error: argument key(s) appear more than once in this call with DIFFERENT values — the emission was corrupted and NOTHING was executed. Go decodes the LAST copy; in the field scan the last copy was the drifted one and the first copy was intact. Do not treat any earlier result from this call as a fact about the world. Reissue the call once, with each key appearing exactly once."
+	return conversation.Observation{Text: said + "\n" + quotedLines(conflicts), HostNote: said, Foreign: "repeated argument keys of your call, quoted, one to a line", Failed: true, Refused: true}
+}
+
+func keptApart(obs *conversation.Observation, err error) {
+	var kept *identity.Apart
+	if errors.As(err, &kept) && len(kept.Values) > 0 {
+		obs.HostNote, obs.Text, obs.Foreign = obs.Text, obs.Text+"\n"+quotedLines(kept.Values), kept.Source
+	}
+}
+
 func (a *App) executeSeated(ctx context.Context, tc llm.ToolCall, seat callSeat) (obs conversation.Observation) {
 	defer func() {
 		if obs.WorkSession == "" && obs.SessionReason == "" {
 			obs.WorkSession, obs.SessionReason = seat.session, seat.reason
 		}
 	}()
-	var args map[string]any
-	if tc.Function.Arguments != "" {
-		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-
-			logsink.Warn("tool.refusal", "malformed tool arguments for %s: %v (raw %.160q)", tc.Function.Name, err, tc.Function.Arguments)
-			if a.toolReg != nil {
-				a.toolReg.CountMalformed()
-			}
-			return conversation.Observation{Text: fmt.Sprintf("Error: malformed tool arguments for %s: %v — reissue the call with valid JSON arguments", tc.Function.Name, err), Failed: true}
-		}
-
-		if dups := tools.DuplicateArgKeys(tc.Function.Arguments); len(dups) > 0 {
-			if a.toolReg != nil {
-				a.toolReg.CountDuplicateArgKeys()
-			}
-			if conflicts := tools.ConflictingArgKeys(tc.Function.Arguments); len(conflicts) > 0 {
-				logsink.Warn("tool.refusal", "conflicting argument keys %v in %s call — REFUSED, nothing executed (raw %.200q)", conflicts, tc.Function.Name, tc.Function.Arguments)
-				return conversation.Observation{Text: fmt.Sprintf("Error: argument key(s) %v appear more than once in this %s call with DIFFERENT values — the emission was corrupted and NOTHING was executed. Go decodes the LAST copy; in the field scan the last copy was the drifted one and the first copy was intact. Do not treat any earlier result from this call as a fact about the world. Reissue the call once, with each key appearing exactly once.", conflicts, tc.Function.Name), Failed: true}
-			}
-			logsink.Info("tool.decision", "duplicate argument keys %v in %s call — copies agree, dispatching normally (raw %.200q)", dups, tc.Function.Name, tc.Function.Arguments)
-		}
-	}
-
-	if args == nil {
-		args = map[string]any{}
+	args, failure := a.decodeToolArguments(tc)
+	if failure != nil {
+		return *failure
 	}
 
 	call, inner, routed, err := callRoute(a.toolReg, tc, args)
@@ -209,15 +210,26 @@ func (a *App) executeSeated(ctx context.Context, tc llm.ToolCall, seat callSeat)
 		if name == "work" {
 			ctx = context.WithValue(ctx, identity.StartedSession{}, &started)
 		}
-		result, err := a.engine.ExecuteAction(ctx, "verb", name, args)
+		if name == "note" && !routed && tc.Function.Arguments != "" {
+			if _, hasTurn := args["source_turn"]; hasTurn {
+				var raw map[string]json.RawMessage
+				if json.Unmarshal([]byte(tc.Function.Arguments), &raw) == nil {
+					if b := bytes.TrimSpace(raw["source_turn"]); len(b) > 0 && (b[0] == '-' || (b[0] >= '0' && b[0] <= '9')) {
+						args["source_turn"] = json.Number(b)
+					}
+				}
+			}
+		}
+		result, ledgerSeq, err := a.executeIdentityVerb(ctx, name, args)
 		if err != nil {
-			obs := conversation.Observation{Text: fmt.Sprintf("Error: %v", err), Failed: true, ReasonCode: identity.ReasonCode(name, args, err)}
+			obs := conversation.Observation{Text: fmt.Sprintf("Error: %v", err), Failed: true, ReasonCode: identity.ReasonCode(name, args, err), LedgerSeq: ledgerSeq}
 
 			var rejection *identity.Rejection
 			var refusal interface{ RefusedBeforeEffect() bool }
-			if errors.As(err, &rejection) || errors.As(err, &refusal) && refusal.RefusedBeforeEffect() {
+			if errors.As(err, &rejection) || errors.As(err, &refusal) && refusal.RefusedBeforeEffect() || errors.Is(err, store.ErrRefused) {
 				obs.Refused = true
 			}
+			keptApart(&obs, err)
 			var size *identity.WorkStatusSizeError
 			if errors.As(err, &size) {
 				obs.Refused, obs.ReasonCode = true, "status.size"
@@ -275,7 +287,7 @@ func (a *App) executeSeated(ctx context.Context, tc llm.ToolCall, seat callSeat)
 		}
 		countExecuted()
 
-		obs := conversation.Observation{Text: result}
+		obs := conversation.Observation{Text: result, LedgerSeq: ledgerSeq}
 		if name == "recall" {
 			obs.HostNote = identity.RecallHostNote(args)
 		}
@@ -302,7 +314,42 @@ func (a *App) executeSeated(ctx context.Context, tc llm.ToolCall, seat callSeat)
 
 		text += a.callCard(name)
 	}
-	return conversation.Observation{Text: text, Image: picture, Failed: result.Failed(), Refused: result.Refused, Truncated: result.Truncated, DurationMS: &elapsed, ExitStatus: result.ExitStatus, WorkSession: seat.session, SessionReason: seat.reason, ReasonCode: result.ReasonCode}
+	return withForeignPart(conversation.Observation{Text: text, Image: picture, Failed: result.Failed(), Refused: result.Refused, Truncated: result.Truncated, DurationMS: &elapsed, ExitStatus: result.ExitStatus, WorkSession: seat.session, SessionReason: seat.reason, ReasonCode: result.ReasonCode}, name, args, result)
+}
+
+func withForeignPart(obs conversation.Observation, name string, args map[string]any, result tools.Result) conversation.Observation {
+	if result.Error != "" {
+		if result.Foreign != "" && result.Output != "" {
+			obs.HostNote, obs.Text, obs.Foreign = obs.Text, obs.Text+"\n"+result.Output, result.Foreign
+		}
+		return obs
+	}
+	switch name {
+	case "read":
+		path, _ := args["file_path"].(string)
+		obs.Foreign = "file " + path
+	case "shell":
+		obs.Foreign = "output of the command"
+	case "grep":
+		obs.Foreign = pathSource("grep under ", "grep results", args["path"])
+	case "ls":
+		obs.Foreign = pathSource("listing of ", "directory listing", args["path"])
+	default:
+		return obs
+	}
+	if strings.HasSuffix(result.Output, result.Trailer) {
+		if body := result.Output[:len(result.Output)-len(result.Trailer)]; strings.HasPrefix(obs.Text, body) {
+			obs.Trailer = obs.Text[len(body):]
+		}
+	}
+	return obs
+}
+
+func pathSource(prefix, fallback string, v any) string {
+	if path, _ := v.(string); path != "" {
+		return prefix + path
+	}
+	return fallback
 }
 
 const (
@@ -503,4 +550,52 @@ func pluginFailureCode(err error) string {
 		return ReasonPluginResponseContract
 	}
 	return ReasonPluginFault
+}
+
+func jsonFault(err error) string {
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return fmt.Sprintf("not valid JSON at byte %d", se.Offset)
+	}
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) {
+		return "not a JSON object of arguments"
+	}
+	return "not valid JSON"
+}
+
+func (a *App) decodeToolArguments(tc llm.ToolCall) (map[string]any, *conversation.Observation) {
+	var args map[string]any
+	if tc.Function.Arguments != "" {
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+
+			logsink.Warn("tool.refusal", "malformed tool arguments for %s: %v (raw %.160q)", tc.Function.Name, err, tc.Function.Arguments)
+			if a.toolReg != nil {
+				a.toolReg.CountMalformed()
+			}
+			return nil, &conversation.Observation{Text: "Error: malformed tool arguments: " + jsonFault(err) + " — reissue the call with valid JSON arguments", Failed: true}
+		}
+
+		if dups := tools.DuplicateArgKeys(tc.Function.Arguments); len(dups) > 0 {
+			if a.toolReg != nil {
+				a.toolReg.CountDuplicateArgKeys()
+			}
+			if conflicts := tools.ConflictingArgKeys(tc.Function.Arguments); len(conflicts) > 0 {
+				obs := conflictingKeysRefused(conflicts, tc.Function.Name, tc.Function.Arguments)
+				return nil, &obs
+			}
+			logsink.Info("tool.decision", "duplicate argument keys %v in %s call — copies agree, dispatching normally (raw %.200q)", dups, tc.Function.Name, tc.Function.Arguments)
+		}
+	}
+
+	if args == nil {
+		args = map[string]any{}
+	}
+	return args, nil
+}
+
+func (a *App) executeIdentityVerb(ctx context.Context, name string, args map[string]any) (string, uint64, error) {
+	ctx, writtenLedger := identity.WithWrittenLedgerSeq(ctx)
+	result, err := a.engine.ExecuteAction(ctx, "verb", name, args)
+	return result, writtenLedger.Seq(), err
 }

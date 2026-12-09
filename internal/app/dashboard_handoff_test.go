@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
+	"github.com/aiii-dot-id/aii-os/internal/testnet"
 )
 
 func TestDashboardHandoffUsesTheServingListenerNotFutureConfig(t *testing.T) {
@@ -38,7 +39,7 @@ func TestDashboardHandoffUsesTheServingListenerNotFutureConfig(t *testing.T) {
 				if secure {
 					dir = t.TempDir()
 				}
-				if _, err := a.dashboard.Start(dir); err != nil {
+				if _, err := a.dashboard.StartWithListen(dir, new(testnet.Dashboard).Listen); err != nil {
 					t.Fatal(err)
 				}
 				a.dashboard.SetOrigin("https://public.example.invalid")
@@ -99,44 +100,8 @@ func assertHandoffResponds(t *testing.T, a *App, secure bool) {
 	}
 }
 
-// bindableIPv4 is an IPv4 address of this host that a listener can bind:
-// on an interface that is up and running, and proved by binding it, or ""
-// when there is none. The host's address list is not that — Windows lists
-// a disconnected adapter's 169.254 address too, and binding it fails with
-// "The requested address is not valid in its context".
-func bindableIPv4(t *testing.T) string {
-	t.Helper()
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ifi := range ifaces {
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagRunning == 0 || ifi.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := ifi.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			n, ok := a.(*net.IPNet)
-			if !ok || n.IP.To4() == nil || n.IP.IsLoopback() {
-				continue
-			}
-			if ln, err := net.Listen("tcp", net.JoinHostPort(n.IP.String(), "0")); err == nil {
-				ln.Close()
-				return n.IP.String()
-			}
-		}
-	}
-	return ""
-}
-
 func TestDashboardHandoffUsesExistingPlainNetworkCompanion(t *testing.T) {
-	host := bindableIPv4(t)
-	if host == "" {
-		t.Skip("no IPv4 network interface for the companion-listener probe")
-	}
+	host := testnet.NetworkHost
 	cfg := defaultConfig()
 	cfg.Dashboard.Host = host
 	cfg.Dashboard.Port = 0
@@ -144,7 +109,7 @@ func TestDashboardHandoffUsesExistingPlainNetworkCompanion(t *testing.T) {
 	a := New(cfg)
 	defer stopApp(t, a)
 	a.dashboard = dashboard.New(host, 0, &dashboard.WSHandler{})
-	if _, err := a.dashboard.Start(t.TempDir()); err != nil {
+	if _, err := a.dashboard.StartWithListen(t.TempDir(), new(testnet.Dashboard).Listen); err != nil {
 		t.Fatal(err)
 	}
 	want := "http://" + net.JoinHostPort("127.0.0.1", a.dashboard.BoundPort()) + "/"

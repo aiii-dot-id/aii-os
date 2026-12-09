@@ -31,7 +31,8 @@ func stage(path string, data []byte, perm os.FileMode) (tmp string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("create temporary file: %w", err)
 	}
-	tmp = f.Name()
+
+	created := f.Name()
 	closed := false
 	defer func() {
 		if err == nil {
@@ -40,7 +41,7 @@ func stage(path string, data []byte, perm os.FileMode) (tmp string, err error) {
 		if !closed {
 			f.Close()
 		}
-		err = unstage(tmp, err)
+		err = unstage(created, err)
 	}()
 	if perm&0o077 == 0 {
 		if err := fileperm.RestrictToOwner(f); err != nil {
@@ -53,22 +54,32 @@ func stage(path string, data []byte, perm os.FileMode) (tmp string, err error) {
 	if _, err := f.Write(data); err != nil {
 		return "", fmt.Errorf("write temporary file: %w", err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := syncStaged(f); err != nil {
 		return "", fmt.Errorf("sync temporary file: %w", err)
 	}
 	closed = true
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("close temporary file: %w", err)
 	}
-	return tmp, nil
+	return created, nil
 }
+
+var syncStaged = (*os.File).Sync
+
+type LeftoverError struct {
+	Path string
+	Err  error
+}
+
+func (e *LeftoverError) Error() string { return "remove temporary file: " + e.Err.Error() }
+func (e *LeftoverError) Unwrap() error { return e.Err }
 
 func unstage(tmp string, err error) error {
 	if err == nil {
 		return nil
 	}
 	if rerr := os.Remove(tmp); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-		return errors.Join(err, fmt.Errorf("remove temporary file: %w", rerr))
+		return errors.Join(err, &LeftoverError{Path: tmp, Err: rerr})
 	}
 	return err
 }

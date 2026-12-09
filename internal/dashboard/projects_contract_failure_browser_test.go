@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -35,11 +33,17 @@ function fresh() {
   S.workspace = null; S.workspaceFor = '';
 }
 
+// author writes the four fields as a person does: each change comes with the
+// event a person's typing or choosing fires. The page holds an edit by those
+// events (dom.js marks the field; the editor's oninput and onchange keep the
+// draft), not by where focus is, so a value written with no event is not an
+// edit and a redraw may put the stored one back.
 function author(o, a, c, p) {
-  document.getElementById('ct-outcome').value = o;
-  document.getElementById('ct-accept').value = a;
-  document.getElementById('ct-constr').value = c;
-  document.getElementById('ct-parent').value = p;
+  for (const [id, v, ev] of [['ct-outcome', o, 'input'], ['ct-accept', a, 'input'], ['ct-constr', c, 'input'], ['ct-parent', p, 'change']]) {
+    const el = document.getElementById(id);
+    el.value = v;
+    el.dispatchEvent(new Event(ev, { bubbles: true }));
+  }
 }
 
 run(() => {

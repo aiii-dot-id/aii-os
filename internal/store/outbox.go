@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/aiii-dot-id/aii-os/internal/ledger"
 )
 
 func (s *Store) OnOutboxWrite(fn func()) {
@@ -347,7 +349,14 @@ type Restore struct {
 	SourceAt time.Time `json:"source_at,omitzero"`
 
 	Unsigned bool `json:"unsigned,omitempty"`
+
+	ThroughSeq  uint64 `json:"through_seq,omitempty"`
+	ThroughHash string `json:"through_hash,omitempty"`
+
+	WitnessAnswered bool `json:"witness_answered,omitempty"`
 }
+
+func (r Restore) AsksTheWitness() bool { return r.ThroughSeq > 0 && !r.WitnessAnswered }
 
 func (r Restore) BroughtBack(createdMs int64) bool { return createdMs <= r.broughtBackUntil() }
 
@@ -399,6 +408,36 @@ func (s *Store) SettleRestore(r Restore, answer string) (int, error) {
 	}
 	changed = n > 0
 	return int(n), nil
+}
+
+func (s *Store) RestoreWitnessAnswered(at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.w().Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var was string
+	if err := tx.QueryRow(`SELECT value FROM runtime_meta WHERE key = ?`, RestoreKey).Scan(&was); err != nil {
+		return err
+	}
+	var r Restore
+	if err := json.Unmarshal([]byte(was), &r); err != nil {
+		return fmt.Errorf("the recorded restore does not read: %w", err)
+	}
+	if !r.At.Equal(at) || r.WitnessAnswered {
+		return nil
+	}
+	r.WitnessAnswered = true
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if err := setRuntimeMeta(tx, RestoreKey, string(raw)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) LastRestore() (Restore, bool, error) {
@@ -533,4 +572,35 @@ func (s *Store) LastTurnAtMs(role string) (int64, error) {
 		return t.UnixMilli(), nil
 	}
 	return 0, nil
+}
+
+type RestoreAssertion struct {
+	RestoreID, SetAside, SetAsideAt, Identity, SourceName string
+	RestoredTo, WasThrough                                uint64
+	Witnessed                                             int64
+	SettledAt                                             string
+}
+
+func (s *Store) RestoreAssertions() ([]RestoreAssertion, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT COALESCE(json_extract(payload, '$.restore.restore_id'), ''),
+		COALESCE(json_extract(payload, '$.restore.set_aside'), ''), COALESCE(json_extract(payload, '$.restore.set_aside_at'), ''),
+		COALESCE(json_extract(payload, '$.restore.identity'), ''), COALESCE(json_extract(payload, '$.restore.source_name'), ''),
+		COALESCE(json_extract(payload, '$.restore.restored_to'), 0), COALESCE(json_extract(payload, '$.restore.was_through'), 0),
+		COALESCE(json_extract(payload, '$.restore.witnessed'), -1), COALESCE(json_extract(payload, '$.restore.settled_at'), '')
+		FROM ledger WHERE type = ? AND json_type(payload, '$.restore') = 'object' ORDER BY seq`, string(ledger.EventExperienceCreate))
+	if err != nil {
+		return nil, fmt.Errorf("read the record's restore assertions: %w", err)
+	}
+	defer rows.Close()
+	var out []RestoreAssertion
+	for rows.Next() {
+		var a RestoreAssertion
+		if err := rows.Scan(&a.RestoreID, &a.SetAside, &a.SetAsideAt, &a.Identity, &a.SourceName, &a.RestoredTo, &a.WasThrough, &a.Witnessed, &a.SettledAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }

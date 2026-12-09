@@ -45,7 +45,13 @@ type Server struct {
 	wsMu    sync.Mutex
 	wsConns map[carrier]*wsClient
 
+	voiceNotices voiceNotices
+
+	voiceForgotten func([]string)
+
 	configMu sync.Mutex
+
+	continuityMu sync.Mutex
 
 	interactionSignal chan struct{}
 	interactionDone   chan struct{}
@@ -87,7 +93,9 @@ type Server struct {
 	strangerBodyWait time.Duration
 
 	wsAdmitHook func()
-	sweepEvery  time.Duration
+
+	configSendHook func(reqID string)
+	sweepEvery     time.Duration
 
 	rangeCap int
 
@@ -102,6 +110,8 @@ type Server struct {
 
 	voiceMu   sync.Mutex
 	voiceBusy bool
+
+	genesisInFlight atomic.Bool
 
 	port   int
 	addr   string
@@ -136,14 +146,27 @@ type Server struct {
 
 	machineAddrs func() ([]net.Addr, error)
 
-	accessCodeSpent func()
-	hostsMu         sync.RWMutex
-	allowedHosts    map[string]bool
-	host            string
-	boundAddr       string
-	tls             bool
-	anyHostPort     string
-	webhook         func(w http.ResponseWriter, r *http.Request, pluginID, hookPath string)
+	accessCodeSpent       func()
+	hostsMu               sync.RWMutex
+	allowedHosts          map[string]bool
+	host                  string
+	boundAddr             string
+	pendingAddr           string
+	pendingErr            string
+	wasPending            bool
+	onNetBound            func(boundAddr string)
+	netBoundFired         bool
+	pendingClosing        bool
+	pendingBroadcastHeld  bool
+	pendingBroadcastDirty bool
+	pendingCancel         context.CancelFunc
+	pendingWG             sync.WaitGroup
+	listenFn              func(network, address string) (net.Listener, error)
+	listenCtxFn           func(ctx context.Context, network, address string) (net.Listener, error)
+	bindRetryEvery        time.Duration
+	tls                   bool
+	anyHostPort           string
+	webhook               func(w http.ResponseWriter, r *http.Request, pluginID, hookPath string)
 
 	origin string
 
@@ -234,8 +257,6 @@ func (s *Server) routes() []route {
 		{"GET /speech/say/{id}", reachMinted, s.handleSpeechPlay},
 		{"GET /speech/heard", reachPage, s.handleSpeechHeard},
 
-		{"POST /database/export", reachBrowser, s.handleDatabaseExport},
-
 		{"POST /backups/download", reachBrowser, s.handleSnapshotDownload},
 
 		{"GET /overlay/replacements", reachPage, s.handleOverlayReplacements},
@@ -259,6 +280,7 @@ func (s *Server) routes() []route {
 
 		{"GET /interaction/detail", reachPage, s.serveInteractionDetail},
 		{"GET /interaction/thinking", reachPage, s.serveInteractionThinking},
+		{"GET /interaction/turn-spend", reachPage, s.serveReceiptSpend},
 
 		{"GET /record", reachPage, s.serveRecord},
 		{"GET /record/payload", reachPage, s.serveRecordPayload},
@@ -366,6 +388,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.jobsMu.Lock()
 	s.jobsStopping = true
 	s.jobsMu.Unlock()
+	s.hostsMu.Lock()
+	s.pendingClosing = true
+	pendingCancel := s.pendingCancel
+	s.hostsMu.Unlock()
+	if pendingCancel != nil {
+		pendingCancel()
+	}
+	s.pendingWG.Wait()
 	s.mu.RLock()
 	pumpCancel, turnCancel := s.pumpCancel, s.turnCtxCancel
 	s.mu.RUnlock()
@@ -505,7 +535,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	socket.SetReadLimit(maxVoiceFrameBytes)
 
-	ctx := r.Context()
+	ctx, cancelConn := context.WithCancel(r.Context())
+	defer cancelConn()
 
 	if !s.admitHello(ctx, socket, admitted, r) {
 		return
@@ -539,11 +570,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	s.wsConns[conn] = cl
 	s.wsMu.Unlock()
 	s.jobsMu.Unlock()
-	defer func() {
-
-		s.dropVoiceSession(cl)
-		s.forgetConn(conn)
-	}()
+	defer func() { s.connectionGone(conn, cl) }()
 
 	s.sessionMu.Lock()
 	s.sessionConns++
@@ -559,7 +586,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		s.sendMsg(ctx, conn, ServerMessage{Type: "interaction_changed"})
 	}
 
-	s.carryOutbox(ctx, h, []carrier{conn}, false)
+	s.carryOutbox(ctx, h, []carrier{conn}, false, "")
+
+	s.replayOwedVoiceNotices(conn)
 
 	s.sendStatus(ctx, conn, h)
 
@@ -700,7 +729,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 				s.sendMsg(ctx, conn, s.steeringMessage(h))
 			case "outbox":
-				s.sendOutbox(ctx, conn, h)
+				s.sendOutbox(ctx, conn, h, msg.RequestID)
 			case "held_mail":
 				s.handleMailRepair(ctx, conn, h, msg)
 			case "messages":
@@ -708,21 +737,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			case "projects":
 				s.sendProjects(ctx, conn, h, msg.RequestID)
 			case "workspace":
-				s.sendWorkspace(ctx, conn, h, msg.Name)
+				s.sendWorkspace(ctx, conn, h, msg.Name, msg.RequestID)
 			case "sandbox":
 				s.sendSandbox(ctx, conn, h, msg.RequestID)
 			case "work":
-				s.queryWork(ctx, conn, h)
+				s.queryWork(ctx, conn, h, msg.RequestID)
 			case "tools":
-				s.queryTools(ctx, conn, h)
+				s.queryTools(ctx, conn, h, msg.RequestID)
 			case "recall":
 				s.queryRecall(ctx, conn, h, msg)
 			case "belief_trail":
 				s.queryBeliefTrail(ctx, conn, h, msg)
 			case "identity":
-				s.queryIdentity(ctx, conn, h)
+				s.queryIdentity(ctx, conn, h, msg.RequestID)
 			case "config":
-				s.queryConfig(ctx, conn, h)
+				s.queryConfig(ctx, conn, h, msg.RequestID)
 			case "asks":
 				s.queryAsks(ctx, conn, h)
 			case "providers":
@@ -732,7 +761,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			case "speech_lists":
 				s.querySpeechLists(ctx, conn, h, msg)
 			case "continuity":
-				s.queryContinuity(ctx, conn, h)
+				s.queryContinuity(ctx, conn, h, msg.RequestID)
 			case "logs":
 				s.queryLogs(ctx, conn, h, msg)
 			case "spend":
@@ -857,8 +886,11 @@ type wsClient struct {
 
 	origin string
 
-	vmu   sync.Mutex
-	voice *connVoice
+	vmu     sync.Mutex
+	voice   *connVoice
+	opening *voiceOpenAttempt
+
+	opened []string
 
 	viewing string
 }

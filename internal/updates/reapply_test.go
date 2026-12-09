@@ -22,15 +22,15 @@ import (
 
 func TestDataPathUpgradeWaitsForTheExistingBootCompletion(t *testing.T) {
 	dir := t.TempDir()
-	if err := RequireSettledBootUpdate(dir); err != nil {
+	if err := UnsettledBesideProgram(dir); err != nil {
 		t.Fatal(err)
 	}
 	previous := filepath.Join(dir, previousFile)
 	if err := os.WriteFile(previous, []byte("keep the recovery executable"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := RequireSettledBootUpdate(dir); !errors.Is(err, ErrBootRecoveryPending) {
-		t.Fatalf("data upgrade ran while rollback was armed: %v", err)
+	if err := UnsettledBesideProgram(dir); !errors.Is(err, ErrBootRecoveryPending) {
+		t.Fatalf("data upgrade ran before legacy files were retired: %v", err)
 	}
 	if b, err := os.ReadFile(previous); err != nil || string(b) != "keep the recovery executable" {
 		t.Fatalf("query changed recovery state: %q %v", b, err)
@@ -39,14 +39,14 @@ func TestDataPathUpgradeWaitsForTheExistingBootCompletion(t *testing.T) {
 		t.Fatalf("query manufactured boot success: %v", err)
 	}
 	WriteBootMarker(dir)
-	if err := RequireSettledBootUpdate(dir); err != nil {
+	if err := UnsettledBesideProgram(dir); err != nil {
 		t.Fatalf("healthy boot did not release upgrade: %v", err)
 	}
 	bad := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(bad, []byte("preserve"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := RequireSettledBootUpdate(bad); err == nil {
+	if err := UnsettledBesideProgram(bad); err == nil {
 		t.Fatal("inspection failure was treated as absence")
 	}
 }

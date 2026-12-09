@@ -26,6 +26,7 @@ func TestAShellRunSaysTheStatusItExitedWith(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			st := &ShellTool{timeout: c.ceiling, sandbox: t.TempDir()}
+			t.Cleanup(func() { _, _ = st.left.end(0) })
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
 			if c.stop {

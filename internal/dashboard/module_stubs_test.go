@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 // browserModuleStubs is the shared inert base for pages that boot the

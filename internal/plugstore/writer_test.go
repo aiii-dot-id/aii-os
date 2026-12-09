@@ -145,6 +145,9 @@ func TestAStoreOpenToOtherAccountsIsRefused(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if w, err := OpenWriter(dir); err == nil {
 		w.Close()
 		t.Fatal("a store open to other accounts was taken")

@@ -3,6 +3,7 @@ import { renderSettings } from './parts.js';
 import { configSaidHTML, savebarHTML, sendConfigChanges } from './save.js';
 import { S } from '../../state.js';
 import { esc, fill, loadingCard } from '../../util.js';
+import { markClean } from '../../dom.js';
 import { installedChannels, messagesHTML, requestMessages } from '../messages.js';
 import { mailRepairHTML } from '../mail-repair.js';
 import { noticeRouteDrawn } from '../expert.js';
@@ -37,27 +38,41 @@ export function openContactFor(channel, address) {
   document.querySelector('#settings-stack [data-contact-name]')?.focus();
 }
 
+const contactKey = (g, i) => JSON.stringify([g.name || '', (g.lines || []).map(l => [l.channel || '', l.address || ''])]) + (g.name || (g.lines && g.lines.length) ? '' : '#' + i);
+
 function rowHTML(g, i) {
+  const ck = contactKey(g, i);
   const channels = g.lines.map(l => l.channel).filter(Boolean);
   const wake = markOf(g, 'wake') === false ? named(W.doesNotWake) : named(W.mayWake);
   const bits = [capital(thenList(channels)), wake];
   if (markOf(g, 'operator') !== false) bits.push(W.noticesGoHere);
-  return '<li class="settings-people__row" data-contact-row="' + i + '"><div class="settings-people__row-words"><span><span class="settings-people__who">' + esc(g.name) + '</span>' +
+  return '<li class="settings-people__row" data-key="contact-row-' + esc(ck) + '" data-contact-row="' + i + '"><div class="settings-people__row-words"><span><span class="settings-people__who">' + esc(g.name) + '</span>' +
     (markOf(g, 'operator') !== false ? ' · ' + esc(W.you) : '') + '</span><span class="settings-people__hint">' + esc(bits.filter(Boolean).join(' · ')) + '</span></div>' +
-    '<button type="button" class="c-button c-button--secondary" data-contact-edit="' + i + '">' + esc(W.edit) + '</button></li>';
+    '<button type="button" class="c-button c-button--secondary" data-key="contact-edit-' + esc(ck) + '" data-contact-edit="' + i + '">' + esc(W.edit) + '</button></li>';
 }
+let nextLineID = 1;
+const lineIDs = new WeakMap();
+const lineID = l => {
+  let id = lineIDs.get(l);
+  if (!id) { id = 'cl-' + (nextLineID++); lineIDs.set(l, id); }
+  return id;
+};
+
 function editorHTML(g, i) {
-  const line = (l, n) => '<div class="settings-people__line" data-contact-line="' + n + '">' +
-    '<input class="settings-people__input" type="text" data-contact-field="channel" aria-label="' + esc(W.contactLines) + ': channel" placeholder="Channel" list="contact-channels" value="' + esc(l.channel) + '">' +
-    '<input class="settings-people__input" type="text" data-contact-field="address" aria-label="' + esc(W.contactLines) + ': address" placeholder="Address" value="' + esc(l.address) + '">' +
-    (n ? '<button type="button" class="c-button c-button--quiet" data-contact-up="' + n + '">' + esc(W.moveUp) + '</button>' : '') +
-    '<button type="button" class="c-button c-button--quiet" data-contact-remove-line="' + n + '" aria-label="' + esc(W.removeContact + ' ' + (l.channel || W.contactLines)) + '">' + esc(W.removeContact) + '</button></div>';
+  const line = (l, n) => {
+    const lid = lineID(l);
+    return '<div class="settings-people__line" data-key="' + lid + '" data-contact-line="' + n + '">' +
+      '<input class="settings-people__input" type="text" data-contact-field="channel" aria-label="' + esc(W.contactLines) + ': channel" placeholder="Channel" list="contact-channels" value="' + esc(l.channel) + '">' +
+      '<input class="settings-people__input" type="text" data-contact-field="address" aria-label="' + esc(W.contactLines) + ': address" placeholder="Address" value="' + esc(l.address) + '">' +
+      (n ? '<button type="button" class="c-button c-button--quiet" data-key="' + lid + '-up" data-contact-up="' + n + '">' + esc(W.moveUp) + '</button>' : '') +
+      '<button type="button" class="c-button c-button--quiet" data-key="' + lid + '-rm" data-contact-remove-line="' + n + '" aria-label="' + esc(W.removeContact + ' ' + (l.channel || W.contactLines)) + '">' + esc(W.removeContact) + '</button></div>';
+  };
   const mark = (key, label, hint) => {
     const m = markOf(g, key);
-    return '<label class="settings-people__check"><input type="checkbox" data-contact-field="' + key + '"' + (m === true ? ' checked' : '') + (m === null ? ' data-mixed' : '') + '><span class="settings-people__check-words"><span>' + esc(label) + '</span><span class="settings-people__hint">' + esc(hint) + '</span></span></label>';
+    return '<label class="settings-people__check"><input type="checkbox" data-authoritative data-contact-field="' + key + '"' + (m === true ? ' checked' : '') + (m === null ? ' data-mixed' : '') + '><span class="settings-people__check-words"><span>' + esc(label) + '</span><span class="settings-people__hint">' + esc(hint) + '</span></span></label>';
   };
   return '<div class="settings-people__editor" data-contact-editor="' + i + '">' +
-    '<label class="settings-people__field">' + esc(W.contactName) + '<input class="settings-people__input" type="text" data-contact-name value="' + esc(g.name) + '"></label>' +
+    '<label class="settings-people__field">' + esc(W.contactName) + '<input class="settings-people__input" type="text" name="contact-name" data-contact-name value="' + esc(g.name) + '"></label>' +
     '<div class="settings-people__field"><span>' + esc(W.contactLines) + '</span><span class="settings-people__hint">' + esc(W.contactLinesHint) + '</span>' + g.lines.map(line).join('') + '</div>' +
     '<div class="settings-people__acts"><button type="button" class="c-button c-button--quiet" data-contact-add-line>' + esc(W.addLine) + '</button></div>' +
     mark('operator', W.thisIsYou, W.thisIsYouHint) + mark('wake', named(W.canWake), W.canWakeHint) +
@@ -69,7 +84,7 @@ function contactsHTML(c) {
   return '<section class="settings-people__part" data-contacts aria-describedby="contacts-hint"><h3 class="settings-people__h3">' + esc(W.contacts) + '</h3>' +
     '<p class="settings-people__hint" id="contacts-hint">' + esc(named(W.contactsHint)) + '</p>' +
     '<datalist id="contact-channels">' + installedChannels().map(n => '<option value="' + esc(n) + '"></option>').join('') + '</datalist>' +
-    (groups.length ? '<ul class="settings-people__list">' + groups.map((g, i) => i === editing ? '<li>' + editorHTML(g, i) + '</li>' : rowHTML(g, i)).join('') + '</ul>'
+    (groups.length ? '<ul class="settings-people__list">' + groups.map((g, i) => i === editing ? '<li data-key="contact-editor">' + editorHTML(g, i) + '</li>' : rowHTML(g, i)).join('') + '</ul>'
       : '<p class="settings-people__hint" data-contacts-none>' + esc(say(W.contactsNone)) + '</p>') +
     '<div class="settings-people__acts"><button type="button" class="c-button c-button--quiet" data-contact-add>' + esc(W.addContact) + '</button></div>' +
     '<p class="settings-people__warn" data-contacts-draft' + (book ? '' : ' hidden') + '>' + esc(W.contactsDraft) + '</p>' +
@@ -80,14 +95,14 @@ export function wireContacts(st) {
   const card = st.querySelector('[data-contacts]');
   if (!card) return;
   const open = () => book && editing != null ? book[editing] : null;
-  card.querySelectorAll('[data-mixed]').forEach(b => { b.indeterminate = true; });
-  card.addEventListener('input', e => {
+  card.querySelectorAll('input[type="checkbox"][data-contact-field]').forEach(b => { b.indeterminate = b.hasAttribute('data-mixed'); });
+  card.oninput = e => {
     const g = open();
     if (!g) return;
     if (e.target.hasAttribute('data-contact-name')) g.name = e.target.value;
     const row = e.target.closest('[data-contact-line]');
     if (row && e.target.dataset.contactField) g.lines[Number(row.dataset.contactLine)][e.target.dataset.contactField] = e.target.value;
-  });
+  };
   card.querySelectorAll('input[type="checkbox"][data-contact-field]').forEach(box => {
     box.onchange = () => {
       const g = open(), key = box.dataset.contactField;
@@ -99,7 +114,7 @@ export function wireContacts(st) {
     };
   });
   const change = edit => () => { ensureBook(); edit(); renderSettings(); };
-  card.querySelectorAll('[data-contacts-cancel]').forEach(b => { b.onclick = () => { book = null; editing = null; renderSettings(); }; });
+  card.querySelectorAll('[data-contacts-cancel]').forEach(b => { b.onclick = () => { book = null; editing = null; markClean(card); renderSettings(); }; });
   card.querySelectorAll('[data-contact-edit]').forEach(b => { b.onclick = change(() => { editing = Number(b.dataset.contactEdit); }); });
   const add = card.querySelector('[data-contact-add]');
   if (add) add.onclick = () => { ensureBook().push({ name: '', lines: [contactLine({})] }); editing = book.length - 1; renderSettings(); card.ownerDocument.querySelector('#settings-stack [data-contact-name]')?.focus(); };
@@ -131,7 +146,7 @@ function noticesHTML() {
   return '<section class="settings-people__part" data-notice-route-card aria-describedby="notices-hint"><h3 class="settings-people__h3">' + esc(W.notices) + '</h3>' +
     '<label class="settings-people__switch"><span class="settings-people__switch-words"><span>' + esc(W.noticesSwitch) + '</span>' +
     '<span class="settings-people__hint" id="notices-hint" data-notice-lines>' + esc(lines.length ? fill(W.noticesHint, { lines: capital(thenList(channels)) }) : W.noticesNoLines) + '</span></span>' +
-    '<input class="settings-people__sw" type="checkbox" data-notice-route-switch' + (on ? ' checked' : '') + (busy ? ' disabled' : '') + '></label>' +
+    '<input class="settings-people__sw" type="checkbox" data-notice-route-switch data-authoritative' + (on ? ' checked' : '') + (busy ? ' disabled' : '') + '></label>' +
     '<p class="settings-people__warn" data-route-line data-announce' + (held ? '' : ' hidden') + '>' + (held ? esc(fill(W.noticesNothingNow, { reason: n?.held || 'no installed channel carries a line marked as you' })) : '') + '</p>' +
     '<p class="settings-people__bad" data-notice-said data-announce' + (saidNow ? '' : ' hidden') + '>' + esc(saidNow) + '</p></section>';
 }

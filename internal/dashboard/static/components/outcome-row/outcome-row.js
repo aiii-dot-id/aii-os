@@ -1,4 +1,5 @@
 import { h, fill } from '../../util.js';
+import { patchChildren } from '../../dom.js';
 import * as osNote from '../os-note/os-note.js';
 import W from '../../strings/chat.js';
 
@@ -71,7 +72,7 @@ export function fillLine(el, { actor = '', items = [], qualifications = [] } = {
   if (actor) parts.push(h('strong', { class: 'c-outcome-row__actor' }, actor));
   if (what) { if (parts.length) parts.push(sep()); parts.push(document.createTextNode(what)); }
   if (v.text) { if (parts.length) parts.push(sep()); parts.push(h('span', { class: 'c-outcome-row__verdict c-outcome-row__verdict--' + v.tone }, v.text)); }
-  el.replaceChildren(...parts);
+  patchChildren(el, ...parts);
 }
 
 export function fillNotes(el, items = [], href = '') {
@@ -79,7 +80,7 @@ export function fillNotes(el, items = [], href = '') {
   const sig = JSON.stringify([said, href]);
   if (el.dataset.notes === sig) return;
   el.dataset.notes = sig;
-  el.replaceChildren(...said.map(n => osNote.render(Object.assign({ live: false }, n))),
+  patchChildren(el, ...said.map(n => osNote.render(Object.assign({ live: false }, n))),
     ...(href ? [h('a', { class: 'c-outcome-row__receipt receipt-view', href }, W.viewReceipt)] : []));
 }
 
@@ -104,5 +105,5 @@ export function update(el, { actor = '', items = [], qualifications = [], receip
   if (!ok) el.open = true;
   fillLine(el.querySelector('.c-outcome-row__line'), { actor, items, qualifications });
   fillNotes(el.querySelector('.c-outcome-row__notes'), items, receipt || receiptHref(items));
-  el.querySelector('.c-outcome-row__steps').replaceChildren(...steps);
+  patchChildren(el.querySelector('.c-outcome-row__steps'), ...steps);
 }

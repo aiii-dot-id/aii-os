@@ -62,6 +62,12 @@ type attempt struct {
 	lease *Lease
 
 	committed bool
+
+	verified *Evidence
+	child    Running
+
+	done  chan struct{}
+	ended error
 }
 
 func (a *attempt) takeBack() {
@@ -118,6 +124,8 @@ type executor struct {
 	keptGen Generation
 
 	retiring []*Lease
+
+	retiringRuns map[*Lease]retiringRun
 
 	left []string
 
@@ -302,24 +310,50 @@ func (e *executor) shutdown() {
 const leavingRetry = 25 * time.Millisecond
 
 func (e *executor) retireLeaving(gen Generation, lease *Lease) {
-	bound := e.retireTimeout()
-	deadline := time.Now().Add(bound)
-	for {
-		ran, ret := retireOnce(bound, lease)
-		if !ran {
+
+	deadline := time.Now().Add(e.retireTimeout())
+	var last *Retirement
+	for tried := false; ; tried = true {
+		if tried && !time.Now().Before(deadline) {
+
+			if lease.Discharged() {
+				return
+			}
+			if last == nil {
+				e.mu.Lock()
+				e.left = append(e.left, fmt.Sprintf("%s: the host's leaving reached its bound while another release of its activation held its ledger", e.id))
+				e.mu.Unlock()
+				return
+			}
+			e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventRetired, Retirement: last, At: e.now()})
+			e.mu.Lock()
+			e.left = append(e.left, fmt.Sprintf("%s: %s", e.id, strings.Join(last.Residue, "; ")))
+			e.mu.Unlock()
 			return
+		}
+		ran, ret := retireOnce(time.Until(deadline), lease)
+		if !ran {
+
+			if lease.Discharged() {
+				return
+			}
+			last = nil
+			sleepWithin(deadline)
+			continue
 		}
 
-		if ret.Established || !ret.Busy || !time.Now().Before(deadline) {
+		if ret.Established || !ret.Busy {
 			e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventRetired, Retirement: &ret, At: e.now()})
-			if !ret.Established && ret.Busy {
-				e.mu.Lock()
-				e.left = append(e.left, fmt.Sprintf("%s: %s", e.id, strings.Join(ret.Residue, "; ")))
-				e.mu.Unlock()
-			}
 			return
 		}
-		time.Sleep(leavingRetry)
+		last = &ret
+		sleepWithin(deadline)
+	}
+}
+
+func sleepWithin(deadline time.Time) {
+	if d := min(leavingRetry, time.Until(deadline)); d > 0 {
+		time.Sleep(d)
 	}
 }
 
@@ -333,9 +367,18 @@ func (e *executor) retireNow(gen Generation, lease *Lease) {
 	if ran, ret := retireOnce(e.retireTimeout(), lease); ran {
 		e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventRetired, Retirement: &ret, At: e.now()})
 	}
+	if lease.Discharged() {
+		e.mu.Lock()
+		delete(e.retiringRuns, lease)
+		e.mu.Unlock()
+	}
 }
 
 func retireOnce(timeout time.Duration, lease *Lease) (ran bool, ret Retirement) {
+	return retireOnceWhile(timeout, lease, nil)
+}
+
+func retireOnceWhile(timeout time.Duration, lease *Lease, still func() bool) (ran bool, ret Retirement) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var err error
@@ -345,7 +388,7 @@ func retireOnce(timeout time.Duration, lease *Lease) (ran bool, ret Retirement) 
 				ran, err = true, fmt.Errorf("cleanup panicked: %v", r)
 			}
 		}()
-		ran, err = lease.TryReleaseContext(ctx)
+		ran, err = lease.TryReleaseWhile(ctx, still)
 	}()
 	if !ran {
 		return false, Retirement{}
@@ -389,7 +432,7 @@ func (e *executor) run(parent context.Context, c *command) {
 	if c.lease == nil && (c.kind == cmdActivate || c.kind == cmdUpdate) {
 		c.lease = NewLease(gen)
 	}
-	att := &attempt{gen: gen, cancel: cancel, lease: c.lease}
+	att := &attempt{gen: gen, cancel: cancel, lease: c.lease, done: make(chan struct{})}
 	e.running = att
 	e.mu.Unlock()
 	defer func() {
@@ -397,6 +440,7 @@ func (e *executor) run(parent context.Context, c *command) {
 		e.running = nil
 		e.mu.Unlock()
 		cancel(nil)
+		close(att.done)
 	}()
 
 	defer func() {
@@ -412,6 +456,9 @@ func (e *executor) run(parent context.Context, c *command) {
 				e.mu.Lock()
 				if e.activeLease == lease {
 					e.active, e.activeGen, e.activeLease = nil, 0, nil
+				}
+				if ref.Cleanup != nil {
+					att.ended = ref.Cleanup
 				}
 				e.mu.Unlock()
 				e.keepRetiring(lease)
@@ -429,7 +476,7 @@ func (e *executor) run(parent context.Context, c *command) {
 	default:
 		beside := e.besideServing(att)
 		defer beside()
-		e.activate(ctx, gen, c, beside)
+		e.activate(ctx, gen, c, beside, att)
 	}
 }
 
@@ -466,6 +513,11 @@ func (e *executor) retirementPending() bool {
 		}
 	}
 	e.retiring = kept
+	for l := range e.retiringRuns {
+		if l.Discharged() {
+			delete(e.retiringRuns, l)
+		}
+	}
 	return len(e.retiring) > 0
 }
 
@@ -498,84 +550,14 @@ var errRetirementPending = errors.New("the previous release has not finished ret
 
 var errSuperseded = errors.New("superseded: what is wanted of this plugin changed while it was on its way up")
 
-func (e *executor) activate(ctx context.Context, gen Generation, c *command, beside func()) {
+func (e *executor) activate(ctx context.Context, gen Generation, c *command, beside func(), att *attempt) {
 	lease := c.lease
 	act := &Activation{Gen: gen, Role: RoleStarting, PluginID: e.id, Version: c.version,
 		Package: c.pkg, PackageHash: c.hash, ManifestHash: c.manifestHash, Started: e.now(), Lease: lease}
 	e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventStarted, Version: c.version, At: e.now()})
 
-	refuse := func(stage Stage, cause error) {
-
-		if ctx.Err() != nil && !errors.Is(cause, errStopFailed) {
-			stage, cause = StageCancelled, context.Cause(ctx)
-		}
-		if errors.Is(cause, errSuperseded) {
-			stage = StageCancelled
-		}
-
-		var unready Unready
-		if stage == StageStart && errors.As(cause, &unready) {
-			stage = StageReadiness
-		}
-		ref := NewRefusal(e.id, c.version, gen, stage, cause)
-		if stage == StageReadiness && unready != nil {
-			ref.Remedy = unready.Unready()
-		}
-		if errors.Is(cause, errRetirementPending) {
-			ref.Class = ClassTransient
-			ref.Remedy = "The previous release is still retiring; this one starts once it has."
-		}
-		var checks *ChecksFailedError
-		if errors.As(cause, &checks) {
-			ref.Remedy = checksFailedRemedy
-		}
-		var never *NeverAdmissibleError
-		if errors.As(cause, &never) {
-			ref.Class = ClassPermanent
-			ref.Remedy = never.Remedy
-		}
-
-		var bound PackageBound
-		if errors.As(cause, &bound) && bound.WaitsOnPackage() {
-			ref.Class, ref.WakeOn = ClassPermanent, []Input{InputPackage}
-			ref.Remedy = "The package's own files refuse it the same way on every attempt; install a corrected release."
-		}
-
-		var final Final
-		if errors.As(cause, &final) {
-			ref.Class, ref.WakeOn = ClassPermanent, []Input{InputPackage, InputConfig}
-			ref.Remedy = final.Final()
-			var network NetworkBound
-			if errors.As(cause, &network) && network.WaitsOnNetwork() {
-				ref.WakeOn = append(ref.WakeOn, InputNetwork)
-			}
-		}
-
-		rctx, rcancel := context.WithTimeout(context.Background(), e.retireTimeout())
-		if err := e.releaseGuarded(rctx, act.Lease); err != nil {
-			ref.Cleanup = err
-		}
-		rcancel()
-		e.keepRetiring(act.Lease)
-
-		if errors.Is(cause, errServingEnded) {
-			e.mu.Lock()
-			served := e.activeGen
-			e.mu.Unlock()
-			e.failedServing(served)
-		}
-		act.Refusal = ref
-		if act.Lease.Discharged() {
-			act.Role = RoleRefused
-		} else {
-			act.Retiring(ref)
-		}
-		e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventRefused, Version: c.version, Refusal: ref, Timings: copyTimings(act.Timings), Checks: act.Checks, At: e.now()})
-		c.settle("refused")
-	}
-
 	if e.retirementPending() {
-		refuse(StageAdmit, errRetirementPending)
+		e.refuseAttempt(ctx, gen, c, act, att, StageAdmit, errRetirementPending)
 		return
 	}
 
@@ -585,24 +567,128 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 		act.Took(st, now.Sub(stageStart))
 		stageStart = now
 	}
+	ev, admission, p, stage, err := e.prepareAndAdmit(ctx, gen, c, act, att, took)
+	if err != nil {
+		e.refuseAttempt(ctx, gen, c, act, att, stage, err)
+		return
+	}
+	running, stage, err := e.startAndValidate(ctx, p, ev, act, att, took)
+	if err != nil {
+		e.refuseAttempt(ctx, gen, c, act, att, stage, err)
+		return
+	}
+	beside()
+	if stage, err := e.commitRedirect(ctx, gen, c, act, ev, admission, running, took); err != nil {
+		e.refuseAttempt(ctx, gen, c, act, att, stage, err)
+	}
+}
+
+func (e *executor) refuseAttempt(ctx context.Context, gen Generation, c *command, act *Activation, att *attempt, stage Stage, cause error) {
+	reported := cause
+
+	if ctx.Err() != nil && !errors.Is(cause, errStopFailed) {
+		stage, cause = StageCancelled, context.Cause(ctx)
+	}
+	if errors.Is(cause, errSuperseded) {
+		stage = StageCancelled
+	}
+
+	var unready Unready
+	if stage == StageStart && errors.As(cause, &unready) {
+		stage = StageReadiness
+	}
+	ref := NewRefusal(e.id, c.version, gen, stage, cause)
+	if stage == StageReadiness && unready != nil {
+		ref.Remedy = unready.Unready()
+	}
+	if errors.Is(cause, errRetirementPending) {
+		ref.Class = ClassTransient
+		ref.Remedy = "The previous release is still retiring; this one starts once it has."
+	}
+
+	if stage == StageVerify && unreadable(cause) {
+		ref.Class, ref.WakeOn = ClassTransient, nil
+		ref.Remedy = "The package could not be read just now; it is read again."
+	}
+	var checks *ChecksFailedError
+	if errors.As(cause, &checks) {
+		ref.Remedy = checksFailedRemedy
+	}
+	var never *NeverAdmissibleError
+	if errors.As(cause, &never) {
+		ref.Class = ClassPermanent
+		ref.Remedy = never.Remedy
+	}
+
+	var bound PackageBound
+	if errors.As(cause, &bound) && bound.WaitsOnPackage() {
+		ref.Class, ref.WakeOn = ClassPermanent, []Input{InputPackage}
+		ref.Remedy = "The package's own files refuse it the same way on every attempt; install a corrected release."
+	}
+
+	var final Final
+	if errors.As(cause, &final) {
+		ref.Class, ref.WakeOn = ClassPermanent, []Input{InputPackage, InputConfig}
+		ref.Remedy = final.Final()
+		var network NetworkBound
+		if errors.As(cause, &network) && network.WaitsOnNetwork() {
+			ref.WakeOn = append(ref.WakeOn, InputNetwork)
+		}
+	}
+
+	rctx, rcancel := context.WithTimeout(context.Background(), e.retireTimeout())
+	if err := e.releaseGuarded(rctx, act.Lease); err != nil {
+		ref.Cleanup = err
+	}
+	rcancel()
+	e.keepRetiring(act.Lease)
+
+	var pending interface{ RetirementPending() bool }
+	e.mu.Lock()
+	switch {
+	case ref.Cleanup != nil:
+		att.ended = ref.Cleanup
+	case errors.As(reported, &pending) && pending.RetirementPending():
+		att.ended = reported
+	}
+	e.mu.Unlock()
+
+	if errors.Is(cause, errServingEnded) {
+		e.mu.Lock()
+		served := e.activeGen
+		e.mu.Unlock()
+		e.failedServing(served)
+	}
+	act.Refusal = ref
+	if act.Lease.Discharged() {
+		act.Role = RoleRefused
+	} else {
+		act.Retiring(ref)
+	}
+	e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventRefused, Version: c.version, Refusal: ref, Timings: copyTimings(act.Timings), Checks: act.Checks, At: e.now()})
+	c.settle("refused")
+}
+
+func (e *executor) prepareAndAdmit(ctx context.Context, gen Generation, c *command, act *Activation, att *attempt, took func(Stage)) (Evidence, *Admission, Prepared, Stage, error) {
 	ev, err := e.deps.Runtime.Verify(ctx, c.pkg)
 	took(StageVerify)
 	if err != nil {
-		refuse(StageVerify, err)
-		return
+		return Evidence{}, nil, Prepared{}, StageVerify, err
 	}
 
 	if ev.ManifestHash != c.manifestHash {
-		refuse(StageCancelled, errSuperseded)
-		return
+		return Evidence{}, nil, Prepared{}, StageCancelled, errSuperseded
 	}
 	if ev.Version != "" {
 		act.Version, c.version = ev.Version, ev.Version
 	}
+	e.mu.Lock()
+	verified := ev
+	att.verified = &verified
+	e.mu.Unlock()
 	if e.deps.Allows != nil {
 		if ok, why := e.deps.Allows(ev); !ok {
-			refuse(StagePolicy, errors.New(why))
-			return
+			return Evidence{}, nil, Prepared{}, StagePolicy, errors.New(why)
 		}
 	}
 	if e.deps.ChecksFailed != nil {
@@ -618,8 +704,7 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 				e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventPrepared, Version: c.version, Selection: copySelection(s), At: e.now()})
 			}
 		}
-		refuse(StageMaterial, err)
-		return
+		return Evidence{}, nil, Prepared{}, StageMaterial, err
 	}
 	if p.Selection != nil || p.Interim {
 		e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventPrepared, Version: c.version, Selection: copySelection(p.Selection), Interim: p.Interim, At: e.now()})
@@ -630,8 +715,7 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 		}
 		if err := e.deps.Runtime.Acquire(ctx, p, progress); err != nil {
 			took(StageMaterial)
-			refuse(StageMaterial, err)
-			return
+			return Evidence{}, nil, Prepared{}, StageMaterial, err
 		}
 		p.Present = true
 	}
@@ -647,12 +731,10 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 		})
 		took(StageAdmit)
 		if aerr != nil {
-			refuse(StageAdmit, aerr)
-			return
+			return Evidence{}, nil, Prepared{}, StageAdmit, aerr
 		}
 		if herr := e.hold(act.Lease, "reservation", func() error { release(); return nil }); herr != nil {
-			refuse(StageAdmit, herr)
-			return
+			return Evidence{}, nil, Prepared{}, StageAdmit, herr
 		}
 		admission = &Admission{HostBytes: p.HostBytes, DeviceBytes: p.DeviceBytes, Backend: p.Backend, Sentence: sentence}
 		if waited {
@@ -660,12 +742,18 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 			e.emit(Event{PluginID: e.id, Gen: gen, Kind: EventAdmitted, Version: c.version, Admission: admission, At: e.now()})
 		}
 	}
+	return ev, admission, p, "", nil
+}
+
+func (e *executor) startAndValidate(ctx context.Context, p Prepared, ev Evidence, act *Activation, att *attempt, took func(Stage)) (Running, Stage, error) {
 	running, err := e.deps.Runtime.Start(ctx, p, act.Lease)
 	took(StageStart)
 	if err != nil {
-		refuse(StageStart, err)
-		return
+		return nil, StageStart, err
 	}
+	e.mu.Lock()
+	att.child = running
+	e.mu.Unlock()
 
 	if herr := e.hold(act.Lease, "activation", func() error {
 		ret, serr := e.deps.Runtime.Stop(act.Lease.Context(), running)
@@ -680,13 +768,11 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 		}
 		return nil
 	}); herr != nil {
-		refuse(StageStart, herr)
-		return
+		return nil, StageStart, herr
 	}
 	if err := e.deps.Runtime.Health(ctx, running); err != nil {
 		took(StageHealth)
-		refuse(StageHealth, err)
-		return
+		return nil, StageHealth, err
 	}
 	took(StageHealth)
 
@@ -695,8 +781,7 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 		took(StageValidation)
 
 		if verr != nil && checks.Ran == 0 {
-			refuse(StageValidation, verr)
-			return
+			return nil, StageValidation, verr
 		}
 		verdict, ferr := e.deps.Checked(ev.PackageHash, checks)
 		act.Checks = &verdict
@@ -704,26 +789,28 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 			ferr = verr
 		}
 		if ferr != nil {
-			refuse(StageValidation, ferr)
-			return
+			return nil, StageValidation, ferr
 		}
 	}
-	beside()
+	return running, "", nil
+}
+
+func (e *executor) commitRedirect(ctx context.Context, gen Generation, c *command, act *Activation, ev Evidence, admission *Admission, running Running, took func(Stage)) (Stage, error) {
+	lease := act.Lease
 
 	e.mu.Lock()
 	if e.closed || ctx.Err() != nil {
 		e.mu.Unlock()
-		refuse(StageCancelled, errors.New("withdrawn before the redirect"))
-		return
+		return StageCancelled, errors.New("withdrawn before the redirect")
 	}
 
 	if e.deps.Commit != nil && !e.deps.Commit(gen) {
 		e.mu.Unlock()
 		lease.Withdraw()
-		refuse(StageCancelled, errSuperseded)
-		return
+		return StageCancelled, errSuperseded
 	}
 	previous, prevGen, prevLease := e.active, e.activeGen, e.activeLease
+	prevRun := e.servingRunLocked()
 	e.active, e.activeGen, e.activeLease = running, gen, lease
 	e.mu.Unlock()
 
@@ -736,8 +823,7 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 		e.mu.Lock()
 		e.active, e.activeGen, e.activeLease = previous, prevGen, prevLease
 		e.mu.Unlock()
-		refuse(stage, err)
-		return
+		return stage, err
 	}
 	took(stage)
 
@@ -749,10 +835,9 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 			e.mu.Lock()
 			e.active, e.activeGen, e.activeLease = nil, 0, nil
 			e.mu.Unlock()
-			e.retire(prevGen, prevLease)
+			e.retire(prevGen, prevLease, prevRun)
 		}
-		refuse(StageCancelled, errors.New("withdrawn while the redirect was in flight"))
-		return
+		return StageCancelled, errors.New("withdrawn while the redirect was in flight")
 	}
 
 	act.Role = RoleActive
@@ -764,9 +849,10 @@ func (e *executor) activate(ctx context.Context, gen Generation, c *command, bes
 	e.mu.Unlock()
 	if previous != nil {
 
-		e.retire(prevGen, prevLease)
+		e.retire(prevGen, prevLease, prevRun)
 	}
 	c.settle("active")
+	return "", nil
 }
 
 var errStopFailed = errors.New("stop did not establish retirement")
@@ -774,13 +860,14 @@ var errStopFailed = errors.New("stop did not establish retirement")
 func (e *executor) deactivate(ctx context.Context, gen Generation, c *command) {
 	e.mu.Lock()
 	running, activeGen, activeLease := e.active, e.activeGen, e.activeLease
+	run := e.servingRunLocked()
 	e.active, e.activeGen, e.activeLease = nil, 0, nil
 	e.mu.Unlock()
 	if running == nil {
 		c.settle("nothing to stop")
 		return
 	}
-	e.retire(activeGen, activeLease)
+	e.retire(activeGen, activeLease, run)
 	c.settle("stopped")
 }
 
@@ -825,11 +912,17 @@ func (e *executor) readmit(ctx context.Context, c *command) {
 	e.deactivate(ctx, activeGen, c)
 }
 
-func (e *executor) retire(gen Generation, lease *Lease) {
+func (e *executor) retire(gen Generation, lease *Lease, run retiringRun) {
 
 	lease.Withdraw()
 	e.mu.Lock()
 	e.retiring = append(e.retiring, lease)
+	if run.running != nil {
+		if e.retiringRuns == nil {
+			e.retiringRuns = map[*Lease]retiringRun{}
+		}
+		e.retiringRuns[lease] = run
+	}
 	e.mu.Unlock()
 	work := func() { e.retireNow(gen, lease) }
 	spawn := e.deps.Spawn

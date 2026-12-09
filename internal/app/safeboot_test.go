@@ -459,6 +459,9 @@ func TestASchemaThisBinaryDoesNotDeclareBootsSafe(t *testing.T) {
 }
 
 func TestASchemaSafeBootLeavesAnUpdateRollbackArmed(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not a bundle"))
 	}))
@@ -502,19 +505,7 @@ func TestASchemaSafeBootLeavesAnUpdateRollbackArmed(t *testing.T) {
 				t.Fatal(err)
 			}
 			// What a swap leaves (internal/updates swapBinary): the backup,
-			// the record with no boot counted yet, the marker retired. The
-			// record's new_sha256 names no real binary, so a start that did
-			// roll back would find the test binary "replaced by hand" and
-			// retire the state rather than write over it.
-			backup := []byte("the previous binary")
-			sum := sha256.Sum256(backup)
-			if err := os.WriteFile(filepath.Join(dir, "aii.previous"), backup, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			record := `{"attempts":0,"backup_sha256":"` + hex.EncodeToString(sum[:]) + `","new_sha256":"` + strings.Repeat("0", 64) + `"}`
-			if err := os.WriteFile(filepath.Join(dir, ".update_pending"), []byte(record), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			armedUpdate(t, dir)
 
 			cfg := safebootConfig(t, dir, "Update", keyPath, ledgerPath, dbPath)
 			start := startLiveForTest
@@ -639,15 +630,21 @@ func TestEachSafeTriggerSaysItsOwnTruth(t *testing.T) {
 // seals the posture with its own paragraph and the runtime's words, and
 // the operator's notice on the dashboard (the continuity state) is that
 // trigger's line — the same reason the log beacon and every refusal quote.
-func TestASafeBootSaysWhatHappened(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		trigger safeTrigger
-		detail  string // a piece of the runtime's own words
-		setup   func(t *testing.T, cfg *Config, dir, keyPath, ledgerPath, dbPath string)
-		noRing5 bool
-		mode    string // what the strip says: "safe", unless the start waits
-	}{
+// safeBootCase is one SAFE start driven through startLive: the trigger, a
+// piece of the runtime's words, and what the rig does to the home first.
+type safeBootCase struct {
+	name    string
+	trigger safeTrigger
+	detail  string // a piece of the runtime's own words
+	setup   func(t *testing.T, cfg *Config, dir, keyPath, ledgerPath, dbPath string)
+	noRing5 bool
+	mode    string // what the strip says: "safe", unless the start waits
+}
+
+// safeBootCases are the five boot triggers TestASafeBootSaysWhatHappened and
+// the SAFE write census drive.
+func safeBootCases() []safeBootCase {
+	return []safeBootCase{
 		{name: "record", trigger: safeRecord, detail: "chain verification failed at startup",
 			setup: func(t *testing.T, _ *Config, _, keyPath, ledgerPath, _ string) { tamperChain(t, keyPath, ledgerPath) }},
 		{name: "ring5", trigger: safeRing5, detail: "security_posture.absent", noRing5: true,
@@ -676,7 +673,11 @@ func TestASafeBootSaysWhatHappened(t *testing.T) {
 				}
 				execAll(`ALTER TABLE turn_metrics ADD COLUMN future_tokens INTEGER`, `UPDATE turn_metrics SET future_tokens = 7`)(t, st.DB())
 			}},
-	} {
+	}
+}
+
+func TestASafeBootSaysWhatHappened(t *testing.T) {
+	for _, tc := range safeBootCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			holdRing5AsksOff(t)
 			dir := t.TempDir()

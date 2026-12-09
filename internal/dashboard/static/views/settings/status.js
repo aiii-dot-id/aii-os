@@ -1,5 +1,6 @@
 import { S } from '../../state.js';
 import { $, h, fill } from '../../util.js';
+import { patchChildren } from '../../dom.js';
 import { query } from '../../ws.js';
 import * as button from '../../components/button/button.js';
 import { pageNotes } from '../../shell/page-note.js';
@@ -20,6 +21,23 @@ function ago(iso) {
     if (Math.abs(s) >= size) return relative.format(Math.round(s / size), unit);
   }
   return relative.format(0, 'second');
+}
+const HOLD_KINDS = [[k => k.startsWith('alarm.'), 'holdAlarm', 'holdAlarms'], [k => k === 'wake.timer', 'holdTimer', 'holdTimers'], [k => k === 'subagent.run', 'holdHelper', 'holdHelpers']];
+function holding(reasons) {
+  const list = Array.isArray(reasons) ? reasons : [];
+  const parts = list.includes('turn') ? [W.holdTurn] : [];
+  const work = list.filter(r => r !== 'turn').map(r => r.replace(/^work: /, ''));
+  for (const [kind, one, many] of HOLD_KINDS) {
+    const n = work.filter(kind).length;
+    if (n) parts.push(n === 1 ? W[one] : fill(W[many], { n: num(n) }));
+  }
+  if (work.some(k => !HOLD_KINDS.some(([kind]) => kind(k)))) parts.push(W.holdWork);
+  return parts.length ? fill(list.length === 1 ? W.holdingOne : W.holdingMany, { what: parts.join(', ') }) : '';
+}
+function phoneSaid(reasons, os) {
+  if (!Array.isArray(reasons) || !reasons.length) return '';
+  const said = { granted: W.phoneGranted, refused: W.phoneRefused, timeout: W.phoneTimedOut };
+  return Object.hasOwn(said, os) ? said[os] : '';
 }
 const many = (n, one, other, slots) => fill(Number(n) === 1 ? one : other, Object.assign({ n: num(n) }, slots));
 function runningFor(uptime) {
@@ -56,8 +74,8 @@ function monthTokens() {
 
 function blocks() {
   const st = S.stats || {}, c = S.cont || {}, l = (S.config && S.config.llm) || {};
-  const name = st.name && st.name !== 'Unnamed' ? st.name : upper(W.unnamed);
-  const model = l.resolved_model || l.model || '', provider = l.resolved_provider || l.provider || '';
+  const name = st.name || upper(W.unnamed);
+  const model = l.answering_model || l.resolved_model || l.model || '', provider = l.answering_provider || l.resolved_provider || l.provider || '';
   const p = (S.providers || []).find(x => x.name === provider);
   const window = (p && p.context_length) || 0;
   const live = (S.work && S.work.live) || [];
@@ -78,7 +96,9 @@ function blocks() {
   const record = c.witnessed_at ? fill(W.continuityVerified, { entries, ago: ago(c.witnessed_at) }) : fill(W.continuityEntries, { entries });
   const pulse = S.config && S.config.cognition && S.config.cognition.pulse_seconds;
   const witness = hostOf(c.witness_url);
-  const verification = !c.witness_url ? '' : !c.witnessed_at ? W.notYetVerified
+  const verification = !S.cont ? ''
+    : !c.witness_url ? W.noVerificationServer
+    : !c.witnessed_at ? W.notYetVerified
     : c.anchored_seq ? fill(W.verifiedThrough, { seq: num(c.anchored_seq), when: ago(c.witnessed_at), witness })
     : fill(W.verified, { ago: ago(c.witnessed_at), witness });
   out.continuity = { line: [work && fill(W.continuityWork, { work }), S.stats || S.cont ? record : ''].filter(Boolean).join(' '), rows: [
@@ -111,7 +131,8 @@ function blocks() {
   const waiting = asks.length === 0 ? W.flowAsksNone : asks.length === 1 ? W.flowAsksOne : fill(W.flowAsks, { n: num(asks.length) });
   out.flow = { line: S.stats ? fill(W.flowLineNow, { name, state, asks: upper(waiting) }) : '', press: { asking: passAsking(), said: passWords(name) }, rows: [
     runningFor(st.uptime) && fill(W.uptime, { duration: runningFor(st.uptime) }),
-    st.foreground_holds > 0 && many(st.foreground_holds, W.foregroundHoldOne, W.foregroundHolds),
+    holding(st.foreground_holds),
+    phoneSaid(st.foreground_holds, st.foreground_os),
     ...asks.map(a => a.text || ''),
   ] };
 
@@ -135,7 +156,7 @@ function skeleton(host) {
       h('h2', { class: 'status__title', id: 'status-' + id }, label), line, details);
   }));
   const root = h('div', { class: 'status', id: 'status' }, title, lede, more, grid);
-  host.replaceChildren(root);
+  patchChildren(host, root);
   return { root, title, lede, more, grid, parts };
 }
 
@@ -177,7 +198,7 @@ export function renderStatus() {
   const moreSig = JSON.stringify(head.more);
   if (drawn.more.dataset.said !== moreSig) {
     drawn.more.dataset.said = moreSig;
-    drawn.more.replaceChildren(...head.more.map(t => h('p', { class: 'status__note' }, t)));
+    patchChildren(drawn.more, ...head.more.map(t => h('p', { class: 'status__note' }, t)));
   }
   if (!now.blocks) return;
   for (const [id] of BLOCKS) {
@@ -192,7 +213,7 @@ export function renderStatus() {
     const rowsSig = JSON.stringify(b.rows);
     if (part.rows.dataset.said === rowsSig) continue;
     part.rows.dataset.said = rowsSig;
-    part.rows.replaceChildren(...b.rows.map(r => typeof r === 'string' ? h('li', null, r)
+    patchChildren(part.rows, ...b.rows.map(r => typeof r === 'string' ? h('li', null, r)
       : h('li', null, h('code', null, r.code), ' ', r.text)));
   }
 }

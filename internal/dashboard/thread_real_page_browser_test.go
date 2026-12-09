@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -35,7 +33,7 @@ const notes = () => [...document.querySelectorAll('#page-note .c-os-note')].map(
 const problems = [];
 const check = (ok, what) => { if (!ok) problems.push(what); };
 const tick = () => new Promise(r => setTimeout(r, 40));
-const stats = { name: 'Mira', version: 'test', build: 'test', ledger_seq: 3, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
+const stats = { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 3, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 };
 const safe = { mode: 'safe', safe_reason: 'their record did not verify' };
 const idOf = type => sent.filter(f => f.type === type).at(-1).request_id;
 const words = (n, role, content) => ({ id: 'w' + n, sequence: String(n), kind: 'message', role, content, turn_id: 't' + n, recorded_at: '2026-10-30T12:0' + n + ':00Z', details: {} });

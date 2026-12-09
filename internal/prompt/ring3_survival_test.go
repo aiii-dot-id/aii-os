@@ -94,10 +94,20 @@ func TestRing3FoldShrinksRealisticSection(t *testing.T) {
 // is why FoldAndTrim checks before accepting. The ladder must refuse
 // the digest and move on, never grow the prompt while claiming to
 // reduce it.
+//
+// The case builds its own content, two parts of a few words each, so it
+// cannot outgrow the edge as ring3Content() did when the Ring 3 sources
+// were widened. That the fold grows
+// this content is the case's precondition, held with Fatal: the test can
+// never pass by not running.
 func TestRing3TinyFoldIsRefusedNotApplied(t *testing.T) {
-	content := ring3Content() // deliberately small
-	if estimateTokens(summarize("ring3", content, budgetRoute)) < estimateTokens(content) {
-		t.Skip("content large enough to shrink; this edge no longer applies")
+	secs := []ring.Section{
+		{Name: "surfacing", Content: "Noticed."},
+		{Name: "working_truth", Content: "Readback first."},
+	}
+	content := frameRing3 + "\n\n" + RenderRing3Body(secs)
+	if folded, whole := estimateTokens(summarize("ring3", content, budgetRoute)), estimateTokens(content); folded <= whole {
+		t.Fatalf("rig: the fold of this content does not grow it (%d <= %d tokens), so the edge is not exercised", folded, whole)
 	}
 	sections := []Section{{Name: "What You Are Discovering", Content: content, Source: "ring3", Elastic: true}}
 	out, _ := newBudgetEnforcer(1, nil).FoldAndTrim(sections)

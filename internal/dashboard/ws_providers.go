@@ -2,7 +2,10 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
 
 func (s *Server) wsSignInCancel(ctx context.Context, conn carrier, msg ClientMessage) {
@@ -63,7 +66,7 @@ func (s *Server) wsEffortSet(ctx context.Context, conn carrier, msg ClientMessag
 		}
 		s.replyProviders(ctx, conn, reqID, h)
 		if h.GetConfig != nil {
-			s.sendMsg(ctx, conn, ServerMessage{RequestID: reqID, Type: "config", Config: h.GetConfig()})
+			s.sendConfig(ctx, conn, reqID, h.GetConfig)
 		}
 
 		s.BroadcastConfig()
@@ -88,12 +91,17 @@ func (s *Server) wsProviderEdit(ctx context.Context, conn carrier, msg ClientMes
 		err = fmt.Errorf("provider editing not available")
 	}
 	if err != nil {
-		s.sendErrorFor(ctx, conn, msg.RequestID, fmt.Sprintf("providers: %v", err))
+		s.sendMsg(ctx, conn, ServerMessage{
+			RequestID:  msg.RequestID,
+			Type:       "error",
+			Message:    fmt.Sprintf("providers: %v", err),
+			KeyRefused: errors.Is(err, llm.ErrInvalidAPIKey),
+		})
 		return
 	}
 	s.replyProviders(ctx, conn, msg.RequestID, h)
 	if h.GetConfig != nil {
-		s.sendMsg(ctx, conn, ServerMessage{RequestID: msg.RequestID, Type: "config", Config: h.GetConfig()})
+		s.sendConfig(ctx, conn, msg.RequestID, h.GetConfig)
 	}
 
 	s.BroadcastStatus()

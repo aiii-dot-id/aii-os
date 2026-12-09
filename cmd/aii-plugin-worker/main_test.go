@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -22,11 +23,24 @@ import (
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/bbb"
+	"github.com/aiii-dot-id/aii-os/internal/helpertest"
 )
 
 var workerBin string
 
 func TestMain(m *testing.M) {
+	flag.Parse()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(m.Run())
+	}
+	if sel, prebuilt, err := helpertest.Resolve("aii-plugin-worker"); err != nil {
+		fmt.Fprintf(os.Stderr, "resolve prebuilt worker helper: %v\n", err)
+		os.Exit(1)
+	} else if prebuilt {
+		workerBin = sel.Paths["aii-plugin-worker"]
+		fmt.Fprintln(os.Stderr, helpertest.FormatLog("aii-plugin-worker", sel, "aii-plugin-worker"))
+		os.Exit(m.Run())
+	}
 	tmp, err := os.MkdirTemp("", "aii-plugin-worker-test")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -40,7 +54,7 @@ func TestMain(m *testing.M) {
 		workerBin += ".exe"
 	}
 	code := 0
-	out, err := exec.Command("go", "build", "-o", workerBin, ".").CombinedOutput()
+	out, err := exec.Command("go", "build", "-o", workerBin, "-buildvcs=false", ".").CombinedOutput()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build worker binary: %v\n%s", err, out)
 		code = 1
@@ -95,7 +109,7 @@ func TestTheWorkerTestsLeaveNothingBehind(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, "-test.run=^TestTheWorkerTestsLeaveNothingBehind$", "-test.v")
 			cmd.WaitDelay = 5 * time.Second
-			cmd.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
+			cmd.Env = append(helpertest.WithoutEnv(os.Environ()), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"TMPDIR="+temporary, "AII_PREPARATION_EXIT="+tc.buildExit, "AII_PREPARATION_PROBE="+tc.probe)
 			output, err := cmd.CombinedOutput()
 			code := 0

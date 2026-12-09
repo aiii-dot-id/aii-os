@@ -2,10 +2,12 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +18,12 @@ import (
 
 type LsTool struct {
 	deny func(ctx context.Context, path string) bool
+
+	held func(ctx context.Context, path string, file os.FileInfo, by *os.File) error
+
+	walkDir func(ctx context.Context, by *os.File, parent os.FileInfo) error
+
+	window func(at, path string)
 }
 
 func (t *LsTool) Name() string { return "ls" }
@@ -84,17 +92,18 @@ func lsQueryOf(args map[string]any) (lsQuery, error) {
 	case "mtime":
 		q.byTime = true
 	default:
-		return q, fmt.Errorf("sort must be name or mtime, got %q", order)
+		return q, errors.New("sort must be name or mtime")
 	}
 	q.offset, q.limit, err = pageArgs(args)
 	return q, err
 }
 
 type lsEntry struct {
-	rel  string
-	path string
-	info fs.FileInfo
-	at   int
+	rel    string
+	path   string
+	target string
+	info   fs.FileInfo
+	at     int
 }
 
 type lsWalk struct {
@@ -110,28 +119,53 @@ func (t *LsTool) Execute(ctx context.Context, args map[string]any) (Result, erro
 		return failed(ReasonArgumentInvalid, err.Error()), nil
 	}
 
-	if _, err := os.Stat(path); err != nil {
+	if t.window != nil {
+		t.window("root", path)
+	}
+	rootF, rootSt, err := openRoot(path)
+	if err != nil {
 		return failedOn(err), nil
 	}
-	root := firewall.ResolvePath(path)
+	if t.held != nil {
+		if kept := t.held(ctx, path, rootSt, rootF); kept != nil {
+			_ = rootF.Close()
+			return Refusal(ReasonPathRefused, "access denied: "+kept.Error()), nil
+		}
+	}
+	root := path
+	if at, aerr := openedAt(rootF); aerr == nil && at != "" {
+		root = at
+	} else {
+		root = firewall.ResolvePath(path)
+	}
 	l := lsWalk{walkCoverage: walkCoverage{depth: q.depth}}
 	var deny func(string) bool
 	if t.deny != nil {
 		deny = func(p string) bool { return t.deny(ctx, p) }
 	}
-	if err := l.walk(ctx, q, root, deny); err != nil {
-		return failedOn(err), nil
+	if !rootSt.IsDir() {
+		_ = rootF.Close()
+		rel := walkRel(root, root)
+		if deny != nil && deny(root) {
+			l.denied++
+		} else if q.pattern == "" || globMatch(q.pattern, rel) {
+			l.addInfo(q, rel, root, "", rootSt)
+		}
+	} else {
+		l.walkOpenedDir(ctx, q, root, root, rootF, rootSt, deny, t.held, t.walkDir, t.window)
 	}
 	if q.byTime {
 		l.newestFirst()
 		l.kept = l.kept[min(q.offset, len(l.kept)):min(q.offset+q.limit, len(l.kept))]
 	}
 	if l.total == 0 {
-		out := "no entries under " + path
+
+		out := "no entries under the path"
 		if q.pattern != "" {
-			out += " matching pattern=" + q.pattern
+			out += " matching the pattern"
 		}
-		return Result{Output: out + coverageNote(l.walkCoverage, "listed"), Truncated: l.skipped > 0 || l.cancelled}, nil
+		out += coverageNote(l.walkCoverage, "listed")
+		return Result{Output: out, Trailer: out, Truncated: l.skipped > 0 || l.cancelled}, nil
 	}
 	var page strings.Builder
 	shown, full := 0, false
@@ -145,54 +179,117 @@ func (t *LsTool) Execute(ctx context.Context, args map[string]any) (Result, erro
 		shown++
 	}
 	more := q.offset+shown < l.total
-	out := page.String() + pageNote(q.offset, shown, l.total, counted(l.total, "entry", "entries"), l.cancelled, full)
-	return Result{Output: out + coverageNote(l.walkCoverage, "listed"),
+	out := page.String()
+	bodyLen := len(out)
+	tStr := pageNote(q.offset, shown, l.total, counted(l.total, "entry", "entries"), l.cancelled, full) +
+		coverageNote(l.walkCoverage, "listed")
+	out += tStr
+	if bodyLen > 0 && len(tStr) > 0 && out[bodyLen-1] == '\n' {
+		tStr = out[bodyLen-1:]
+	}
+	return Result{Output: out, Trailer: tStr,
 		Truncated: more || full || l.skipped > 0 || l.cancelled}, nil
 }
 
-func (l *lsWalk) walk(ctx context.Context, q lsQuery, root string, deny func(string) bool) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+func (l *lsWalk) walkOpenedDir(ctx context.Context, q lsQuery, root, dirPath string, dirF *os.File, dirSt os.FileInfo,
+	deny func(string) bool,
+	held func(context.Context, string, os.FileInfo, *os.File) error,
+	walkDir func(context.Context, *os.File, os.FileInfo) error,
+	window func(at, path string),
+) {
+	entries, err := dirF.ReadDir(-1)
+	_ = dirF.Close()
+	if err != nil {
+		l.skipped++
+		return
+	}
+	var ld *listDir
+	if held != nil {
+		ld, err = openListDir(dirPath, dirSt)
 		if err != nil {
-			if path == root {
-				return err
-			}
 			l.skipped++
-			return nil
+			return
 		}
-		if path == root && d.IsDir() {
-			return nil
-		}
+		defer ld.close()
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	for _, d := range entries {
 		select {
 		case <-ctx.Done():
 			l.cancelled = true
-			return filepath.SkipAll
+			return
 		default:
 		}
+		path := filepath.Join(dirPath, d.Name())
 		rel := walkRel(root, path)
 		if deny != nil && deny(path) {
 
 			l.denied++
 		} else if q.pattern == "" || globMatch(q.pattern, rel) {
-			l.add(q, rel, path, d)
+			if window != nil {
+				window("entry", path)
+			}
+			l.add(ctx, q, rel, path, d.Name(), d, ld, held)
 		}
 		if !d.IsDir() {
-			return nil
+			continue
 		}
 		switch {
 		case !q.recursive:
-			return filepath.SkipDir
+			continue
 		case skipTree(path, root, d):
 			l.excluded++
-			return filepath.SkipDir
+			continue
 		case q.depth > 0 && strings.Count(filepath.ToSlash(rel), "/")+1 >= q.depth:
 			l.cut++
-			return filepath.SkipDir
+			continue
 		}
-		return nil
-	})
+		if window != nil {
+			window("dir", path)
+		}
+		subF, subSt, err := openDirNoFollow(path)
+		if err != nil {
+			l.skipped++
+			continue
+		}
+		if walkDir != nil {
+			if err := walkDir(ctx, subF, dirSt); err != nil {
+				_ = subF.Close()
+				l.denied++
+				continue
+			}
+		}
+		l.walkOpenedDir(ctx, q, root, path, subF, subSt, deny, held, walkDir, window)
+		if l.cancelled {
+			return
+		}
+	}
 }
 
-func (l *lsWalk) add(q lsQuery, rel, path string, d fs.DirEntry) {
+func (l *lsWalk) add(ctx context.Context, q lsQuery, rel, path, name string, d fs.DirEntry,
+	ld *listDir,
+	held func(context.Context, string, os.FileInfo, *os.File) error,
+) {
+	if held != nil {
+		f, st, target, err := ld.openEntry(path, name)
+		if err != nil {
+			l.skipped++
+			return
+		}
+		if f != nil {
+			defer f.Close()
+		}
+		if st.Mode().IsRegular() {
+			if f == nil || held(ctx, path, st, f) != nil {
+				l.denied++
+				return
+			}
+		}
+		l.addInfo(q, rel, path, target, st)
+		return
+	}
 	at := l.total
 	if !q.byTime && (at < q.offset || at >= q.offset+q.limit) {
 		l.total++
@@ -203,8 +300,21 @@ func (l *lsWalk) add(q lsQuery, rel, path string, d fs.DirEntry) {
 		l.skipped++
 		return
 	}
+	var target string
+	if info.Mode()&fs.ModeSymlink != 0 {
+		target, _ = os.Readlink(path)
+	}
+	l.addInfo(q, rel, path, target, info)
+}
+
+func (l *lsWalk) addInfo(q lsQuery, rel, path, target string, info fs.FileInfo) {
+	at := l.total
+	if !q.byTime && (at < q.offset || at >= q.offset+q.limit) {
+		l.total++
+		return
+	}
 	l.total++
-	l.kept = append(l.kept, lsEntry{rel, path, info, at})
+	l.kept = append(l.kept, lsEntry{rel, path, target, info, at})
 
 	if keep := q.offset + q.limit; q.byTime && len(l.kept) >= 2*keep+64 {
 		l.newestFirst()
@@ -230,8 +340,8 @@ func lsLine(e lsEntry) string {
 		kind, name = "d", name+string(filepath.Separator)
 	case mode&fs.ModeSymlink != 0:
 		kind = "l"
-		if target, err := os.Readlink(e.path); err == nil {
-			name += " -> " + target
+		if e.target != "" {
+			name += " -> " + e.target
 		}
 	case mode.IsRegular():
 		kind, size = "f", strconv.FormatInt(e.info.Size(), 10)

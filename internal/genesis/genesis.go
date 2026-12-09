@@ -9,11 +9,30 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/aiii-dot-id/aii-os/internal/canonicaljson"
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
+	"github.com/aiii-dot-id/aii-os/internal/fileperm"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
-	"github.com/aiii-dot-id/aii-os/internal/ring"
+	"github.com/aiii-dot-id/aii-os/internal/secretscreen"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
 )
+
+var (
+	birthSign      = crypto.SignB64
+	birthSaveKey   = crypto.SaveKeyPair
+	birthNewLedger = ledger.NewForBirth
+)
+
+type BirthRefused struct {
+	Field string
+	Kind  secretscreen.Kind
+}
+
+func (e *BirthRefused) Error() string {
+	return "the birth was refused before anything was signed: its record would have held " + secretscreen.Hit{Field: e.Field, Kind: e.Kind}.String()
+}
+
+func (e *BirthRefused) Is(target error) bool { return target == secretscreen.ErrRefused }
 
 type BirthConfig struct {
 	Name string
@@ -25,6 +44,7 @@ type BirthConfig struct {
 	LedgerPath string
 	DBPath     string
 	ModelID    string
+	Held       secretscreen.HeldSet
 }
 
 type BirthResult struct {
@@ -39,9 +59,6 @@ func Birth(cfg *BirthConfig) (*BirthResult, error) {
 
 	if cfg == nil {
 		return nil, fmt.Errorf("birth configuration is required")
-	}
-	if cfg.Name == "" {
-		return nil, fmt.Errorf("identity name is required")
 	}
 	if len(cfg.Ring0Bundle) == 0 {
 		return nil, fmt.Errorf("signed Ring 0 platform bundle is required")
@@ -104,17 +121,34 @@ func Birth(cfg *BirthConfig) (*BirthResult, error) {
 		return nil, fmt.Errorf("keypair generation failed: %w", err)
 	}
 
-	identityRing0Sig, err := crypto.SignB64(kp, []byte(ring0Text))
+	payload := BirthAttestationPayload{
+		Name:                  cfg.Name,
+		Ring0Content:          ring0Text,
+		Ring0Provenance:       ring0Provenance,
+		Ring0BundleB64:        ring0BundleB64,
+		Ring0BundlePayloadSHA: ring0BundleSHA,
+		Ring0SigAlg:           crypto.SigAlg,
+		PublicKey:             kp.PublicKeyB64(),
+		PublicKeyAlg:          crypto.SigAlg,
+		Fingerprint:           kp.Fingerprint(),
+	}
+
+	if err := screenBirthPayload(payload, cfg.ModelID, cfg.Held); err != nil {
+		return nil, err
+	}
+
+	identityRing0Sig, err := birthSign(kp, []byte(ring0Text))
 	if err != nil {
 		return nil, fmt.Errorf("Ring 0 identity signing failed: %w", err)
 	}
+	payload.Ring0IdentitySig = identityRing0Sig
 	for _, p := range []string{cfg.KeyPath, cfg.LedgerPath, cfg.DBPath} {
-		if err := os.MkdirAll(filepath.Dir(p), 0750); err != nil {
+		if err := fileperm.MkdirOwnerOnlyIfAbsent(filepath.Dir(p)); err != nil {
 			return nil, fmt.Errorf("cannot create directory for %s: %w", p, err)
 		}
 	}
 
-	published, err := crypto.SaveKeyPair(kp, cfg.KeyPath)
+	published, err := birthSaveKey(kp, cfg.KeyPath)
 	if published {
 		created = append(created, cfg.KeyPath)
 	}
@@ -122,7 +156,7 @@ func Birth(cfg *BirthConfig) (*BirthResult, error) {
 		return nil, cleanup(fmt.Errorf("key save failed: %w", err))
 	}
 
-	l, err := ledger.NewForBirth(cfg.LedgerPath)
+	l, err := birthNewLedger(cfg.LedgerPath)
 	if err != nil {
 		return nil, cleanup(fmt.Errorf("ledger creation failed: %w", err))
 	}
@@ -135,19 +169,6 @@ func Birth(cfg *BirthConfig) (*BirthResult, error) {
 	}
 	if cfg.ModelID != "" {
 		l.SetModelID(cfg.ModelID)
-	}
-
-	payload := BirthAttestationPayload{
-		Name:                  cfg.Name,
-		Ring0Content:          ring0Text,
-		Ring0Provenance:       ring0Provenance,
-		Ring0BundleB64:        ring0BundleB64,
-		Ring0BundlePayloadSHA: ring0BundleSHA,
-		Ring0IdentitySig:      identityRing0Sig,
-		Ring0SigAlg:           crypto.SigAlg,
-		PublicKey:             kp.PublicKeyB64(),
-		PublicKeyAlg:          crypto.SigAlg,
-		Fingerprint:           kp.Fingerprint(),
 	}
 
 	evt, err := l.Append(
@@ -169,8 +190,45 @@ func Birth(cfg *BirthConfig) (*BirthResult, error) {
 	}, nil
 }
 
+func screenBirthPayload(payload BirthAttestationPayload, modelID string, held secretscreen.HeldSet) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("the birth's record could not be prepared for its screen: %w", err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return fmt.Errorf("the birth's record could not be prepared for its screen: %w", err)
+	}
+	if modelID != "" {
+		model, err := json.Marshal(modelID)
+		if err != nil {
+			return fmt.Errorf("the birth's record could not be prepared for its screen: %w", err)
+		}
+		members["model_id"] = model
+	}
+	joined, err := json.Marshal(members)
+	if err != nil {
+		return fmt.Errorf("the birth's record could not be prepared for its screen: %w", err)
+	}
+	canonical, err := canonicaljson.CanonicalizeV1(joined)
+	if err != nil {
+		return fmt.Errorf("the birth's record is not canonical JSON: %w", err)
+	}
+	_, hits, err := secretscreen.Screen(ledger.EventRing0Genesis, canonical, held)
+	var refused *secretscreen.RefusedError
+	switch {
+	case errors.As(err, &refused):
+		return &BirthRefused{Field: refused.Field, Kind: refused.Kind}
+	case err != nil:
+		return fmt.Errorf("the birth's screen could not run: %w", err)
+	case len(hits) > 0:
+		return &BirthRefused{Field: hits[0].Field, Kind: hits[0].Kind}
+	}
+	return nil
+}
+
 type BirthAttestationPayload struct {
-	Name                  string `json:"name"`
+	Name                  string `json:"name,omitempty"`
 	Ring0Content          string `json:"ring0_content"`
 	Ring0Provenance       string `json:"ring0_provenance"`
 	Ring0BundleB64        string `json:"ring0_bundle_b64"`
@@ -180,40 +238,6 @@ type BirthAttestationPayload struct {
 	PublicKey             string `json:"public_key"`
 	PublicKeyAlg          string `json:"public_key_alg"`
 	Fingerprint           string `json:"fingerprint"`
-}
-
-func LoadRing0(l *ledger.Ledger) (*ring.RingContent, error) {
-	var found *ring.RingContent
-	var parseErr error
-	if err := ledger.Stream(l.Path(), func(evt *ledger.Event) error {
-		if evt.Type != ledger.EventRing0Genesis {
-			return nil
-		}
-		var payload BirthAttestationPayload
-		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
-			parseErr = fmt.Errorf("cannot parse birth attestation: %w", err)
-			return ledger.ErrStop
-		}
-		found = &ring.RingContent{
-			Level:     ring.Ring0,
-			Content:   payload.Ring0Content,
-			SignedBy:  payload.Fingerprint,
-			Signature: payload.Ring0IdentitySig,
-			SigAlg:    payload.Ring0SigAlg,
-			Updated:   evt.Timestamp,
-			SourceSeq: evt.Seq,
-		}
-		return ledger.ErrStop
-	}); err != nil {
-		return nil, fmt.Errorf("cannot read ledger: %w", err)
-	}
-	if parseErr != nil {
-		return nil, parseErr
-	}
-	if found == nil {
-		return nil, fmt.Errorf("no ring0.genesis event found in ledger")
-	}
-	return found, nil
 }
 
 func VerifySelfContained(ledgerPath string) (int, string, error) {

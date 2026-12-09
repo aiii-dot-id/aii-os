@@ -49,8 +49,8 @@ export function render({ state = 'loading', trail = null, reason = '', name = ''
   else if (b.recall_count === 1) recall = fill(W.recallOnce, { when: when(b.recalled_at) });
   else if (b.recall_count > 1) recall = fill(W.recallTimes, { n: b.recall_count.toLocaleString(), when: when(b.recalled_at) });
   const acts = h('div', { class: 'c-trail__acts' });
-  if (onQuote) { const q = h('button', { type: 'button', class: 'c-button c-button--secondary', title: fill(W.quoteToHint, { name: subject }) }, fill(W.quoteTo, { name })); q.onclick = onQuote; acts.append(q); }
-  if (onCopy) { const c = h('button', { type: 'button', class: 'c-button c-button--quiet' }, W.trailCopyLink); c.onclick = onCopy; acts.append(c); }
+  if (onQuote) acts.append(h('button', { type: 'button', class: 'c-button c-button--secondary', 'data-trail-act': 'quote', title: fill(W.quoteToHint, { name: subject }), onclick: onQuote }, fill(W.quoteTo, { name })));
+  if (onCopy) acts.append(h('button', { type: 'button', class: 'c-button c-button--quiet', 'data-trail-act': 'copy', onclick: onCopy }, W.trailCopyLink));
   if (record) acts.append(h('a', { class: 'c-trail__record', href: record }, W.trailOpenRecord));
   el.append(...[
     h('p', { class: 'c-trail__statement' }, b.statement || ''),

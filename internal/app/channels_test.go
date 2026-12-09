@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
+	"github.com/aiii-dot-id/aii-os/internal/ring"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 	"path/filepath"
@@ -106,6 +107,7 @@ func liveApp(t *testing.T) *App {
 	a.store = st
 	st.SetWorkObserver(a.workObserved) // the shape the identity runs in: the store's boundaries reach the event bus
 	a.toolReg = tools.NewRegistry(dir, nil, tools.Timeouts{})
+	a.rings = ring.NewManager()
 	return a
 }
 

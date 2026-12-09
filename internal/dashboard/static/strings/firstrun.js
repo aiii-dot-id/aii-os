@@ -1,6 +1,6 @@
 export default Object.freeze({
   title: "Meet your AI identity",
-  what: "An AI identity is an assistant that remembers what you do together and grows from it. You choose a name together in your first conversation.",
+  what: "An AI identity is an assistant that remembers what you do together and grows from it.",
   theyRemember: "They remember what you do together.",
   theyShow: "They show their work, and where each claim comes from.",
   youDisagree: "You can tell them when you think they are wrong. What they do with it is theirs.",
@@ -8,6 +8,7 @@ export default Object.freeze({
   restoreInstead: "Restore an identity from a backup instead",
 
   modelCard: "The model they will think with",
+  providersUnreadable: "Could not read the providers list: {reason}",
   localChecking: "Looking for a model on this computer…",
   providerOpenAI: "OpenAI",
   providerAnthropic: "Anthropic",
@@ -18,7 +19,10 @@ export default Object.freeze({
   keyPlaceholder: "Paste the key",
   signIn: "Sign in to {provider}",
   signInInstead: "Or sign in instead of pasting a key",
+  signInOtherAccount: "Use a different account",
   signInCancel: "Stop signing in",
+  birthQuotaHint: "This {provider} account reached its usage limit. Choose “Use a different account” above, then press Begin again.",
+  birthRateLimitHint: "{provider} asked AII OS to slow down. Try again shortly.",
   signInCode: "The code {provider} showed you",
   signInCodeHint: "Paste the whole code to finish signing in.",
   signInFinish: "Finish sign-in",
@@ -33,9 +37,6 @@ export default Object.freeze({
 
   whenBegin: "When you press Begin",
   step1: "The founding principles are fetched from aiii.id and checked.",
-  step2: "Notes other assistants keep on this computer are copied to them.",
-  copyNotes: "Copy those notes",
-  copyNotesHint: "Claude Code's, the Claude app's and Codex's notes, so they start knowing what those know.",
   step3: "They say their first words.",
   begin: "Begin",
   chooseModel: "Choose a model first.",
@@ -95,8 +96,5 @@ export default Object.freeze({
   pasteKey: "paste a key",
   giveAddress: "give its address",
   whichService: "Which service",
-  beginStep2: "Notes that Claude Code, the Claude app and Codex keep on this computer are copied for them to read. Nothing else is, and a note that seems to hold a key is left out.",
-  beginStep3: "Your identity says their first words.",
-  savingNotes: "Saving your choice about the notes…",
-  notesNotSaved: "AII OS could not save your choice about the notes, so nothing has begun: {reason}"
+  beginStep3: "Your identity says their first words."
 });

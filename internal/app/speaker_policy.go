@@ -274,16 +274,20 @@ type heldFinal struct {
 	observation *voiceFrame
 }
 
-func (a *App) holdFinal(h *voiceHandle, f *heldFinal) {
+func (a *App) holdFinal(h *voiceHandle, f *heldFinal) bool {
 	seq := f.heard.Sequence
-	h.work.Add(1)
 	h.heldMu.Lock()
+	defer h.heldMu.Unlock()
+	if h.closing.Load() {
+		return false
+	}
+	h.work.Add(1)
 	if h.held == nil {
 		h.held = map[int64]*heldFinal{}
 	}
 	h.held[seq] = f
 	f.timer = time.AfterFunc(speakerDecisionBound, func() { a.decideHeld(h, seq, "", nil, true, nil) })
-	h.heldMu.Unlock()
+	return true
 }
 
 func (a *App) decideHeld(h *voiceHandle, seq int64, decision string, speakerIDs []string, timedOut bool, observation *voiceFrame) {

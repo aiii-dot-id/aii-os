@@ -51,6 +51,18 @@ type fakeWitness struct {
 	// not know from a request that carries no context (server 0.5.0 in
 	// its strict mode).
 	contextRequired bool
+	// contextRefusal, when set, answers a bookmark for an identity the
+	// witness knows with a 409 in the witness's form: its code, and the
+	// receipt it returns as evidence when that is not nil (server 0.5.0's
+	// context refusals; H3 slice 1).
+	contextRefusal func(req WitnessRequest, st *anchorState) (code string, receipt *WitnessReceipt)
+	// floor is the hosted minimum cadence, held as ai3-witnessd 0.5.0
+	// holds it (store.go:309–349 at 1d1f15ed0f9b): after the exact retry
+	// and the refusal of a bookmark at or behind the row, before a forward
+	// bookmark is witnessed. /status reports it. asked is every ordinal a
+	// bookmark named.
+	floor int64
+	asked []int64
 }
 
 // slowly makes the witness slow: fn runs inside every bookmark's round
@@ -119,8 +131,9 @@ func startFakeWitness(t *testing.T, fw *fakeWitness) {
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		fw.mu.Lock()
 		fw.statuses++
+		floor := fw.floor
 		fw.mu.Unlock()
-		writeTestJSON(w, map[string]any{"min_periodic_cadence": 0})
+		writeTestJSON(w, map[string]any{"min_periodic_cadence": floor})
 	})
 	mux.HandleFunc("/witness/bookmark", func(w http.ResponseWriter, r *http.Request) {
 		fw.handleBookmark(t, w, r)
@@ -144,6 +157,7 @@ func (fw *fakeWitness) handleBookmark(t *testing.T, w http.ResponseWriter, r *ht
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
 	fw.sawIdentityIDs[req.IdentityID]++
+	fw.asked = append(fw.asked, req.LedgerOrdinal)
 
 	// verify the identity signature over the request input (server behavior)
 	input := RequestSignatureInput(req, req.IdentityPublicKey)
@@ -188,6 +202,16 @@ func (fw *fakeWitness) handleBookmark(t *testing.T, w http.ResponseWriter, r *ht
 		writeTestJSON(w, map[string]any{"error": "witness context is required for first enrolment", "code": codeContextRequired})
 		return
 	}
+	if found && fw.contextRefusal != nil {
+		code, receipt := fw.contextRefusal(req, st)
+		body := map[string]any{"error": "a context refusal, scripted", "code": code}
+		if receipt != nil {
+			body["receipt"] = receipt
+		}
+		w.WriteHeader(http.StatusConflict)
+		writeTestJSON(w, body)
+		return
+	}
 	if !found {
 		receipt := fw.signReceipt(t, req, -1, ZeroLedgerHash)
 		fw.state[req.IdentityID] = &anchorState{req.LedgerOrdinal, req.LedgerHash, receipt, req.IdentityPublicKey}
@@ -211,6 +235,11 @@ func (fw *fakeWitness) handleBookmark(t *testing.T, w http.ResponseWriter, r *ht
 		}
 		w.WriteHeader(http.StatusConflict)
 		writeTestJSON(w, map[string]any{"error": conflictMsgRollbackFork, "code": code, "receipt": st.receipt})
+		return
+	}
+	if fw.floor > 0 && req.LedgerOrdinal-st.ordinal < fw.floor {
+		w.WriteHeader(http.StatusConflict)
+		writeTestJSON(w, map[string]any{"error": "witness bookmark cadence below hosted minimum", "code": codeCadence})
 		return
 	}
 	receipt := fw.signReceipt(t, req, st.ordinal, st.hash)
@@ -518,7 +547,7 @@ func (a *Anchorer) buildRequestForTest(t *testing.T) WitnessRequest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := a.buildRequest(id, canonical, env)
+	req, err := a.buildRequest(id, canonical, env, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

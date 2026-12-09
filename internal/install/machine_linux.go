@@ -145,7 +145,11 @@ func removeEmptyLinkDir() {
 	if !filepath.IsAbs(rt) {
 		return
 	}
-	_ = os.Remove(filepath.Join(rt, machineLinkDirName))
+	answer, dir, _ := RuntimeDirResolved(rt)
+	if answer != RuntimeDirOwn || !filepath.IsAbs(dir) {
+		return
+	}
+	_ = os.Remove(filepath.Join(dir, machineLinkDirName))
 }
 
 const machineLinkDirName = "aii-machine"
@@ -179,8 +183,8 @@ func MachineRegistration() (program string, registered bool, err error) {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "ExecStart="); ok {
-			if p, _, ok := strings.Cut(strings.TrimSpace(v), " machine"); ok {
-				return strings.Trim(p, `"`), true, nil
+			if exe, ok := parseMachineExecStart(v); ok {
+				return exe, true, nil
 			}
 		}
 	}
@@ -188,6 +192,25 @@ func MachineRegistration() (program string, registered bool, err error) {
 		return "", false, fmt.Errorf("read %s: %w", path, err)
 	}
 	return "", false, fmt.Errorf("%s names no program", path)
+}
+
+func parseMachineExecStart(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if rest, quoted := strings.CutPrefix(v, `"`); quoted {
+		exe, tail, closed := strings.Cut(rest, `"`)
+		if !closed || strings.TrimSpace(exe) == "" {
+			return "", false
+		}
+		args := strings.Fields(tail)
+		if len(args) == 0 || args[0] != "machine" {
+			return "", false
+		}
+		return exe, true
+	}
+	if p, _, ok := strings.Cut(v, " machine"); ok && strings.TrimSpace(p) != "" {
+		return p, true
+	}
+	return "", false
 }
 
 func MachineStartCommand() string {
@@ -266,6 +289,11 @@ WantedBy=sockets.target
 
 func MachineRunDisabled() (bool, error) { return false, nil }
 
+func anothersRuntimeDir(rt string) bool {
+	answer, _ := RuntimeDirOwnership(rt)
+	return answer == RuntimeDirAnothers
+}
+
 func userUnitDirs() ([]string, error) {
 	dir, err := userUnitDir()
 	if err != nil {
@@ -280,7 +308,7 @@ func userUnitDirs() ([]string, error) {
 		data = filepath.Join(home, ".local", "share")
 	}
 	dirs := []string{dir, dir + ".control", filepath.Join(data, "systemd", "user")}
-	if rt := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(rt) {
+	if rt := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(rt) && !anothersRuntimeDir(rt) {
 		for _, name := range []string{"user", "user.control", "transient", "generator", "generator.early", "generator.late"} {
 			dirs = append(dirs, filepath.Join(rt, "systemd", name))
 		}

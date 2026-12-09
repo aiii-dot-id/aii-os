@@ -1,14 +1,7 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
 
-// THE PAGE NAMES A PLUGIN'S PRIMARY TOOLS AND OFFERS NO CONTROL OVER
-// THEM: they are in the identity's tool list because their author
-// marked them, derived at each request, so there is nothing to select or
-// release. A plugin that marks none shows no line, and rendering sends
-// nothing.
 func TestPluginsPageNamesPrimaryToolsWithoutAControl(t *testing.T) {
 	page := formRecoveryMarkup + `<script type="module">
 import {S} from '/state.js';import {frames} from '/ws.js';import {renderPlugins} from '/views/plugins.js';import {run} from '/__harness.js';
@@ -49,11 +42,15 @@ run(assert=>{
  one().click();const newer=actions().at(-1).request_id;
  socket.recv({type:'error',request_id:first,message:'stale refusal'});
  assert(one().disabled&&two().disabled,'stale reply reset a newer action');
- renderPlugins();one().click();const afterRender=actions().at(-1).request_id;
- socket.recv({type:'error',request_id:newer,message:'pre-render refusal'});
- assert(one().disabled,'pre-render reply reset current control');
- socket.recv({type:'error',request_id:afterRender,message:'current save refused'});
+ // A redraw keeps a press that is still owed its answer: the button is drawn
+ // pressed again, and a second press sends nothing (catalog.js pluginButton).
+ renderPlugins();
+ assert(one().disabled&&two().disabled,'a redraw let go of a press still owed its answer');
+ const owed=actions().length;one().click();
+ assert(actions().length===owed,'a press still owed its answer was sent again after a redraw');
+ socket.recv({type:'error',request_id:newer,message:'current save refused'});
  assert(!one().disabled,'current correlated failure left disabled control');
+ assert(two().disabled,'a reply released a control it did not answer');
  const before=actions().length;socket.recv({type:'error',request_id:other,message:'old other action'});
  assert(actions().length===before,'failure automatically retried an action');
  socket.readyState=3;one().click();
@@ -63,7 +60,7 @@ run(assert=>{
 	if err != nil {
 		t.Fatal(err)
 	}
-	modules := wsPageModules(ws, []byte(`export const S={providers:[]};`))
+	modules := wsPageModules(ws, []byte(`export const S={providers:[],tools:[]};`))
 	for _, file := range []string{"views/plugins.js", "views/settings.js", "util.js"} {
 		data, err := staticFS.ReadFile("static/" + file)
 		if err != nil {

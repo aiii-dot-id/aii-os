@@ -28,20 +28,34 @@ function el(tag, attrs, ...kids) {
   return e;
 }
 
+function on(node, ev, fn) {
+  if (!node.__aiiOn) node.__aiiOn = Object.create(null);
+  if (!(ev in node.__aiiOn)) node.addEventListener(ev, e => node.__aiiOn[ev]?.(e));
+  node.__aiiOn[ev] = fn;
+  return node;
+}
+
 export function choice(label, options, value, changed) {
-  const sel = el('select', { class: 'c-filter__select' }, ...options.map(([v, text]) => el('option', { value: v, selected: v === value }, text)));
-  sel.onchange = () => changed(sel.value);
-  return el('label', { class: 'c-filter' }, el('span', { class: 'c-filter__label' }, label), sel);
+  const sel = el('select', { class: 'c-filter__select', 'data-key': 'filter-' + label }, ...options.map(([v, text]) => el('option', { value: v, selected: v === value }, text)));
+  on(sel, 'change', e => changed(e.currentTarget.value, e));
+  return el('label', { class: 'c-filter', 'data-key': 'filter-wrap-' + label }, el('span', { class: 'c-filter__label' }, label), sel);
 }
 
 export function dateFilter(W, f, changed) {
   const day = (label, key) => {
-    const input = el('input', { type: 'date', class: 'c-filter__select', value: f[key] || '' });
-    input.onchange = () => { f[key] = input.value; changed(); };
-    return el('label', { class: 'c-filter' }, el('span', { class: 'c-filter__label' }, label), input);
+    const input = el('input', { type: 'date', class: 'c-filter__select', 'data-key': 'filter-date-' + key, value: f[key] || '' });
+    on(input, 'change', e => { f[key] = e.currentTarget.value; changed(); });
+    return el('label', { class: 'c-filter', 'data-key': 'filter-date-wrap-' + key }, el('span', { class: 'c-filter__label' }, label), input);
   };
-  const dates = el('span', { class: 'c-filter__dates' }, day(W.dateFrom, 'from'), day(W.dateTo, 'to'));
+  const dates = el('span', { class: 'c-filter__dates', 'data-key': 'filter-dates' }, day(W.dateFrom, 'from'), day(W.dateTo, 'to'));
   dates.hidden = f.when !== 'dates';
-  const when = choice(W.filterDate, dateChoices(W), f.when, v => { f.when = v; dates.hidden = v !== 'dates'; changed(); });
+  const when = choice(W.filterDate, dateChoices(W), f.when, (v, e) => {
+    f.when = v;
+    const scope = e && e.currentTarget && e.currentTarget.closest('.experiences__filters, .record__filters, [role="group"]');
+    const live = scope && scope.querySelector('[data-key="filter-dates"]');
+    if (live) live.hidden = v !== 'dates';
+    else dates.hidden = v !== 'dates';
+    changed();
+  });
   return [when, dates];
 }

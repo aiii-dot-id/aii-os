@@ -12,9 +12,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/genesis/genesistest"
 )
 
-// The restore uses the production embedded entry, restart request, checked
-// teardown and next boot. Only the signed Ring 5 fixture is supplied locally.
-// Native transport and the mobile handoff itself have separate shell tests.
 func TestEmbeddedRestartRestoresAndPutsBackTheSameIdentity(t *testing.T) {
 	r := newRestoreRig(t)
 	t.Chdir(r.dir)
@@ -98,16 +95,16 @@ func TestEmbeddedRestartRestoresAndPutsBackTheSameIdentity(t *testing.T) {
 		}
 	}
 	handoff(continuity.SourceSnapshot, snap)
-	if a.ledger.LastSeq() != through {
-		t.Fatalf("restore ends at %d, want %d", a.ledger.LastSeq(), through)
+	if a.ledger.LastSeq() != through+saidRestore {
+		t.Fatalf("restore ends at %d, want %d", a.ledger.LastSeq(), through+saidRestore)
 	}
 	sets := continuityDoor(a).View().SetAside
 	if len(sets) != 1 {
 		t.Fatalf("newer history not preserved: %+v", sets)
 	}
 	handoff(continuity.SourceSetAside, sets[0].Name)
-	if a.ledger.LastSeq() != later {
-		t.Fatalf("put-back ends at %d, want %d", a.ledger.LastSeq(), later)
+	if a.ledger.LastSeq() != later+saidRestore {
+		t.Fatalf("put-back ends at %d, want %d", a.ledger.LastSeq(), later+saidRestore)
 	}
 	now, err := os.ReadFile(r.keyPath)
 	if err != nil || !bytes.Equal(key, now) {

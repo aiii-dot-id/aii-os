@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -192,6 +190,41 @@ run(() => {
   el('cfg-refused-retry').value = '600';
   sent = save();
   assert(sent.length === 1 && !('llm.provider' in sent[0].config) && !('llm.model' in sent[0].config), 'a wait under the blank sent: ' + JSON.stringify(sent[0] && sent[0].config));
+});
+</script>`
+	runPageInEngines(t, page, settingsFieldModules(t))
+}
+
+// A PROVIDER THE LIST DOES NOT HOLD OFFERS NOTHING OF ANOTHER'S. The menu shows the one configured,
+// so the model field beside it takes a typed model, with no other provider's suggestions, default
+// or Refresh. Those come when a person chooses the blank default, and go when they choose it back.
+func TestAProviderTheListDoesNotHoldOffersNothingOfAnothers(t *testing.T) {
+	page := modelSaveRig + `
+run(() => {
+  const beta = { name: 'beta', chat: true, models: ['b1', 'b2'], default_model: 'b1', default: true };
+  const field = () => { const refresh = document.querySelector('[data-refresh-models]'), said = el('cfg-model-refresh-hint');
+    return { list: [...el('cfg-model-list').options].map(o => o.value).join(','), placeholder: el('cfg-model').placeholder, offered: !refresh.hidden && !said.hidden, target: refresh.dataset.refreshModels }; };
+  const none = what => { const f = field();
+    assert(el('cfg-provider').value === 'alpha', what + ': the menu shows ' + el('cfg-provider').value);
+    assert(f.list === '', what + ': the field suggests ' + f.list);
+    assert(!f.placeholder.includes('b1'), what + ': the field says ' + f.placeholder);
+    assert(!f.offered && !f.target, what + ': Refresh is offered for ' + f.target); };
+  open();
+  S.providers = [beta];
+  renderSettings();
+  none('as drawn');
+  el('cfg-provider').value = '';
+  el('cfg-provider').onchange();
+  const chosen = field();
+  assert(chosen.list === 'b1,b2' && chosen.placeholder.includes('b1') && chosen.offered && chosen.target === 'beta', 'the blank default does not offer its own: ' + JSON.stringify(chosen));
+  el('cfg-provider').value = 'alpha';
+  el('cfg-provider').onchange();
+  none('chosen back');
+  // Asked for with no model of its own, a save names the provider, not another's default.
+  const sent = (el('cfg-model').value = '', el('cfg-provider').value = 'alpha', S.config.llm.model = 'gone', save());
+  assert(sent.length === 1 && sent[0].config['llm.provider'] === 'alpha' && sent[0].config['llm.model'] === '', 'the save sent: ' + JSON.stringify(sent[0] && sent[0].config));
+  renderSettings();
+  assert(waiting().startsWith('Checking that alpha answers.'), 'while it checks the page says: ' + waiting());
 });
 </script>`
 	runPageInEngines(t, page, settingsFieldModules(t))

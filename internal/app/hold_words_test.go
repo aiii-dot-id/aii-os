@@ -10,9 +10,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/store"
 )
 
-// heldWords is what a held start's refusals say, one per door a resident or
-// an operator meets in the read-only posture, with the runtime's own reason
-// cut out so that only the refusal's own words are compared.
 func heldWords(t *testing.T, a *App) map[string]string {
 	t.Helper()
 	reason, held := a.SafeMode()
@@ -47,7 +44,12 @@ func heldWords(t *testing.T, a *App) map[string]string {
 	}
 	_, err = voiceModeAdapter{a}.SetMode(listenInteractive, "")
 	said["voice"] = errText(err)
-	_, said["sandbox"] = a.sandboxHeld(a.configSnapshot())
+	listed := 0
+	if a.toolReg != nil {
+		_, saved := a.toolReg.Roots()
+		listed = len(saved)
+	}
+	_, said["sandbox"] = a.sandboxHeld(a.configSnapshot(), listed)
 	said["sandbox door"] = errText(a.sandboxHeldInPosture())
 	said["outbox"] = a.waitingLine(store.OutboxMessage{})
 	said["outbox note"] = waitingNote(a.waitingFor(store.OutboxMessage{}), "")
@@ -87,7 +89,6 @@ func TestARefusalUnderAStartThatWaitsDoesNotSaySafe(t *testing.T) {
 	}
 }
 
-// AND UNDER SAFE, NOTHING CHANGED: each refusal is the text it was.
 func TestARefusalUnderSafeIsTheTextItWas(t *testing.T) {
 	dir, keyPath, ledgerPath, dbPath := recordedBy(t, "SafeWords", nil)
 	cfg := safebootConfig(t, dir, "SafeWords", keyPath, ledgerPath, dbPath)

@@ -2,6 +2,7 @@ import { S } from '../../state.js';
 import * as outcomeRow from '../../components/outcome-row/outcome-row.js';
 import W from '../../strings/chat.js';
 import { fill } from '../../util.js';
+import { patchChildren } from '../../dom.js';
 import { setText, setData, syncChildren } from './dom.js';
 import { presentationRow } from './thread.js';
 
@@ -48,6 +49,11 @@ function receiptLabel(it, live) {
   if (it.unsavedCompletions) parts.push(it.unsavedCompletions + (it.unsavedCompletions === 1 ? ' completion' : ' completions') + ' not saved');
   return parts.join(' · ');
 }
+function ledgerSeqOf(row) {
+  const raw = row?.annotations?.['ledger.entry']?.seq;
+  const s = typeof raw === 'string' ? raw : '';
+  return /^[1-9]\d*$/.test(s) ? s : '';
+}
 function outcomeOf(it) {
   const items = counted(it, false).map(item => {
     const result = item.records.find(e => e.row.kind === 'tool_result');
@@ -56,7 +62,7 @@ function outcomeOf(it) {
       tool: item.anchor.row.details?.tool || 'A step', args: argsOf(item.anchor.row), outcome: item.outcome || '',
       reason: result && item.outcome && item.outcome !== 'succeeded' ? clip((back >= 0 ? said.slice(back + 3) : said).split('\n')[0]) : '',
       receipt: !!result && item.source === 'recorded' && !item.transient,
-      seq: result && item.source === 'recorded' && !item.transient ? String(result.row.sequence || '') : '',
+      seq: result && item.source === 'recorded' && !item.transient ? ledgerSeqOf(result.row) : '',
     };
   });
   const parts = receiptLabel(it, false).split(' · ');
@@ -64,10 +70,18 @@ function outcomeOf(it) {
   const qualifications = parts.slice(it.steps && it.replied && !cut ? 2 : 1).filter(q => !/^\d+ (failed|unknown|cancelled)$/.test(q));
   if (cut) qualifications.unshift('in view');
   const n = (S.stats && S.stats.name) || '';
-  return { actor: n && n !== 'Unnamed' ? n : W.yourIdentity, items, qualifications, cut };
+  return { actor: n || W.yourIdentity, items, qualifications, cut };
 }
 export function markReceipt(el, it, live) {
   if (el.hidden !== quiet(it, live)) el.hidden = !el.hidden;
+  const box = el.querySelector('.receipt');
+  const spend = () => import('./receipt-spend.js').then(m => {
+    if (box.ontoggle === spend) m.syncReceiptSpend(el, it, live);
+  }, () => {
+    if (box.open && box.ontoggle === spend) box.querySelector('.receipt-spend').textContent = 'Turn usage unavailable.';
+  });
+  box.ontoggle = spend;
+  if (box.open) spend();
   const o = !live && it.steps ? outcomeOf(it) : null;
   const label = el.querySelector('.receipt-label');
   if (o) outcomeRow.fillLine(label, o);
@@ -116,7 +130,8 @@ export function receiptRow(it, old, claimed, live) {
     const allTitle = document.createElement('summary'); const steps = document.createElement('div'); steps.className = 'receipt-steps';
     all.append(allTitle, steps);
     const notes = document.createElement('div'); notes.className = 'receipt-notes';
-    box.append(line, notes, groups, all); el.appendChild(box);
+    const spend = document.createElement('ul'); spend.className = 'receipt-spend';
+    box.append(line, notes, groups, spend, all); el.appendChild(box);
   }
   claimed.add(el);
   setData(el, 'interactionKey', it.key);
@@ -125,7 +140,7 @@ export function receiptRow(it, old, claimed, live) {
   const list = el.querySelector('.receipt-groups');
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
-    list.replaceChildren(...groups.map(g => {
+    patchChildren(list, ...groups.map(g => {
       const li = document.createElement('li');
       const name = document.createElement('span'); name.className = 'g-name' + (g.words ? ' word' : g.tool ? ' tool' : ''); name.textContent = g.name;
       const n = document.createElement('span'); n.className = 'g-count' + (g.bad ? ' bad' : '');

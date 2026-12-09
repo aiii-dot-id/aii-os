@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"io"
 	"net/http"
 	"os"
@@ -54,20 +53,6 @@ func TestDatabasePreferencePersistsWithoutHotSwap(t *testing.T) {
 	}
 }
 
-// databaseExportCloseObserver reports the real server-owned cleanup, not the
-// client's receipt of Content-Length bytes. The buffered result also lets the
-// handler finish if the request or an earlier test assertion fails.
-type databaseExportCloseObserver struct {
-	io.ReadCloser
-	closed chan<- error
-}
-
-func (r *databaseExportCloseObserver) Close() error {
-	err := r.ReadCloser.Close()
-	r.closed <- err
-	return err
-}
-
 func TestDatabaseStartupAndExportJourney(t *testing.T) {
 	dir := t.TempDir()
 	// Startup watches the relative plugins directory. Keep every boot side
@@ -87,7 +72,7 @@ func TestDatabaseStartupAndExportJourney(t *testing.T) {
 				t.Fatalf("boot SAFE: %s", reason)
 			}
 			state := a.databaseState()
-			if state.Active != format || state.Preferred != format || !state.CanExport || state.Notice != "" {
+			if state.Active != format || state.Preferred != format || state.Notice != "" {
 				t.Fatalf("state %+v", state)
 			}
 			// A consumer built after conversion must reach the final store.
@@ -97,17 +82,6 @@ func TestDatabaseStartupAndExportJourney(t *testing.T) {
 			if _, err := a.store.DB().Exec("INSERT INTO plugin_kv(plugin_id,key,value,updated_at) VALUES('storage-test',?,?,?)", format, "current-data", "2026-09-20T00:00:00Z"); err != nil {
 				t.Fatal(err)
 			}
-			closed := make(chan error, 1)
-			handler := a.buildLiveHandler()
-			export := handler.DatabaseExport
-			handler.DatabaseExport = func(ctx context.Context) (io.ReadCloser, int64, error) {
-				file, size, err := export(ctx)
-				if err != nil {
-					return nil, size, err
-				}
-				return &databaseExportCloseObserver{ReadCloser: file, closed: closed}, size, nil
-			}
-			a.dashboard.SwapHandler(handler)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.dashboard.LocalURL()+"/database/export", nil)
@@ -119,46 +93,20 @@ func TestDatabaseStartupAndExportJourney(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			file, size := response.Body, response.ContentLength
-			defer file.Close()
-			if response.StatusCode != http.StatusOK {
-				t.Fatalf("export HTTP status: %s", response.Status)
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusMethodNotAllowed {
+				t.Fatalf("former database download returned %s", response.Status)
 			}
-			bytes, err := io.ReadAll(file)
+			body, err := io.ReadAll(response.Body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if int64(len(bytes)) != size || !strings.HasPrefix(string(bytes), "SQLite format 3\x00") {
-				t.Fatal("export is not ordinary SQLite")
+			if response.Header.Get("Content-Disposition") != "" || strings.Contains(response.Header.Get("Content-Type"), "sqlite") || strings.Contains(string(body), "SQLite format 3\x00") || strings.Contains(string(body), "current-data") {
+				t.Fatal("former download returned private data or attachment headers")
 			}
-			exported := filepath.Join(t.TempDir(), "download.db")
-			if err := os.WriteFile(exported, bytes, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := file.Close(); err != nil {
-				t.Fatal(err)
-			}
-			plain, err := sql.Open("sqlite", exported)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer plain.Close()
 			var got string
-			if err := plain.QueryRow("SELECT value FROM plugin_kv WHERE plugin_id='storage-test' AND key=?", format).Scan(&got); err != nil || got != "current-data" {
-				t.Fatalf("exported data: %q %v", got, err)
-			}
-			if a.databaseState().Active != format {
-				t.Fatal("export changed running format")
-			}
-			// Closing the client body does not wait for the server's deferred
-			// Close. Observe its result before asserting sensitive data is gone.
-			select {
-			case err := <-closed:
-				if err != nil {
-					t.Fatalf("server export cleanup: %v", err)
-				}
-			case <-ctx.Done():
-				t.Fatalf("server export cleanup did not complete: %v", ctx.Err())
+			if err := a.store.DB().QueryRow("SELECT value FROM plugin_kv WHERE plugin_id='storage-test' AND key=?", format).Scan(&got); err != nil || got != "current-data" {
+				t.Fatalf("active data changed: %q %v", got, err)
 			}
 			left, err := filepath.Glob(filepath.Join(dir, ".db-convert-export-*"))
 			if err != nil || len(left) != 0 {
@@ -186,11 +134,8 @@ func TestDatabasePreferenceDoesNotConvertRejectedBoot(t *testing.T) {
 	if _, safe := a.SafeMode(); !safe {
 		t.Fatal("rejected record booted normally")
 	}
-	if state := a.databaseState(); state.Active != "sqlite" || state.CanExport || state.Preferred != "zstd" {
+	if state := a.databaseState(); state.Active != "sqlite" || state.Preferred != "zstd" {
 		t.Fatalf("SAFE storage readback: %+v", state)
-	}
-	if _, _, err := a.continuity.ExportDatabase(context.Background()); err == nil {
-		t.Fatal("SAFE exported a mutable file")
 	}
 	maintenancePass(t, a)
 	stopApp(t, a)

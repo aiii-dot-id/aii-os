@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/aiii-dot-id/aii-os/internal/conversation"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/aiii-dot-id/aii-os/internal/agentmemory"
 	"github.com/aiii-dot-id/aii-os/internal/cognitive"
+	"github.com/aiii-dot-id/aii-os/internal/continuity"
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/identity"
 	"github.com/aiii-dot-id/aii-os/internal/ledger"
@@ -25,8 +27,10 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/logsink"
 	"github.com/aiii-dot-id/aii-os/internal/prompt"
 	"github.com/aiii-dot-id/aii-os/internal/ring"
+	"github.com/aiii-dot-id/aii-os/internal/secretscreen"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
+	"github.com/aiii-dot-id/aii-os/internal/updates"
 	"github.com/aiii-dot-id/aii-os/internal/witness"
 )
 
@@ -70,7 +74,7 @@ type appRingSource struct {
 }
 
 type prioritiesSource interface {
-	ActivePriorities() ([]string, error)
+	PriorityGroups() (active, paused []string, err error)
 }
 
 func (r appRingSource) Ring0() string { return r.rm.GetContent(ring.Ring0) }
@@ -83,11 +87,11 @@ func (r appRingSource) Ring4() string {
 	if r.priorities == nil {
 		return ""
 	}
-	active, err := r.priorities.ActivePriorities()
+	active, paused, err := r.priorities.PriorityGroups()
 	if err != nil {
 		return ""
 	}
-	return prompt.RenderRing4ForFacility(active)
+	return prompt.RenderRing4ForFacilityWithPaused(active, paused)
 }
 
 type appTimers struct {
@@ -189,6 +193,8 @@ type ledgerAdapter struct {
 
 	onAppend func(*ledger.Event)
 
+	held func() secretscreen.HeldSet
+
 	pauseUntil time.Time
 	pauseEnd   chan struct{}
 }
@@ -238,29 +244,46 @@ type eventProjection interface {
 }
 
 func (l *ledgerAdapter) Append(eventType ledger.EventType, ring int, payload any, modelID string) (*ledger.Event, error) {
+	evt, _, err := l.admit(eventType, ring, payload, modelID, false)
+	return evt, err
+}
+
+func (l *ledgerAdapter) AppendTelling(eventType ledger.EventType, ring int, payload any, modelID string) (*ledger.Event, []secretscreen.Hit, error) {
 	return l.admit(eventType, ring, payload, modelID, false)
 }
 
 func (l *ledgerAdapter) appendHead(eventType ledger.EventType, ring int, payload any) (*ledger.Event, error) {
-	return l.admit(eventType, ring, payload, "", true)
+	evt, _, err := l.admit(eventType, ring, payload, "", true)
+	return evt, err
 }
 
-func (l *ledgerAdapter) admit(eventType ledger.EventType, ring int, payload any, modelID string, head bool) (*ledger.Event, error) {
+func (l *ledgerAdapter) admit(eventType ledger.EventType, ring int, payload any, modelID string, head bool) (*ledger.Event, []secretscreen.Hit, error) {
 
 	if l.Ledger == nil {
-		return nil, fmt.Errorf("refused before append: no ledger is open — the record could not be read at startup")
+		return nil, nil, fmt.Errorf("refused before append: no ledger is open — the record could not be read at startup")
+	}
+
+	if err := l.Ledger.FrozenError(); err != nil {
+		return nil, nil, err
+	}
+	held := secretscreen.HeldSet{}
+	if l.held != nil {
+		held = l.held()
 	}
 	l.mu.Lock()
+	if err := l.Ledger.FrozenError(); err != nil {
+		l.mu.Unlock()
+		return nil, nil, err
+	}
 	if !head {
 		l.awaitPause()
 	}
-	var prepared ledger.PreparedPayload
-	var err error
-	if modelID == "" {
-		prepared, err = l.Ledger.PreparePayload(payload)
-	} else {
-		prepared, err = l.Ledger.PreparePayloadWithModel(payload, modelID)
-	}
+	var hits []secretscreen.Hit
+	prepared, err := l.Ledger.PreparePayloadScreened(eventType, payload, modelID, func(t ledger.EventType, canonical []byte) ([]byte, error) {
+		out, found, err := secretscreen.Screen(t, canonical, held)
+		hits = found
+		return out, err
+	})
 	if err == nil {
 		err = l.st.ValidateEvent(eventType, ring, prepared.Bytes())
 	}
@@ -268,9 +291,9 @@ func (l *ledgerAdapter) admit(eventType ledger.EventType, ring int, payload any,
 		l.mu.Unlock()
 		if store.Fault(err) {
 
-			return nil, fmt.Errorf("admission could not run; nothing was appended: %w", err)
+			return nil, nil, fmt.Errorf("admission could not run; nothing was appended: %w", err)
 		}
-		return nil, fmt.Errorf("%w before append: %w", store.ErrRefused, err)
+		return nil, nil, fmt.Errorf("%w before append: %w", store.ErrRefused, err)
 	}
 	appendPrepared := l.appendPrepared
 	if appendPrepared == nil {
@@ -290,8 +313,9 @@ func (l *ledgerAdapter) admit(eventType ledger.EventType, ring int, payload any,
 		if integrity && l.onIntegrity != nil {
 			l.onIntegrity(safeRecordAtRuntime, err)
 		}
-		return nil, err
+		return nil, nil, err
 	}
+	logRemoved(evt, hits)
 	if err := l.st.Materialize(evt); err != nil {
 		err = fmt.Errorf("event %d (%s) is durable but did not materialize: %w", evt.Seq, evt.Type, err)
 		l.Ledger.SetFrozen(err.Error())
@@ -299,13 +323,19 @@ func (l *ledgerAdapter) admit(eventType ledger.EventType, ring int, payload any,
 		if l.onIntegrity != nil {
 			l.onIntegrity(safeDivergence, err)
 		}
-		return evt, err
+		return evt, hits, err
 	}
 	l.mu.Unlock()
 	if l.onAppend != nil {
 		l.onAppend(evt)
 	}
-	return evt, nil
+	return evt, hits, nil
+}
+
+func logRemoved(evt *ledger.Event, hits []secretscreen.Hit) {
+	for _, h := range hits {
+		logsink.Warn("ledger.refusal", "removed before it was signed: %s, record %d (%s)", h, evt.Seq, evt.Type)
+	}
 }
 
 func (l *ledgerAdapter) WitnessFiles(fn func() error) error {
@@ -386,14 +416,20 @@ func (t appTranscript) diverts(err error) bool {
 }
 
 func (t appTranscript) RecordToolStart(turnID string, ordinal int, callID, tool, args, model string) error {
-	return t.recordToolStart(turnID, ordinal, callID, tool, args, model, nil)
+	_, err := t.recordToolStartDurable(turnID, ordinal, callID, tool, args, model, nil)
+	return err
 }
 
 func (t appTranscript) RecordToolStartOfRequest(turnID string, ordinal int, callID, tool, args, model string, request interaction.RequestFacts) error {
-	return t.recordToolStart(turnID, ordinal, callID, tool, args, model, &request)
+	_, err := t.recordToolStartDurable(turnID, ordinal, callID, tool, args, model, &request)
+	return err
 }
 
-func (t appTranscript) recordToolStart(turnID string, ordinal int, callID, tool, args, model string, request *interaction.RequestFacts) error {
+func (t appTranscript) RecordToolStartDurable(turnID string, ordinal int, callID, tool, args, model string, request *interaction.RequestFacts) (bool, error) {
+	return t.recordToolStartDurable(turnID, ordinal, callID, tool, args, model, request)
+}
+
+func (t appTranscript) recordToolStartDurable(turnID string, ordinal int, callID, tool, args, model string, request *interaction.RequestFacts) (bool, error) {
 	actor := t.actor
 	if actor == "" {
 		actor = "main"
@@ -408,9 +444,9 @@ func (t appTranscript) recordToolStart(turnID string, ordinal int, callID, tool,
 		if lookup != nil {
 			seat = store.CallSeat{Actor: actor, Reason: "session_lookup_failed"}
 		}
-		return t.safe.recordToolStart(turnID, ordinal, tool, model, seat)
+		return false, t.safe.recordToolStart(turnID, ordinal, tool, model, seat)
 	}
-	return err
+	return err == nil, err
 }
 
 func (t appTranscript) RecordToolDone(turnID string, ordinal int, tool, args string, obs conversation.Observation) error {
@@ -423,7 +459,7 @@ func (t appTranscript) RecordToolDoneDurable(turnID string, ordinal int, tool, a
 }
 
 func (t appTranscript) recordToolDoneObservedDurable(turnID string, ordinal int, tool, args string, obs conversation.Observation) (bool, error) {
-	return t.recordToolDoneDurable(turnID, ordinal, tool, args, obs.Text, observedOutcome(obs), obs.Truncated, store.ToolMeasurement{DurationMS: obs.DurationMS, ExitStatus: obs.ExitStatus, ReasonCode: obs.ReasonCode})
+	return t.recordToolDoneDurable(turnID, ordinal, tool, args, obs.Text, observedOutcome(obs), obs.Truncated, store.ToolMeasurement{DurationMS: obs.DurationMS, ExitStatus: obs.ExitStatus, ReasonCode: obs.ReasonCode, LedgerSeq: obs.LedgerSeq})
 }
 
 func (t appTranscript) recordToolDoneDurable(turnID string, ordinal int, tool, args, result string, outcome interaction.Outcome, truncated bool, m store.ToolMeasurement) (bool, error) {
@@ -654,8 +690,62 @@ func (t toolDiscovererAdapter) Show(ref string) (identity.ToolCard, error) {
 		Examples: c.Examples, Primary: c.Primary, Reason: c.Reason, Receipt: c.Receipt, Parameters: c.Parameters}, nil
 }
 
+var producerGateFor = func(dataDir string) (witness.ProducerGate, error) {
+	g, err := updates.NewProducerGate(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
 type witnessMinter struct {
 	door *ledgerAdapter
+
+	successor *successorDoor
+
+	gate witness.ProducerGate
+}
+
+type successorDoor struct {
+	mu      sync.Mutex
+	keyPath string
+	st      interface {
+		SuccessorCommitments() ([]store.SuccessorRecord, error)
+	}
+
+	held func() bool
+
+	afterTake, afterAppend, afterRead, beforeLock func()
+}
+
+var errSuccessorRecordHeld = errors.New("the record is held, so nothing was set aside")
+
+func (d *successorDoor) setAside(successorKeyFile []byte) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.held != nil && d.held() {
+		return false, errSuccessorRecordHeld
+	}
+	return continuity.SetSuccessorAside(successorKeyFile, d.keyPath, func(commitment string) (bool, error) {
+		done, err := d.recorded(commitment)
+		if d.afterRead != nil {
+			d.afterRead()
+		}
+		return done, err
+	})
+}
+
+func (d *successorDoor) recorded(commitment string) (bool, error) {
+	recs, err := d.st.SuccessorCommitments()
+	if err != nil {
+		return false, err
+	}
+	for _, r := range recs {
+		if r.Commitment == commitment {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m witnessMinter) MintWitnessed(receipt witness.WitnessReceipt, witnessKeyID string) (*ledger.Event, error) {
@@ -674,7 +764,73 @@ func (m witnessMinter) MintWitnessed(receipt witness.WitnessReceipt, witnessKeyI
 			WitnessSigB64:                  receipt.WitnessSignature.SigB64,
 		},
 	}
-	return m.door.appendHead(ledger.EventSystemWitnessed, 0, payload)
+	return m.appendWithSuccessor(receipt, payload)
+}
+
+func (m witnessMinter) appendWithSuccessor(receipt witness.WitnessReceipt, payload map[string]any) (*ledger.Event, error) {
+	if m.successor == nil {
+		return m.door.appendHead(ledger.EventSystemWitnessed, 0, payload)
+	}
+
+	d := m.successor
+	if d.beforeLock != nil {
+		d.beforeLock()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	claim, err := continuity.TakeSuccessor(d.keyPath, d.recorded)
+	if err != nil {
+		logsink.Warn("escrow.error", "the head for record %d is minted without the successor set aside for the record: %v", receipt.LedgerOrdinal, err)
+	}
+	if claim != nil {
+		payload["successor_commitment"] = claim.Commitment
+		if d.afterTake != nil {
+			d.afterTake()
+		}
+	}
+	evt, err := m.door.appendHead(ledger.EventSystemWitnessed, 0, payload)
+	if err != nil || claim == nil {
+
+		return evt, err
+	}
+	if d.afterAppend != nil {
+		d.afterAppend()
+	}
+	if rerr := claim.Recorded(); rerr != nil {
+
+		logsink.Warn("escrow.error", "record %d carries the successor %s; its claim was not removed: %v", evt.Seq, claim.Commitment, rerr)
+	}
+	return evt, nil
+}
+
+func (m witnessMinter) MintWitnessedWithContext(receipt witness.WitnessReceipt, witnessKeyID string, context json.RawMessage) (*ledger.Event, error) {
+	if m.gate == nil {
+		return nil, fmt.Errorf("%w: this program has no producer gate", witness.ErrProducerHeld)
+	}
+	if err := m.gate.Open(); err != nil {
+		return nil, fmt.Errorf("%w: %v", witness.ErrProducerHeld, err)
+	}
+	if receipt.ContextSHA256 == "" || len(context) == 0 {
+		return nil, fmt.Errorf("the receipt for record %d carries no context to mint with", receipt.LedgerOrdinal)
+	}
+	if digest, err := witness.ContextDigest(context); err != nil || digest != receipt.ContextSHA256 {
+		return nil, fmt.Errorf("the context does not digest to the receipt's %s (%v)", receipt.ContextSHA256, err)
+	}
+	payload := map[string]any{
+		"receipt": store.WitnessReceiptPayload{
+			IdentityID:                     receipt.IdentityID,
+			PreviousWitnessedLedgerOrdinal: receipt.PreviousWitnessedLedgerOrdinal,
+			PreviousWitnessedLedgerHash:    receipt.PreviousWitnessedLedgerHash,
+			LedgerOrdinal:                  receipt.LedgerOrdinal,
+			LedgerHash:                     receipt.LedgerHash,
+			WitnessedAt:                    receipt.WitnessedAt,
+			WitnessKeyID:                   witnessKeyID,
+			WitnessSigB64:                  receipt.WitnessSignature.SigB64,
+			ContextSHA256:                  receipt.ContextSHA256,
+		},
+		"context": context,
+	}
+	return m.appendWithSuccessor(receipt, payload)
 }
 
 type trustEpochGuard struct {

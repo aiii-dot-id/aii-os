@@ -337,7 +337,7 @@ anything that would need a write while SAFE holds.`
 func (a *App) startSafeBoot(t safeTrigger, detail string) error {
 	cfg := a.configSnapshot()
 
-	rollsBack := safePostures[t].passedBefore && endsForRollback(cfg)
+	rollsBack := safePostures[t].passedBefore && a.endsForRollback(cfg)
 	if rollsBack {
 		detail += rollbackArmedSays
 	}
@@ -352,17 +352,13 @@ func (a *App) startSafeBoot(t safeTrigger, detail string) error {
 		a.store = nil
 	}
 
-	st, err := store.OpenReadOnly(cfg.Identity.DBPath)
+	st, viewPath, inMemory, err := a.openSafeReadOnlyStore(cfg)
 	if err != nil {
-		logsink.Warn("safe.start", "no prior projection to mount read-only (%v) — using an empty in-memory view", err)
-		st, err = store.NewMemory()
-		if err != nil {
 
-			return fmt.Errorf("boot-SAFE could not build even the memory view: %w", err)
-		}
+		return err
 	}
 	a.store = st
-	a.databaseView.Store(&databaseView{store: st, notice: reason})
+	a.databaseView.Store(&databaseView{store: st, path: viewPath, inMemory: inMemory, notice: reason})
 
 	if a.rings == nil {
 		a.rings = ring.NewManager()
@@ -395,6 +391,7 @@ func (a *App) startSafeBoot(t safeTrigger, detail string) error {
 		a.adoptRuntime(llmEntry, a.llmClient)
 	}
 	a.llmSwap = newSwappableLLM(a.llmClient)
+	a.failoverMovedCurrent(true)
 
 	toolReg, err := a.newToolRegistry(cfg)
 	if err != nil {
@@ -402,34 +399,15 @@ func (a *App) startSafeBoot(t safeTrigger, detail string) error {
 		return err
 	}
 
-	a.applySubstrate(cfg)
-	toolReg.SetExtraRoots(cfg.Tools.ExtraRoots)
+	a.applySubstrate(func() Config { return cfg })
+	applyRoots(toolReg, cfg)
 
 	a.toolReg = toolReg
 	a.applySavedSandbox(cfg)
 	a.loadRing5()
 
 	a.safeTools = &safeToolRecord{st: a.store}
-
-	safeLimits := limitsFor(cfg, llmEntry, cc.Model)
-	a.conv = conversation.New(a.llmSwap, appToolExecutor{a}, appToolDefiner{a},
-		a.safeTools, appEmitter{a: a}, conversation.Config{
-
-			MaxIterations:         safeLimits.Value(maxToolRoundsSetting),
-			TurnTokenBudget:       safeLimits.Value(turnTokenBudgetSetting),
-			TurnTime:              safeLimits.turnTime,
-			MaxToolCalls:          safeLimits.Value(maxToolCallsSetting),
-			WrapUpAtCallLimit:     true,
-			Checkpoint:            safeLimits.cfg.Agency.checkpoint(),
-			ToolSchemaRefusals:    toolSchemaRefusalsSetting.n(cfg),
-			MaxToolResultChars:    safeLimits.N(toolResultCharsSetting),
-			ContextBudgetTokens:   promptBudget,
-			ContextBudgetFallback: budgetGuess,
-			ThinkingBudget:        llmEntry.ThinkingBudget,
-
-			ReplaySafe:    replaySafeHook(toolReg),
-			ImagesRefused: a.imagesRefused,
-		})
+	a.conv = a.newSafeConversation(cfg, llmEntry, cc.Model, toolReg, promptBudget, budgetGuess)
 	gateBudget := promptBudget
 	facilityBudget, facilitySource := a.currentFacilityBudget()
 	if facilityBudget > 0 {
@@ -439,10 +417,10 @@ func (a *App) startSafeBoot(t safeTrigger, detail string) error {
 	a.promptGate.SetWindowKnown(facilitySource.window())
 	a.composer = a.newComposer(promptBudget)
 
-	a.composer.SetName(a.store.IdentityName())
+	a.setComposerName()
 	a.composer.SetPluginOperations(pluginOperations(toolReg))
 
-	door := &ledgerAdapter{Ledger: a.ledger, kp: a.keyPair, st: st, onIntegrity: a.integrityLost}
+	door := &ledgerAdapter{Ledger: a.ledger, kp: a.keyPair, st: st, onIntegrity: a.integrityLost, held: a.heldSecrets}
 	a.wireProjects(cfg)
 	a.adoptEngine(identity.NewEngine(st, door, a.rings, toolDiscovererAdapter{toolReg}, identity.Ports{
 		Projects:           projectsAdapter{a},
@@ -476,42 +454,48 @@ func (a *App) startSafeBoot(t safeTrigger, detail string) error {
 	a.sections.SetSafeSource(a.SafeMode)
 	a.snapshotUILayoutPath(cfg.Identity.LedgerPath)
 
-	if a.dashboard == nil {
-		d, err := a.newDashboard(a.buildLiveHandler())
-		if err != nil {
-			return fmt.Errorf("boot-SAFE dashboard credentials: %w", err)
-		}
-		a.dashboard = d
-		a.dashboard.SetQuiesceGate(a.gate)
-		_, derr := a.dashboard.Start(tlsDirFor(cfg))
-		if derr != nil {
-			return fmt.Errorf("boot-SAFE dashboard start: %w", derr)
-		}
-		if safePostures[t].degraded {
-			fmt.Printf("AII OS — %s [DEGRADED]\n", a.resolveDisplayName())
-			a.printDashboardURLs()
-			fmt.Printf("%s\n", reason)
-		} else {
-			fmt.Printf("AII OS — %s [SAFE MODE]\n", a.resolveDisplayName())
-			a.printDashboardURLs()
-			fmt.Printf("SAFE: %s\n", reason)
-		}
+	releaseSafeBroadcast, err := a.prepareSafeBootDashboard(cfg, t, reason)
+	if err != nil {
+		return err
 	}
+	defer releaseSafeBroadcast(false)
 	a.wireInteractionView()
 	a.dashboard.SetSections(a.sections)
 	a.dashboard.SetLayoutSource(a.currentUILayout)
 	a.loadUILayout(false)
 	a.warnTempHome(cfg.Identity.LedgerPath)
 
-	if err := a.pn.Wire(publicNameSettingsOf(cfg)); err != nil {
-		logsink.Warn("route.refusal", "%v — the dashboard serves the local certificate until this is fixed", err)
-	}
+	a.wirePublicNameAndRelease(cfg, releaseSafeBroadcast)
 
 	if !safePostures[t].unhealthy && !rollsBack {
-		updates.WriteBootMarker(filepath.Dir(cfg.Identity.LedgerPath))
+		updates.WriteBootMarker(filepath.Dir(a.claimedLedgerPath(cfg)))
 		a.dropSettledConfigCopies(cfg.SourcePath)
 	}
 	return nil
+}
+
+func (a *App) newSafeConversation(cfg Config, llmEntry providerEntry, model string, toolReg *tools.Registry, promptBudget int, budgetGuess bool) *conversation.Loop {
+
+	safeLimits := limitsFor(cfg, llmEntry, model)
+	return conversation.New(a.llmSwap, appToolExecutor{a}, appToolDefiner{a},
+		a.safeTools, appEmitter{a: a}, conversation.Config{
+
+			MaxIterations:         safeLimits.Value(maxToolRoundsSetting),
+			TurnTokenBudget:       safeLimits.Value(turnTokenBudgetSetting),
+			TurnTime:              safeLimits.turnTime,
+			MaxToolCalls:          safeLimits.Value(maxToolCallsSetting),
+			WrapUpAtCallLimit:     true,
+			Checkpoint:            safeLimits.cfg.Agency.checkpoint(),
+			ToolSchemaRefusals:    toolSchemaRefusalsSetting.n(cfg),
+			WallFact:              a.wallFact,
+			MaxToolResultChars:    safeLimits.N(toolResultCharsSetting),
+			ContextBudgetTokens:   promptBudget,
+			ContextBudgetFallback: budgetGuess,
+			ThinkingBudget:        llmEntry.ThinkingBudget,
+
+			ReplaySafe:    replaySafeHook(toolReg),
+			ImagesRefused: a.imagesRefused,
+		})
 }
 
 func (a *App) adoptEngine(e *identity.Engine) {
@@ -625,6 +609,14 @@ func (r *safeToolRecord) recordToolDone(turnID string, ordinal int, tool string,
 	return fmt.Errorf("SAFE tool record: no started call matches %s #%d (%s)", turnID, ordinal, tool)
 }
 
+func (r *safeToolRecord) RecordToolStartDurable(turnID string, ordinal int, callID, tool, args, model string, _ *interaction.RequestFacts) (bool, error) {
+	return false, r.RecordToolStart(turnID, ordinal, callID, tool, args, model)
+}
+
+func (r *safeToolRecord) RecordToolDoneDurable(turnID string, ordinal int, tool, args string, obs conversation.Observation) (bool, error) {
+	return false, r.RecordToolDone(turnID, ordinal, tool, args, obs)
+}
+
 func (r *safeToolRecord) TranscriptResultExcerptLimit() int { return 0 }
 
 func (r *safeToolRecord) Events() []SafeToolEvent {
@@ -665,4 +657,59 @@ func (r *safeToolRecord) RecordDurableCompletion(turn string, ordinal int, tool,
 		r.events = append(r.events[:0], r.events[1:]...)
 	}
 	return nil
+}
+
+func (a *App) prepareSafeBootDashboard(cfg Config, t safeTrigger, reason string) (func(bool), error) {
+	outerHeld := a.dashboard != nil && a.dashboard.PendingConfigBroadcastHeld()
+	if err := a.ensureSafeBootDashboard(cfg, t, reason); err != nil {
+		return nil, err
+	}
+	if outerHeld {
+		return func(bool) {}, nil
+	}
+	return a.holdPendingConfigBroadcast(), nil
+}
+
+func (a *App) ensureSafeBootDashboard(cfg Config, t safeTrigger, reason string) error {
+	if a.dashboard != nil {
+		return nil
+	}
+	d, err := a.newDashboard(a.buildLiveHandler())
+	if err != nil {
+		return fmt.Errorf("boot-SAFE dashboard credentials: %w", err)
+	}
+	a.dashboard = d
+	a.dashboard.SetQuiesceGate(a.gate)
+	a.dashboard.HoldPendingConfigBroadcast()
+	if _, derr := a.dashboard.Start(tlsDirFor(cfg)); derr != nil {
+		return fmt.Errorf("boot-SAFE dashboard start: %w", derr)
+	}
+	if safePostures[t].degraded {
+		fmt.Printf("AII OS — %s [DEGRADED]\n", a.resolveDisplayName())
+		a.printDashboardURLs()
+		fmt.Printf("%s\n", reason)
+	} else {
+		fmt.Printf("AII OS — %s [SAFE MODE]\n", a.resolveDisplayName())
+		a.printDashboardURLs()
+		fmt.Printf("SAFE: %s\n", reason)
+	}
+	return nil
+}
+
+func (a *App) openSafeReadOnlyStore(cfg Config) (*store.Store, string, bool, error) {
+	claimed := a.claimedDBPath(cfg)
+	st, err := store.OpenReadOnly(claimed)
+	if err != nil {
+		logsink.Warn("safe.start", "no prior projection to mount read-only (%v) — using an empty in-memory view", err)
+		st, err = store.NewMemory()
+		if err != nil {
+			return nil, "", true, fmt.Errorf("boot-SAFE could not build even the memory view: %w", err)
+		}
+		return st, "", true, nil
+	}
+	viewPath := claimed
+	if abs, aerr := filepath.Abs(claimed); aerr == nil {
+		viewPath = abs
+	}
+	return st, viewPath, false, nil
 }

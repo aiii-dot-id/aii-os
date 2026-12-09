@@ -11,7 +11,7 @@ const HELLO_GRACE_MS = 1000;
 const SLOTS = ['rail', 'main-tabs', 'panel', 'dock', 'overlay'];
 const SLOT_EL = { rail: 'slot-rail', panel: 'slot-panel', dock: 'slot-dock', overlay: 'slot-overlay' };
 
-const mobileMQ = window.matchMedia('(max-width: 767px)');
+const mobileMQ = window.matchMedia('not all and (min-width: 768px)');
 function profileName() { return mobileMQ.matches ? 'mobile' : 'desktop'; }
 
 export function frame(msg) {

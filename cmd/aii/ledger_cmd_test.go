@@ -411,6 +411,8 @@ func TestLedgerShowMarksTheSealedRowsNoHeadProved(t *testing.T) {
 	}
 }
 
+const showPartialLineMarker = "zz-partial-line-qq"
+
 // A FILE BEING WRITTEN. A host holds the ledger open and its last line is
 // not yet whole: every complete record is printed as verified, the partial
 // line is not a record and is not printed, standard error says so, and the
@@ -432,7 +434,7 @@ func TestLedgerShowStopsAtTheLastCompleteLineOfAFileBeingWritten(t *testing.T) {
 	// assertion was reading a hash. Hex is [0-9a-f], so a marker
 	// carrying 'z' cannot collide with one, and the assertion now means
 	// what it says.
-	if _, err := w.WriteString(`{"entry":{"content":"zz-partial-line-qq`); err != nil {
+	if _, err := w.WriteString(`{"entry":{"content":"` + showPartialLineMarker); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
@@ -452,9 +454,87 @@ func TestLedgerShowStopsAtTheLastCompleteLineOfAFileBeingWritten(t *testing.T) {
 			t.Fatalf("row %d marked:\n%s", r.seq, out)
 		}
 	}
-	if strings.Contains(out, "zz-partial-line-qq") {
+	if strings.Contains(out, showPartialLineMarker) {
 		t.Fatal("the partial line was printed")
 	}
+}
+
+// THE MARKER ABOVE IS NOT HEX BECAUSE A HEX ONE IS FOUND INSIDE THE HASHES.
+// The comment there records a probe that caught the collision once on a
+// loaded machine. This test makes the same point on every run, from that
+// run's own output: it takes a four-character window that occurs only
+// inside a run of hex digits and shows that a whole-output scan for it
+// succeeds. A marker equal to that window would fail the test above
+// without the partial line ever having been printed.
+func TestAHexMarkerIsFoundInsideTheHashesThisShowPrints(t *testing.T) {
+	f := newShowFixture(t, true)
+	code, out, errOut := runShow(t, trustHeads, "-dir", f.dir)
+	if code != 0 || errOut != "" {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	runs := hexDigitRuns(out, 64)
+	if len(runs) == 0 {
+		t.Fatalf("no run of 64 hex digits in the output:\n%s", out)
+	}
+	confined := ""
+	for _, run := range runs {
+		for i := 0; i+4 <= len(run); i++ {
+			cand := run[i : i+4]
+			inRuns := 0
+			for _, other := range runs {
+				inRuns += strings.Count(other, cand)
+			}
+			if strings.Count(out, cand) == inRuns {
+				confined = cand
+				break
+			}
+		}
+		if confined != "" {
+			break
+		}
+	}
+	if confined == "" {
+		t.Fatalf("no four-character window is confined to the hex runs:\n%s", out)
+	}
+	at := strings.Index(out, confined)
+	if at < 0 {
+		t.Fatalf("%q is in a run but not in the output", confined)
+	}
+	t.Logf("a marker of %q would be found at byte %d, inside a hash; %d run(s) of 64 hex digits",
+		confined, at, len(runs))
+	// The shared marker the test above uses cannot be found this way: it
+	// carries a non-hex byte, and no run of hex digits contains one.
+	marker := showPartialLineMarker
+	for i := 0; i < len(marker); i++ {
+		if !isHexDigitByte(marker[i]) {
+			return
+		}
+	}
+	t.Fatalf("the marker %q is all hex digits; it can collide with a hash", marker)
+}
+
+// hexDigitRuns returns every run of at least n hex digits in s.
+func hexDigitRuns(s string, n int) []string {
+	var runs []string
+	for i := 0; i < len(s); {
+		if !isHexDigitByte(s[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && isHexDigitByte(s[j]) {
+			j++
+		}
+		if j-i >= n {
+			runs = append(runs, s[i:j])
+		}
+		i = j
+	}
+	return runs
+}
+
+func isHexDigitByte(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
 }
 
 // THE FILTERS CHOOSE WHAT IS PRINTED; THE WALK STILL STARTS AT RECORD 1.

@@ -101,7 +101,7 @@ func TestTheJudgmentOfEverySetReachesTheWire(t *testing.T) {
 		return pluginfacility.Availability{HostKnown: true, HostTotal: 32 << 30, HostAvailable: 16 << 30}
 	}
 	a := selectionApp(t, roots, noGPU, nil)
-	a.pluginOpts.FreeDisk = func(string) (int64, error) { return 100 << 30, nil }
+	a.pluginOpts.FreeDisk = func(string) (int64, int64, error) { return 100 << 30, 0, nil }
 	h := newPluginRuntime(a)
 	ev, err := h.Verify(t.Context(), pkg)
 	if err != nil {

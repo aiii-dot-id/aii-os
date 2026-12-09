@@ -20,12 +20,12 @@ import (
 // routes reachable, so nothing admitted ever meets it.
 func TestNothingIsCallableOrPublishedBeforeTheCommit(t *testing.T) {
 	st := newBrokerStore(t)
-	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{"org.example.mcp": {Tools: true}}})
+	reg := newRegistry(t)
+	pkg := effectsPkg(t, "org.example.mcp", []byte(`[{"id":"roundtrip","summary":"Refresh the server's tools","effects":"write.local","capabilities":["tools.publish"]}]`), responderGuest(), []string{"tools.publish", "net.outbound:mcp.example.test:443"})
+	h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{"org.example.mcp": bindUnsignedTestGrant(t, pkg, broker.Grant{Tools: true})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := newRegistry(t)
-	pkg := effectsPkg(t, "org.example.mcp", []byte(`[{"id":"roundtrip","summary":"Refresh the server's tools","effects":"write.local","capabilities":["tools.publish"]}]`), responderGuest(), []string{"tools.publish", "net.outbound:mcp.example.test:443"})
 	ap, err := ActivateShadow(context.Background(), pkg, reg, &Options{Broker: h})
 	if err != nil {
 		t.Fatalf("ActivateShadow: %v", err)

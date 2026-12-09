@@ -6,11 +6,49 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 var reHostBound = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func ValidHostBound(v string) bool { return reHostBound.MatchString(v) }
+
+func splitHostVersion(v string) (core string, prerelease bool, ok bool) {
+	if ValidHostBound(v) {
+		return v, false, true
+	}
+	c, pre, hasDash := strings.Cut(v, "-")
+	if !hasDash || pre == "" || strings.Contains(pre, "+") || !ValidHostBound(c) {
+		return "", false, false
+	}
+	if !semver.IsValid("v0.0.0-" + pre) {
+		return "", false, false
+	}
+	return c, true, true
+}
+
+func ValidHostVersion(v string) bool {
+	_, _, ok := splitHostVersion(v)
+	return ok
+}
+
+func CompareHostToBound(hostVersion, bound string) (int, bool) {
+	if !ValidHostBound(bound) {
+		return 0, false
+	}
+	core, prerelease, ok := splitHostVersion(hostVersion)
+	if !ok {
+		return 0, false
+	}
+	if c := CompareHostBounds(core, bound); c != 0 {
+		return c, true
+	}
+	if prerelease {
+		return -1, true
+	}
+	return 0, true
+}
 
 func CompareHostBounds(a, b string) int {
 	as, bs := strings.Split(a, "."), strings.Split(b, ".")

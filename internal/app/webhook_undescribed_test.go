@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/aiii-dot-id/aii-os/internal/packagefmt"
 	"github.com/aiii-dot-id/aii-os/internal/pluginhost"
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
@@ -24,7 +25,7 @@ func TestAChannelAdaptersWebhookWithNoDescribedChannelIsAnswered503(t *testing.T
 	if err := a.toolReg.RegisterHostOp(describe, id); err != nil {
 		t.Fatal(err)
 	}
-	addPlugin(a, &pluginhost.ActivePlugin{ID: id, Webhooks: []pluginhost.WebhookDecl{decl},
+	addPlugin(a, &pluginhost.ActivePlugin{ID: id, Tier: packagefmt.TierT1, PublisherID: "webhook.test", Webhooks: []pluginhost.WebhookDecl{decl},
 		Channel: &pluginhost.Channel{PluginID: id, Describe: describe.name, Send: "pl_" + id + "_send", Receive: "pl_" + id + "_receive"}})
 	grantSecret(t, a, id, "tok", "push", "AII_TEST_PUSH_TOKEN", "sekret")
 
@@ -96,7 +97,7 @@ func TestAnAdapterDescribedOnceKeepsCarryingItsChannelWhileALaterDescribeFails(t
 		t.Fatal(err)
 	}
 	channel := func() *pluginhost.ActivePlugin {
-		return &pluginhost.ActivePlugin{ID: id, Webhooks: []pluginhost.WebhookDecl{decl},
+		return &pluginhost.ActivePlugin{ID: id, Tier: packagefmt.TierT1, PublisherID: "webhook.test", Webhooks: []pluginhost.WebhookDecl{decl},
 			Channel: &pluginhost.Channel{PluginID: id, Describe: describe.name, Send: "pl_" + id + "_send", Receive: "pl_" + id + "_receive"}}
 	}
 	addPlugin(a, channel())

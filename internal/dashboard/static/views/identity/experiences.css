@@ -16,7 +16,7 @@
 .experience__h { margin:0 0 var(--s-1); font-family:var(--font-page); font-size:var(--t-xs); line-height:var(--t-xs-lh); font-weight:600; color:var(--text-2); }
 .experience__in-words { font-family:var(--font-voice); font-size:var(--v-sm); line-height:var(--v-sm-lh); white-space:pre-wrap; overflow-wrap:anywhere; }
 .experience__as-written { margin:0; font-family:var(--font-code); font-size:var(--t-xs); line-height:var(--t-xs-lh); white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text); }
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .experience__open { grid-template-columns:minmax(0, 1fr); }
   .experiences__filters { display:grid; grid-template-columns:max-content minmax(0, 1fr); }
   .experiences__filters > .c-filter:not(.c-filter--check), .experiences__filters > .c-filter__dates:not([hidden]), .experiences__filters > .c-filter__dates > .c-filter { display:grid; grid-template-columns:subgrid; grid-column:1 / -1; row-gap:var(--s-2); }

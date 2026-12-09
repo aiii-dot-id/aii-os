@@ -11,15 +11,19 @@ import (
 const WebhooksFile = "webhooks.json"
 
 const (
-	MaxWebhooks         = 16
-	DefaultWebhookBytes = 64 << 10
-	MaxWebhookBytes     = 256 << 10
+	MaxWebhooks                  = 16
+	DefaultWebhookBytes          = 64 << 10
+	MaxWebhookBytes              = 256 << 10
+	DefaultWebhookMaxSkewSeconds = 300
+	MaxWebhookMaxSkewSeconds     = 3600
 )
 
 const (
 	SchemeHMACSHA256Hex = "hmac-sha256-hex"
 
 	SchemeHMACSHA256Base64 = "hmac-sha256-base64"
+
+	SchemeHMACSHA256Timestamped = "hmac-sha256-timestamped"
 
 	SchemeTwilio = "twilio"
 
@@ -41,6 +45,17 @@ type WebhookSignature struct {
 	SecretSetting string `json:"secret_setting,omitempty"`
 
 	EmailSetting string `json:"email_setting,omitempty"`
+
+	TimestampHeader  string `json:"timestamp_header,omitempty"`
+	DeliveryIDHeader string `json:"delivery_id_header,omitempty"`
+	MaxSkewSeconds   int    `json:"max_skew_seconds,omitempty"`
+}
+
+func (s *WebhookSignature) EffectiveMaxSkewSeconds() int {
+	if s == nil || s.MaxSkewSeconds <= 0 {
+		return DefaultWebhookMaxSkewSeconds
+	}
+	return s.MaxSkewSeconds
 }
 
 type WebhookDecl struct {
@@ -98,9 +113,9 @@ func ParseWebhooks(raw []byte, methods []string, settings []SettingDecl) ([]Webh
 			return nil, fmt.Errorf("webhook %q: a signature is required; the public origin is public", d.Path)
 		}
 		switch d.Signature.Scheme {
-		case SchemeHMACSHA256Hex, SchemeHMACSHA256Base64, SchemeTwilio, SchemeToken, SchemeGoogleOIDC:
+		case SchemeHMACSHA256Hex, SchemeHMACSHA256Base64, SchemeHMACSHA256Timestamped, SchemeTwilio, SchemeToken, SchemeGoogleOIDC:
 		default:
-			return nil, fmt.Errorf("webhook %q: scheme %q is not hmac-sha256-hex, hmac-sha256-base64, twilio, token or google-oidc", d.Path, d.Signature.Scheme)
+			return nil, fmt.Errorf("webhook %q: scheme %q is not hmac-sha256-hex, hmac-sha256-base64, hmac-sha256-timestamped, twilio, token or google-oidc", d.Path, d.Signature.Scheme)
 		}
 		if !reHeaderName.MatchString(d.Signature.Header) {
 			return nil, fmt.Errorf("webhook %q: header %q is not a header name", d.Path, d.Signature.Header)
@@ -124,6 +139,44 @@ func ParseWebhooks(raw []byte, methods []string, settings []SettingDecl) ([]Webh
 			}
 			if !secrets[d.Signature.SecretSetting] {
 				return nil, fmt.Errorf("webhook %q: secret_setting %q is not a secret-typed setting this package declares", d.Path, d.Signature.SecretSetting)
+			}
+		}
+		if d.Signature.Scheme == SchemeHMACSHA256Timestamped {
+			if strings.EqualFold(d.Signature.Header, "Content-Type") {
+				return nil, fmt.Errorf("webhook %q: header %q is reserved under hmac-sha256-timestamped because Content-Type is signed input", d.Path, d.Signature.Header)
+			}
+			if !reHeaderName.MatchString(d.Signature.TimestampHeader) {
+				return nil, fmt.Errorf("webhook %q: timestamp_header %q is not a header name", d.Path, d.Signature.TimestampHeader)
+			}
+			if strings.EqualFold(d.Signature.TimestampHeader, d.Signature.Header) {
+				return nil, fmt.Errorf("webhook %q: timestamp_header %q must differ from header", d.Path, d.Signature.TimestampHeader)
+			}
+			if strings.EqualFold(d.Signature.TimestampHeader, "Content-Type") {
+				return nil, fmt.Errorf("webhook %q: timestamp_header %q is reserved under hmac-sha256-timestamped because Content-Type is signed input", d.Path, d.Signature.TimestampHeader)
+			}
+			if d.Signature.DeliveryIDHeader != "" {
+				if !reHeaderName.MatchString(d.Signature.DeliveryIDHeader) {
+					return nil, fmt.Errorf("webhook %q: delivery_id_header %q is not a header name", d.Path, d.Signature.DeliveryIDHeader)
+				}
+				if strings.EqualFold(d.Signature.DeliveryIDHeader, d.Signature.Header) || strings.EqualFold(d.Signature.DeliveryIDHeader, d.Signature.TimestampHeader) {
+					return nil, fmt.Errorf("webhook %q: delivery_id_header %q must differ from header and timestamp_header", d.Path, d.Signature.DeliveryIDHeader)
+				}
+				if strings.EqualFold(d.Signature.DeliveryIDHeader, "Content-Type") {
+					return nil, fmt.Errorf("webhook %q: delivery_id_header %q is reserved under hmac-sha256-timestamped because Content-Type is signed input", d.Path, d.Signature.DeliveryIDHeader)
+				}
+			}
+			if d.Signature.MaxSkewSeconds < 0 || d.Signature.MaxSkewSeconds > MaxWebhookMaxSkewSeconds {
+				return nil, fmt.Errorf("webhook %q: max_skew_seconds must be 0..%d", d.Path, MaxWebhookMaxSkewSeconds)
+			}
+		} else {
+			if d.Signature.TimestampHeader != "" {
+				return nil, fmt.Errorf("webhook %q: timestamp_header belongs to hmac-sha256-timestamped only", d.Path)
+			}
+			if d.Signature.DeliveryIDHeader != "" {
+				return nil, fmt.Errorf("webhook %q: delivery_id_header belongs to hmac-sha256-timestamped only", d.Path)
+			}
+			if d.Signature.MaxSkewSeconds != 0 {
+				return nil, fmt.Errorf("webhook %q: max_skew_seconds belongs to hmac-sha256-timestamped only", d.Path)
 			}
 		}
 		if d.MaxBodyBytes < 0 || d.MaxBodyBytes > MaxWebhookBytes {

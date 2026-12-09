@@ -27,7 +27,7 @@ export function toolsCardHTML(note = () => '') {
   sheet('views/settings/permissions.css').catch(() => {});
   const held = pending.waiting();
   const on = t => (held && held.tool === t.name ? held.enabled : t.enabled);
-  const n = (S.stats && S.stats.name) || '', name = n && n !== 'Unnamed' ? n : '';
+  const name = (S.stats && S.stats.name) || '';
   return '<section class="permissions__part" data-tools aria-labelledby="tools-h" aria-describedby="tools-hint">' +
     '<h3 id="tools-h" class="permissions__h3">' + esc(W.tools) + '<span class="permissions__soft"> · ' + S.tools.length + '</span></h3>' +
     '<p id="tools-hint" class="permissions__hint">' + esc(name ? fill(W.toolsHint, { name }) : W.toolsHintUnnamed) + '</p>' +
@@ -35,7 +35,7 @@ export function toolsCardHTML(note = () => '') {
       '<li class="permissions__row"><label class="permissions__switch permissions__switch--row"><span class="permissions__words"><span>' + esc(t.name) +
       (t.plugin ? '<span class="permissions__soft"> · ' + esc(fill(W.toolFrom, { plugin: t.plugin })) + '</span>' : '') + '</span>' +
       '<span class="permissions__hint">' + esc(t.description) + note(t) + '</span></span>' +
-      '<input type="checkbox" role="switch" class="permissions__sw" data-tool="' + esc(t.name) + '"' + (on(t) ? ' checked' : '') + (held ? ' disabled' : '') + '></label></li>').join('') + '</ul>' +
+      '<input type="checkbox" role="switch" class="permissions__sw" data-tool="' + esc(t.name) + '" data-authoritative' + (on(t) ? ' checked' : '') + (held ? ' disabled' : '') + '></label></li>').join('') + '</ul>' +
     '<p class="permissions__said" data-announce>' + esc(notice) + '</p></section>';
 }
 

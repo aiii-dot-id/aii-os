@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -34,7 +32,7 @@ const pick = name => { const r = rowOf(name).querySelector('input'); r.checked =
 const other = name => { pick('other'); const sel = $('fb-provider'); sel.value = String(providers.findIndex(p => p.name === name)); sel.dispatchEvent(new Event('change')); };
 async function run() {
   await until(() => sockets.length > 0);
-  sockets[0].open(); sockets[0].say({ type: 'status', stats: { name: '(not born)' } });
+  sockets[0].open(); sockets[0].say({ type: 'status', stats: { born: false, name: '' } });
   await until(() => $('fb-birth') && $('fb-choices'), 5000);
   sockets[0].say({ type: 'providers', providers }); await pause(200);
   // The subscriptions are rows of their own; the one not signed in says how.

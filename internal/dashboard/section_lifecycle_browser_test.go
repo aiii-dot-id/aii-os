@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -14,11 +12,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/sections"
 )
 
-// sectionAtTopLevel runs a built-in section's own modules in a page of the
-// harness, its bridge answered by the page: what the section does with what it
-// is told can be read here, as a sandboxed frame's cannot. Nothing of the section
-// differs but the API it is handed. The section's body stands in the page, and
-// script runs once main.js has.
 const sectionHostAPI = `
 export const host = { subs: new Map(), acts: [], answers: {}, tokens: {} };
 host.tell = (topic, data, before) => (host.subs.get(topic) || []).forEach(cb => cb(data, before));
@@ -64,14 +57,6 @@ import { host } from '/section-api.js';
 </script></body>`, modules
 }
 
-// STATUS IN ITS SECTION FOLLOWS THE TURN AND READS AGAIN, as it does in the page:
-//   - a connection lost before it was first drawn says nothing of now: frames
-//     from before the loss are shown and not taken as read, so the heading says
-//     nothing until both have come since;
-//   - entered, it asks for its own read of the spend, so one lost is read again;
-//   - while the identity answers it says so, from the page's turn;
-//   - a turn that ends reads the spend again, of the same usage or not, and so
-//     does the status frame's count of accounted calls, and nothing else.
 func TestStatusInItsSectionFollowsTheTurnAndReadsAgain(t *testing.T) {
 	tree, err := builtInStatusTree()
 	if err != nil {
@@ -83,7 +68,7 @@ host.answers['spend.read'] = () => ({ days: [] });
 await import('/main.js');
 const says = () => document.getElementById('status-stack').textContent;
 const spends = () => host.sent('spend.read').length;
-const stats = (accounted) => ({ name: 'Mira', accounted });
+const stats = (accounted) => ({ born: true, name: 'Mira', accounted });
 run(async assert => {
   host.tell('connection', false);
   host.tell('status', stats(3), true);
@@ -131,9 +116,6 @@ run(async assert => {
 	runPageInEngines(t, page, modules)
 }
 
-// THE PAGE'S KEYS REACH THE PAGE FROM INSIDE A SECTION, and no others do: only
-// what shell/keys.js hears, H, P, A and S only straight after G, and from a field
-// only the chord that opens Search, which types nothing, as in the page.
 func TestOnlyThePagesKeysLeaveASection(t *testing.T) {
 	tree, err := builtInStatusTree()
 	if err != nil {
@@ -173,8 +155,6 @@ run(async assert => {
 	runPageInEngines(t, page, modules)
 }
 
-// serverWithRealStatus is the dashboard's own server with the binary's own Status
-// section, its page given the rig's reporting script.
 func serverWithRealStatus(t *testing.T, pressed *int) *Server {
 	t.Helper()
 	tree, err := builtInStatusTree()
@@ -192,10 +172,6 @@ func serverWithRealStatus(t *testing.T, pressed *int) *Server {
 	return s
 }
 
-// A CHANGE OF WIDTH LEAVES A RUNNING SECTION RUNNING, in the place it is shown in:
-// the same frame, not loaded again. A section whose address has changed starts
-// again, and is opened there. The browser's own word that the width has crossed
-// is what the rig stands in for, here where a page cannot resize its window.
 const statusAcrossWidthsDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
@@ -204,7 +180,7 @@ window.addEventListener('message', e => { if (e.data && e.data.type === 'section
 const real = window.matchMedia.bind(window);
 const heard = [];
 let phone = false;
-window.matchMedia = q => q === '(max-width: 767px)' ? { get matches() { return phone; }, addEventListener: (_, f) => heard.push(f), addListener: f => heard.push(f) } : real(q);
+window.matchMedia = q => q === 'not all and (min-width: 768px)' ? { get matches() { return phone; }, addEventListener: (_, f) => heard.push(f), addListener: f => heard.push(f) } : real(q);
 const frame = () => document.querySelector('iframe.section-frame[title="Status"]');
 const place = () => document.querySelector('[id="view-section:status"]');
 (async () => {
@@ -243,16 +219,6 @@ func TestAChangeOfWidthLeavesARunningSectionRunning(t *testing.T) {
 	runDashboardInEachEngine(t, func(t *testing.T) *Server { return serverWithRealStatus(t, &pressed) }, "/", statusAcrossWidthsDriverJS)
 }
 
-// A CONNECTION LOST BEFORE STATUS IS DRAWN IS SAID: through the real page, the
-// frames kept from before the loss are given as frames from before it. The socket
-// is the page's own, and the section is first opened while it is gone; nothing
-// from before the loss may say the heading when it comes back, until both frames
-// have come since. What the page asks goes nowhere here, and the frames are the
-// driver's, so the moment between is there to read. The order is held, not
-// waited for (run two of the gate at 0090120c, 2026-11-04, drew "Loading…"):
-// the sections list is in before both frames are kept (a list that does not
-// come fails the run at once), and once the connection is lost nothing more
-// the socket brings reaches the page; a pass says how many frames it held.
 const statusOpenedOfflineDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
@@ -275,7 +241,7 @@ window.addEventListener('message', e => { if (e.data && e.data.type === 'section
     s.onmessage = e => { const m = JSON.parse(e.data); if (m.type === 'sections') { clearTimeout(late); s.onclose = s.onerror = null; s.close(); ok(m.sections); } };
   });
   onSections(list);
-  publish({ type: 'status', stats: { name: 'Mira' } });
+  publish({ type: 'status', stats: { born: true, name: 'Mira' } });
   publish({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 8 } });
   // Then the connection lost: what the page asks goes nowhere, and what the socket brings is not heard.
   const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data'), heldBack = new WeakSet();
@@ -294,7 +260,7 @@ window.addEventListener('message', e => { if (e.data && e.data.type === 'section
   // waits by design: that the heading does not come is what is held.
   await new Promise(r => setTimeout(r, 300));
   if (/Everything is working/.test(held.text)) return report('FAIL: frames from before the loss said the heading: ' + held.text);
-  publish({ type: 'status', stats: { name: 'Mira' } });
+  publish({ type: 'status', stats: { born: true, name: 'Mira' } });
   publish({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 9 } });
   await until(() => /Everything is working/.test(held.text));
   if (!/Everything is working/.test(held.text)) return report('FAIL: both frames since did not say the heading: ' + held.text);
@@ -307,10 +273,6 @@ func TestAConnectionLostBeforeStatusIsDrawnIsSaid(t *testing.T) {
 	runDashboardInEachEngine(t, func(t *testing.T) *Server { return serverWithRealStatus(t, &pressed) }, "/", statusOpenedOfflineDriverJS)
 }
 
-// AN OPENING BELONGS TO THE PLACE IT WAS ASKED FOR. The sections' frames are still
-// on their way when the reader leaves Status for the conversation: when they come, the
-// conversation stands alone, and Status's section has not been shown, loaded or told of its address.
-// Opened again, it is shown as it would have been.
 const statusLeftWhileFramesAreHeldDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
@@ -349,9 +311,6 @@ const frame = () => document.querySelector('iframe.section-frame[title="Status"]
 })().catch(e => report('FAIL: the driver stopped: ' + ((e && e.message) || e)));
 `
 
-// FRAMES THAT DO NOT COME LEAVE THE READER WHERE THE READER IS. Still in the place,
-// the page draws it, the same module; gone from it, nothing moves them back, and
-// the page draws it when they return.
 const statusFramesDoNotComeDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
@@ -424,10 +383,6 @@ func TestAnOpeningBelongsToThePlaceItWasAskedFor(t *testing.T) {
 	})
 }
 
-// A SECTION WITH NO WORKING BRIDGE DOES NOT RUN, and the place goes back to the
-// page, the same module drawing it, though the section said hello: when the
-// bridge does not arrive, when it never answers, and when the section's own
-// modules stop after their hello. A bridge that arrives late takes the place then.
 const statusNoBridgeDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
@@ -527,15 +482,24 @@ func TestASectionWithNoWorkingBridgeLeavesThePlaceToThePage(t *testing.T) {
 	})
 }
 
-// THE PAGE'S KEYS AND THE PAGE'S TURN REACH A SECTION THROUGH THE REAL PAGE: keys
-// pressed inside the section open Search and move to a place; the page's turn is
-// said there. The whole way is walked: the frame, the bridge, keys.js, presence.js.
 const statusKeysDriverJS = `
 const report = text => fetch('/__result', { method: 'POST', body: text, keepalive: true });
 const until = async (ok, ms) => { for (let i = 0; i * 50 < (ms || 10000) && !ok(); i++) await new Promise(r => setTimeout(r, 50)); return ok(); };
 let held = null;
 const heard = [];
-window.addEventListener('message', e => { if (e.data && e.data.type === 'section-holds') { held = e.data; heard.push(e.data.text); } });
+// DIAGNOSTICS for the page's turn (0.2.2 route b item 3): what the section said, when the
+// page's turn flag changed, the page's probes and their answers, and every refusal the
+// page heard, on one clock, read
+// only when the turn is not said. They change no wait and no check.
+const timeline = [], t0 = Date.now(), at = () => Date.now() - t0;
+window.addEventListener('message', e => { if (e.data && e.data.type === 'section-holds') { held = e.data; heard.push(e.data.text); timeline.push({ t: at(), section: e.data.text.slice(0, 80) }); } });
+const realSend = WebSocket.prototype.send;
+let watched = null;
+WebSocket.prototype.send = function (data) {
+  try { const m = JSON.parse(data); if (m.type === 'probe') timeline.push({ t: at(), sent: 'probe', id: m.request_id }); } catch (_) {}
+  if (watched !== this) { watched = this; this.addEventListener('message', ev => { try { const m = JSON.parse(ev.data); if (m.type === 'probe' || m.type === 'turn' || m.type === 'error') timeline.push({ t: at(), heard: m.type, id: m.request_id, active: m.turn_active, thinking: m.thinking, message: m.message }); } catch (_) {} }); }
+  return realSend.call(this, data);
+};
 const frame = () => document.querySelector('iframe.section-frame[title="Status"]');
 (async () => {
   await until(() => document.getElementById('send-btn') && (document.getElementById('p-state') || {}).textContent);
@@ -548,9 +512,13 @@ const frame = () => document.querySelector('iframe.section-frame[title="Status"]
   const says = text => text.toLowerCase().includes(W.stateAnswering.toLowerCase());
   const answering = () => held && says(held.text);
   heard.length = 0;
+  const { S } = await import('/state.js');
+  let thinking = S.thinking;
+  Object.defineProperty(S, 'thinking', { configurable: true, enumerable: true, get: () => thinking, set: v => { timeline.push({ t: at(), thinking: v }); thinking = v; } });
+  timeline.push({ t: at(), turn: 'the page\'s turn is set' });
   (await import('/presence.js')).setThinking(true);
   await until(() => heard.some(says));
-  if (!heard.some(says)) return report('FAIL: the page\'s turn was not said in the section: ' + held.text);
+  if (!heard.some(says)) return report('FAIL: the page\'s turn was not said in the section: ' + held.text + '\n  timeline: ' + JSON.stringify(timeline));
   (await import('/presence.js')).setThinking(false);
   await until(() => !answering());
   if (answering()) return report('FAIL: the page\'s turn stayed said in the section');
@@ -572,9 +540,6 @@ func TestThePagesKeysAndTurnReachASectionThroughTheRealPage(t *testing.T) {
 	runDashboardInEachEngine(t, func(t *testing.T) *Server { return serverWithRealStatus(t, &pressed) }, "/", statusKeysDriverJS)
 }
 
-// A MINTED ADDRESS IS NEVER WRITTEN DOWN, asked for as a service worker's script
-// too, on the server's whole way in: the line says the section and the file, and
-// the worker is still evicted.
 func TestAMintedAddressAskedForAsAWorkerIsNotWrittenDown(t *testing.T) {
 	said := logsink.CaptureForTest(t)
 	s := New("127.0.0.1", 0, &WSHandler{})

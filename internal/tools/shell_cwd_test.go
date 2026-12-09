@@ -87,8 +87,8 @@ func TestTheShellRunsInTheDirectoryTheCallNames(t *testing.T) {
 		code    string
 		says    string
 	}{
-		{"out of the home from the working directory", "experiments", "touch ran; cat ../../outside.txt", ReasonShellWall, "../../outside.txt is outside the sandbox"},
-		{"through the link that leads out, which a cd had admitted", "sub", "touch ran; cat link/secret.txt", ReasonShellWall, "link/secret.txt is outside the sandbox"},
+		{"out of the home from the working directory", "experiments", "touch ran; cat ../../outside.txt", ReasonShellWall, "a word of the command is outside the sandbox"},
+		{"through the link that leads out, which a cd had admitted", "sub", "touch ran; cat link/secret.txt", ReasonShellWall, " (relative paths are read from the cwd you gave) (best-effort check"},
 		{"a protected name is protected from there too", "experiments", "touch ran; cat providers.json", ReasonShellWall, "protected name"},
 		{"and so is one a glob from there expands to", "experiments", "touch ran; cat ../provi*.json", ReasonShellWall, "protected name"},
 		{"a working directory above the home", "..", "touch ran", ReasonPathRefused, "cwd"},
@@ -102,6 +102,11 @@ func TestTheShellRunsInTheDirectoryTheCallNames(t *testing.T) {
 			res := shellIn(t, r, c.cwd, c.command)
 			if !res.Refused || res.ReasonCode != c.code || !strings.Contains(res.Error, c.says) {
 				t.Fatalf("got %+v, want a refusal %s saying %q", res, c.code, c.says)
+			}
+			// The wall's refusal frames the command's word it refused, apart
+			// from its sentence.
+			if c.code == ReasonShellWall && (res.Foreign != "words of your command, quoted, one to a line" || res.Output == "" || strings.Contains(res.Error, res.Output)) {
+				t.Fatalf("the refused word is not framed apart: %+v", res)
 			}
 		})
 	}
@@ -137,15 +142,18 @@ func TestBothSpellingsAgreeFromTheWorkingDirectory(t *testing.T) {
 }
 
 func TestARefusalAfterACdNamesTheWorkingDirectory(t *testing.T) {
-	r, home, _ := cwdRig(t)
+	r, _, _ := cwdRig(t)
 	res := shellIn(t, r, nil, "cd experiments && cat ../notes.txt")
 	if !res.Refused || res.ReasonCode != ReasonShellWall {
 		t.Fatalf("a cd is not followed: %+v", res)
 	}
-	for _, want := range []string{"../notes.txt is outside the sandbox", "relative paths are read from " + home, "cwd="} {
+	for _, want := range []string{"a word of the command is outside the sandbox", "relative paths are read from the cwd you gave (or your home), not from where a cd inside the command goes", "cwd="} {
 		if !strings.Contains(res.Error, want) {
 			t.Errorf("the refusal must say %q:\n%s", want, res.Error)
 		}
+	}
+	if res.Output != `"../notes.txt"` || strings.Contains(res.Error, "notes.txt") {
+		t.Errorf("the refused word is not framed apart, or the sentence repeats it: %+v", res)
 	}
 	// What it says to do, done.
 	if res := shellIn(t, r, "experiments", "cat ../notes.txt"); res.Refused || res.Output != "home note\n" {
@@ -190,7 +198,7 @@ func TestARefusedSlashThatIsNoPathNamesTheWayOn(t *testing.T) {
 		}
 	}
 	for _, search := range []string{`grep -n "/etc/hosts" notes.txt`, `grep -rn "see /etc/hosts for" notes.txt`} {
-		if res := shellIn(t, r, nil, search); !strings.Contains(res.Error, "the grep tool takes any pattern") {
+		if res := shellIn(t, r, nil, search); !strings.Contains(res.Error, "the grep tool takes it, and any pattern, as its pattern argument") {
 			t.Errorf("%q: the search's own line is gone: %s", search, res.Error)
 		}
 	}

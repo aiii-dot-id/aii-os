@@ -9,6 +9,7 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/dashboard"
 	"github.com/aiii-dot-id/aii-os/internal/identity"
 	"github.com/aiii-dot-id/aii-os/internal/limits"
+	"github.com/aiii-dot-id/aii-os/internal/llm"
 	"github.com/aiii-dot-id/aii-os/internal/prompt"
 	"github.com/aiii-dot-id/aii-os/internal/store"
 	"github.com/aiii-dot-id/aii-os/internal/updates"
@@ -250,6 +251,8 @@ var cognitionSettings = []cognitionSetting{
 	{key: "cognition.consolidate_max_ops", min: 2, max: 512, unit: "operations", zero: true, def: fixed(cognitive.DefaultConsolidateMaxOps),
 		floor: "what replacing one belief takes: an upsert of the new and a supersede of the old",
 		num:   func(c *Config) *int { return &c.Cognition.ConsolidateMaxOps }},
+	{key: "cognition.facility_max_output_tokens", min: 1, max: 1_000_000, unit: "tokens", zero: true, def: fixed(llm.DefaultMaxOutputTokens),
+		num: func(c *Config) *int { return &c.Cognition.FacilityMaxOutputTokens }},
 	{key: "agency.outcome_window", min: 1, max: 1_000_000, unit: "records", def: fixed(cognitive.DefaultOutcomeWindow),
 		num: func(c *Config) *int { return &c.Agency.OutcomeWindow }},
 	{key: "agency.tool_outcome_min", min: 1, max: 1_000_000, unit: "calls", zero: true, def: fixed(cognitive.DefaultToolOutcomeMin),
@@ -301,6 +304,9 @@ var cognitionSettings = []cognitionSetting{
 	handOverSetting,
 	sessionControlSetting,
 	restartAttemptsSetting,
+
+	diskFloorPercentSetting,
+	diskFloorCapSetting,
 	updateIntervalSetting,
 	{key: "prompt.excerpt_chars", min: 1, max: 100_000, unit: "characters", zero: true, def: fixed(cognitive.DefaultExcerptChars),
 		num: func(c *Config) *int { return &c.Prompt.ExcerptChars }},
@@ -571,6 +577,7 @@ func (a *App) cognitionState(c Config, reg *providerRegistry) dashboard.Cognitio
 	st := dashboard.CognitionConfigState{
 		ConsolidateBatch:           c.Cognition.ConsolidateBatch,
 		ConsolidateMaxOps:          c.Cognition.ConsolidateMaxOps,
+		FacilityMaxOutputTokens:    c.Cognition.FacilityMaxOutputTokens,
 		ConsolidateSpacingSeconds:  c.Cognition.ConsolidateSpacingSeconds,
 		MorningBriefAt:             c.Cognition.MorningBriefAt,
 		SelfModelEveryMinutes:      c.Cognition.SelfModelEveryMinutes,

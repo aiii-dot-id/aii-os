@@ -27,8 +27,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// shownPNG is a real picture, four pixels by three: what a file is, is
-// read from what it holds.
 var shownPNG = func() []byte {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 3))); err != nil {
@@ -37,8 +35,6 @@ var shownPNG = func() []byte {
 	return buf.Bytes()
 }()
 
-// catalogueSaysImages makes a public catalogue's word for the running
-// model "takes images", with no row of the operator's: the prior.
 func catalogueSaysImages(t *testing.T, app *App) {
 	t.Helper()
 	provider, model := app.currentProvider().Name, app.llmSwap.Current().ModelName()
@@ -64,10 +60,8 @@ func catalogueSaysImages(t *testing.T, app *App) {
 	app.providers.runtime.mu.Unlock()
 }
 
-// testCatalogue is a public catalogue's address an entry names in a test.
 var testCatalogue = "https://catalogue.example/api/v1/models"
 
-// imageKinds is a provider's answer about pictures alone, nil for none.
 func imageKinds(v *bool) map[string]bool {
 	if v == nil {
 		return nil
@@ -75,14 +69,10 @@ func imageKinds(v *bool) map[string]bool {
 	return map[string]bool{"image": *v}
 }
 
-// imageApp is promptCacheApp with an image in the identity's uploads
-// folder and, when row is not nil, a registry row for the model that
-// answers.
 func imageApp(t *testing.T, row *modelCapability) (*App, *contScript, string) {
 	t.Helper()
 	app, obs := promptCacheApp(t)
-	// The cache harness installs its scripted client after boot. Publish that
-	// client with its provider, as activation does, before testing its images.
+
 	app.adoptRuntime(app.currentProvider(), app.llmSwap.Current())
 	home := app.configSnapshot().Tools.CWD
 	if err := os.MkdirAll(filepath.Join(home, "uploads"), 0o700); err != nil {
@@ -127,9 +117,6 @@ func TestRunningImagePolicyUsesTheAdoptedProviderAndClientTogether(t *testing.T)
 	a.llmSwap = newSwappableLLM(firstClient)
 	a.adoptRuntime(first, firstClient)
 
-	// Stop at the real activation boundary: the new pair is published before
-	// the conversation loop's swap. Its old client must not supply the model
-	// for the new provider's image policy.
 	a.adoptRuntime(second, secondClient)
 	if a.llmSwap.Current() != firstClient {
 		t.Fatal("rig: the conversation loop must still hold the first client")
@@ -257,10 +244,6 @@ func TestNativeImageEvidenceDoesNotFollowAnEndpointEdit(t *testing.T) {
 	}
 }
 
-// A FIRST BOOT WRITES NOTHING THE SHIPPED REGISTRY SAYS OF MODELS into the
-// operator's file: no row, no lookup bound, no entry's capability source.
-// Each is lent on every load, so a release's corrections reach the
-// install, and the shipped row still answers through the one resolver.
 func TestAShippedImageDefaultDoesNotBecomeAnOperatorOverride(t *testing.T) {
 	reg := providerRegistry{}
 	if err := json.Unmarshal(scaffoldProviders(), &reg); err != nil {
@@ -315,10 +298,6 @@ func TestTheShippedImageBaselineReachesAnImageReadBelowDiscoveredFacts(t *testin
 	}
 }
 
-// AN ATTACHED IMAGE IS SHOWN TO A MODEL THAT TAKES IMAGES, IN THE TURN IT
-// ARRIVES. The request that answers the message carries the picture
-// beside its words. The next turn carries the words and the file's line,
-// and no picture: the record never held the bytes.
 func TestAnAttachedImageIsShownToAModelThatTakesImages(t *testing.T) {
 	app, obs, dataURL := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true)})
 	attachedTurn(t, app, "what is this?", []string{"uploads/proof.png"})
@@ -342,15 +321,12 @@ func TestAnAttachedImageIsShownToAModelThatTakesImages(t *testing.T) {
 	}
 }
 
-// UNKNOWN AND NO ARE THE SAME ACT: the picture is not sent, and the file's
-// line still is. So is a picture over the model's bound, and a file that
-// is not an image.
 func TestAnImageIsNotShownWhereNobodySaidTheModelTakesOne(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		row  *modelCapability
 		path string
-		why  string // what the line after the file's says, "" for no line
+		why  string
 	}{
 		{"nobody has said", nil, "uploads/proof.png", "[not shown to you: uploads/proof.png, nobody has said this model takes images]"},
 		{"the row says no", &modelCapability{Effort: []string{}, Images: boolp(false)}, "uploads/proof.png", "[not shown to you: uploads/proof.png, this model does not take images]"},
@@ -370,9 +346,7 @@ func TestAnImageIsNotShownWhereNobodySaidTheModelTakesOne(t *testing.T) {
 			if !strings.Contains(req, "your operator attached a file: "+c.path) {
 				t.Fatal("the file's line was not sent")
 			}
-			// A picture the model is not shown is declared with why, after
-			// the file's line, and on the record where the operator reads
-			// it; a file that holds no picture is not.
+
 			declared := strings.Contains(req, "[not shown to you:")
 			if declared != (c.why != "") || c.why != "" && !strings.Contains(req, c.why) {
 				t.Fatalf("want %q after the file's line:\n%s", c.why, req)
@@ -384,8 +358,6 @@ func TestAnImageIsNotShownWhereNobodySaidTheModelTakesOne(t *testing.T) {
 	}
 }
 
-// pictureNotices are the notices of one reason beside the operator
-// message whose words are given, oldest first.
 func pictureNotices(t *testing.T, a *App, reason, words string) []string {
 	t.Helper()
 	rows, err := a.store.DB().Query(`SELECT n.content FROM conversations n JOIN conversations m ON n.related_id=m.id
@@ -405,12 +377,9 @@ func pictureNotices(t *testing.T, a *App, reason, words string) []string {
 	return out
 }
 
-// THE ROW PRICES AND BOUNDS AN IMAGE, AND THE DEFAULTS STAND WHERE IT IS
-// SILENT. A picture a bound leaves out is declared with the bound, in a
-// line the message carries after the file's own.
 func TestTheModelsRowPricesAndBoundsAnImage(t *testing.T) {
 	app, _, _ := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true)})
-	// decide asks which of a new message's files are sent as pictures.
+
 	decide := func(paths ...string) ([]llm.Image, string) {
 		t.Helper()
 		ref, err := app.recordConversationRef(t.Context(), "operator", "look at these")
@@ -433,7 +402,9 @@ func TestTheModelsRowPricesAndBoundsAnImage(t *testing.T) {
 		t.Fatalf("the row's figures were not taken: %+v", p)
 	}
 	images, declared := decide("uploads/proof.png", "uploads/absent.png", "../outside.png")
-	if len(images) != 1 || images[0].MediaType != "image/png" || images[0].Tokens != 4800 || string(images[0].Data) != string(shownPNG) || declared != "" {
+
+	wantDeclared := "\n[not shown to you: ../outside.png, " + shownRefusedWhy + "]"
+	if len(images) != 1 || images[0].MediaType != "image/png" || images[0].Tokens != 4800 || string(images[0].Data) != string(shownPNG) || declared != wantDeclared {
 		t.Fatalf("shown images: %d, declared %q", len(images), declared)
 	}
 	size := int64(len(shownPNG))
@@ -457,12 +428,6 @@ func TestTheModelsRowPricesAndBoundsAnImage(t *testing.T) {
 	}
 }
 
-// WHAT BECOMES OF AN ATTACHED PICTURE IS ON THE RECORD, WHERE THE OPERATOR
-// READS THE TURN. A picture sent to the model is one notice beside the
-// message; a picture a bound left out is one notice with the bound, and
-// the identity is told it from that notice, on the turn it arrives and on
-// the turns after. Nothing the identity is told about a picture is told
-// to the identity alone.
 func TestWhatBecomesOfAnAttachedPictureIsOnTheRecord(t *testing.T) {
 	t.Run("sent", func(t *testing.T) {
 		app, obs, dataURL := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true)})
@@ -498,11 +463,6 @@ func TestWhatBecomesOfAnAttachedPictureIsOnTheRecord(t *testing.T) {
 	})
 }
 
-// "SHOWN" IS WRITTEN OF A PICTURE A MODEL ANSWERED WITH, AND OF NO OTHER.
-// A turn whose one request is never answered (the address is not found,
-// the rate is refused) fails with its picture sent to nobody: the record
-// says the picture was not shown and why, never that it was, and a later
-// turn tells the identity so and does not send it again.
 func TestAPictureWhoseRequestWasNotAnsweredIsNotOnTheRecordAsShown(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -552,11 +512,6 @@ func TestAPictureWhoseRequestWasNotAnsweredIsNotOnTheRecordAsShown(t *testing.T)
 	}
 }
 
-// A PICTURE DELIVERED INTO A RUNNING TURN IS TOLD, NOT SHOWN, AND SAYS
-// SO. Words that arrive while a turn runs are delivered at a tool
-// boundary; a picture that came with them is told by its line. The
-// identity is told that too, and the operator reads it on the record: the
-// chip was drawn before the turn began.
 func TestAPictureDeliveredIntoARunningTurnIsToldNotShown(t *testing.T) {
 	app, _, dataURL := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true)})
 	const words = "and this picture, which came while you worked"
@@ -590,9 +545,6 @@ func TestAPictureDeliveredIntoARunningTurnIsToldNotShown(t *testing.T) {
 	}
 }
 
-// refusingModel is a model whose provider refuses any request that
-// carries a picture and answers any other; after is the tool call its
-// first answer makes, or "" for none.
 func refusingModel(t *testing.T, app *App, after string, status int, message string) *contScript {
 	t.Helper()
 	obs := &contScript{}
@@ -616,14 +568,6 @@ func refusingModel(t *testing.T, app *App, after string, status int, message str
 	return obs
 }
 
-// A REFUSED REQUEST THAT HELD A PICTURE IS SENT ONCE MORE WITHOUT IT, AND
-// THE OPERATOR CAN READ THAT IT WAS. The message that carried the picture
-// tells the identity; one notice in the turn tells the operator, with the
-// provider's own status and words. Nothing is kept past the turn: whoever
-// said the model takes images, the next turn sends a picture again, and a
-// refusal of a request is not read as a statement about pictures. Generic
-// request errors do not establish a model's media capabilities or write
-// discoveries into the operator's providers file.
 func TestAProviderThatRefusesAnImageIsAskedAgainWithoutIt(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -669,8 +613,7 @@ func TestAProviderThatRefusesAnImageIsAskedAgainWithoutIt(t *testing.T) {
 					if !strings.Contains(note, fmt.Sprintf("HTTP %d", refusal.status)) || !strings.Contains(note, refusal.message) || !strings.Contains(note, `"input": {"image": false}`) {
 						t.Fatalf("the notice does not carry the provider's status and words and the way on: %q", note)
 					}
-					// The record says what happened: the picture was not shown,
-					// and the identity reads that line on the turns after.
+
 					if got := pictureNotices(t, app, store.ReasonShown, "what is this?"); len(got) != 0 {
 						t.Fatalf("a picture the provider refused is on the record as shown: %q", got)
 					}
@@ -696,11 +639,6 @@ func TestAProviderThatRefusesAnImageIsAskedAgainWithoutIt(t *testing.T) {
 	}
 }
 
-// A PICTURE THE IDENTITY READS DOES NOT END ITS TURN. The provider refuses
-// the request that carries a picture read in the round before; the
-// request is sent again without it, the boundary that carried it says so,
-// and the turn is answered. A second read in that turn is told the
-// provider refused one, and is not sent.
 func TestAProviderThatRefusesAPictureAfterAReadDoesNotEndTheTurn(t *testing.T) {
 	app, _, dataURL := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true)})
 	obs := refusingModel(t, app, toolCall("c1", "read", `{"file_path":"uploads/proof.png"}`), http.StatusBadRequest, "this model does not support image input")
@@ -723,10 +661,6 @@ func TestAProviderThatRefusesAPictureAfterAReadDoesNotEndTheTurn(t *testing.T) {
 	}
 }
 
-// A REQUEST CARRIES EVERY PICTURE OF ITS TURN, SO THE TURN IS WHAT IS
-// BOUNDED. With room for one picture in a request, three reads in one
-// round and a fourth in the next show one picture, in every request; each
-// read past the bound is told so and that a later turn can read it.
 func TestPicturesReadInOneTurnAreHeldToWhatOneRequestCarries(t *testing.T) {
 	app, _, dataURL := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true), ImagesMaxBytes: int64(len(shownPNG)) + 1})
 	obs := &contScript{}
@@ -760,11 +694,6 @@ func TestPicturesReadInOneTurnAreHeldToWhatOneRequestCarries(t *testing.T) {
 	}
 }
 
-// A PICTURE IS SHOWN UNDER THE POLICY OF THE MODEL THAT READS IT. A
-// sub-agent routed to another model is not answered by the identity's
-// model's policy: a worker on a model nobody has spoken for is not sent
-// the picture under an identity whose model takes images, and is told
-// why; the identity's own turn, beside it, is sent it.
 func TestASubagentsPictureIsHeldToItsOwnModel(t *testing.T) {
 	app, _, _ := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true)})
 	result := tools.Result{Output: "uploads/proof.png is an image.", Image: &tools.ResultImage{Path: "uploads/proof.png", MediaType: "image/png"}}
@@ -779,7 +708,7 @@ func TestASubagentsPictureIsHeldToItsOwnModel(t *testing.T) {
 	if text, picture := app.readPicture(routed, result); picture != nil || !strings.Contains(text, "it is not shown to you: this model does not take images") {
 		t.Fatalf("a worker whose row says no: %q, picture=%v", text, picture != nil)
 	}
-	// And the reverse: the identity's model takes none, the worker's does.
+
 	setModelRow(t, app, "fake", modelCapability{Effort: []string{}, Images: boolp(false)})
 	setModelRow(t, app, "text-worker", modelCapability{Effort: []string{}, Images: boolp(true)})
 	if _, picture := app.readPicture(routed, result); picture == nil {
@@ -787,10 +716,6 @@ func TestASubagentsPictureIsHeldToItsOwnModel(t *testing.T) {
 	}
 }
 
-// THE PICTURES THE PAGE DRAWS AND THE PICTURES READ ANSWERS ARE ONE LIST,
-// kept in two packages that do not import each other: every type a file
-// is found to be is one the page draws under some name, and the page
-// draws no type a file is never found to be.
 func TestTheImageTypesAreOneList(t *testing.T) {
 	drawn := map[string]bool{}
 	for _, mediaType := range dashboard.ImageTypes {
@@ -807,10 +732,6 @@ func TestTheImageTypesAreOneList(t *testing.T) {
 	}
 }
 
-// AN IDENTITY CAN LOOK AT AN IMAGE IT MADE. Its read of an image file is
-// answered in words, and a model that takes images is shown the picture
-// at the round's boundary, in one user turn after the results. A model
-// that does not is told so in the answer.
 func TestAnIdentityCanLookAtAnImageItMade(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -864,10 +785,6 @@ func TestAnIdentityCanLookAtAnImageItMade(t *testing.T) {
 	}
 }
 
-// A PICTURE OF A TYPE THE DIALECT WRITES NONE OF IS SENT NONE, and the
-// identity is told why, once. Gemini's dialect writes pictures, and no
-// GIF: a model there that takes images is shown a PNG and not a GIF, on a
-// read and attached alike.
 func TestADialectThatWritesNoPictureIsSentNone(t *testing.T) {
 	app, _, _ := imageApp(t, &modelCapability{Effort: []string{}, Images: boolp(true)})
 	var gif bytes.Buffer
@@ -912,12 +829,6 @@ func TestADialectThatWritesNoPictureIsSentNone(t *testing.T) {
 	}
 }
 
-// A PDF, A SOUND AND A VIDEO ARE SHOWN TO A MODEL THAT TAKES THEM, in the
-// parts its dialect writes, and recorded as shown when the model answered
-// the request that carried them; one the model does not take, or whose
-// type the dialect writes none of, stays in the folder, and the identity
-// is told why after the file's line. A document no model is shown is told
-// by its line alone. What a file is, is read from what it holds.
 func TestAnAttachedFileIsShownToAModelThatTakesItsKind(t *testing.T) {
 	files := map[string][]byte{
 		"brief.pdf":  []byte("%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"),
@@ -929,8 +840,8 @@ func TestAnAttachedFileIsShownToAModelThatTakesItsKind(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		input map[string]bool
-		sent  []string // the parts the request carries
-		notes []string // the lines after the files'
+		sent  []string
+		notes []string
 	}{
 		{"the model takes them", map[string]bool{"pdf": true, "audio": true, "video": true},
 			[]string{`"type":"file"`, `"filename":"brief.pdf"`, `"type":"input_audio"`, `"format":"wav"`},
@@ -974,9 +885,6 @@ func TestAnAttachedFileIsShownToAModelThatTakesItsKind(t *testing.T) {
 	}
 }
 
-// THE CARD SAYS WHERE EACH ANSWER CAME FROM, and marks a kind the model
-// takes that this host does not send it: every kind but pictures, and
-// pictures in a dialect whose encoder writes none.
 func TestTheCardSaysWhereEachAnswerCameFrom(t *testing.T) {
 	cat := "https://openrouter.ai/api/v1/models"
 	entry := providerEntry{Name: "Fixture", URL: "https://fixture.example/v1", APIType: "openai", CatalogueAuthor: "anthropic", CapabilityCatalogue: &cat}
@@ -1026,11 +934,6 @@ func TestTheCardSaysWhereEachAnswerCameFrom(t *testing.T) {
 	}
 }
 
-// A FILE'S PRICE DOES NOT END A TURN ITS WORDS WOULD FIT. A request whose
-// estimate passes the model's window only with its files is refused by the
-// client before it is sent; it is sent without them, the identity is told
-// in the request, and the record says what became of the file and of the
-// turn's request, where the operator reads it.
 func TestAFileTooLargeForTheWindowIsLeftOutNotTheTurn(t *testing.T) {
 	app, obs, _ := imageApp(t, &modelCapability{Effort: []string{}, Input: map[string]bool{"pdf": true}, FileTokens: 1_000_000})
 	if err := os.WriteFile(filepath.Join(app.configSnapshot().Tools.CWD, "uploads", "brief.pdf"), []byte("%PDF-1.7\n%%EOF\n"), 0o600); err != nil {
@@ -1062,11 +965,6 @@ func TestAFileTooLargeForTheWindowIsLeftOutNotTheTurn(t *testing.T) {
 	}
 }
 
-// THE IDENTITY'S READ OF A PDF, A SOUND OR A VIDEO IS SENT TO A MODEL THAT
-// TAKES ITS KIND, as a picture's read is: at the round's boundary, priced
-// and bounded as an attached file of its kind, and the answer says so; a
-// model that does not take the kind, or a type its dialect writes none of,
-// is told why in the answer and sent nothing.
 func TestAReadOfAPDFASoundOrAVideoIsSentToAModelThatTakesIt(t *testing.T) {
 	files := map[string][]byte{
 		"brief.pdf": []byte("%PDF-1.7\n%%EOF\n"),
@@ -1078,7 +976,7 @@ func TestAReadOfAPDFASoundOrAVideoIsSentToAModelThatTakesIt(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		input map[string]bool
-		want  map[string]string // file -> what the answer ends with; "" is sent
+		want  map[string]string
 	}{
 		{"the model takes them", map[string]bool{"pdf": true, "audio": true, "video": true}, map[string]string{
 			"brief.pdf": "", "note.wav": "",

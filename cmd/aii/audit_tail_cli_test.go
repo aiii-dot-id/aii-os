@@ -28,7 +28,13 @@ func TestAuditVerifyTailCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lg.Close()
-	if _, err := lg.Append(ledger.EventRing0Genesis, 0, genesis.BirthAttestationPayload{PublicKey: kp.PublicKeyB64(), Fingerprint: kp.Fingerprint()}, kp); err != nil {
+	// Its constitution is empty, and signed by the identity, as aii verify
+	// holds every birth to: a test's record, with no Ring 0 text.
+	ring0Sig, err := crypto.SignB64(kp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lg.Append(ledger.EventRing0Genesis, 0, genesis.BirthAttestationPayload{PublicKey: kp.PublicKeyB64(), Fingerprint: kp.Fingerprint(), Ring0IdentitySig: ring0Sig, Ring0SigAlg: crypto.SigAlg}, kp); err != nil {
 		t.Fatal(err)
 	}
 	var last *ledger.Event

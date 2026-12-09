@@ -1,4 +1,7 @@
 #!/bin/sh
+# Assemble a release candidate outside CI. Signing is a separate
+# operator-confirmed ceremony on the release host using the
+# platform_release key held by AIII.
 set -e
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,11 +24,18 @@ safe_root() {
   esac
 }
 safe_root OUT "$OUT"; safe_root CAND "$CAND"
+. packaging/vcs-mode.sh
+aii_prepare_vcs "$root"
 
-build_tool() { "$GO" build -o "$TOOL" ./cmd/aii-release; }
+build_tool() { "$GO" build -o "$TOOL" "$AII_BUILDVCS" ./cmd/aii-release; }
 
 require_clean_tree() {
-  [ -z "$(git status --porcelain)" ] || die "working tree is dirty — a candidate must name a commit that exists"
+  [ "$AII_VCS_STATE" = repo ] || die "prepare requires a git checkout at $root — refusing to prepare a candidate from a non-git copy"
+  status=$(git -C "$root" status --porcelain) || {
+    rc=$?
+    die "git status failed (git exit $rc) — refusing to read a broken checkout as clean"
+  }
+  [ -z "$status" ] || die "working tree is dirty — a candidate must name a commit that exists"
 }
 
 installers() { printf '%s\n' "aii-setup-${VERSION}-amd64.exe" "AII-OS-${VERSION}.dmg"; }
@@ -73,8 +83,18 @@ $(printf '%s\n' "$extra" | sed 's/^/    /')"
 case "$phase" in
 prepare)
   require_clean_tree
-  rev=$(git rev-parse HEAD)
-  echo "=== candidate $VERSION @ $(git rev-parse --short=12 HEAD)"
+  rev=$(git -C "$root" rev-parse --verify HEAD) || {
+    rc=$?
+    die "cannot resolve HEAD revision in $root (git exit $rc)"
+  }
+  short_rev=$(git -C "$root" rev-parse --short=12 HEAD) || {
+    rc=$?
+    die "cannot resolve short HEAD revision in $root (git exit $rc)"
+  }
+  echo "=== candidate $VERSION @ $short_rev"
+  # BOTH roots are cleared. A stale .dmg from a failed macOS handoff used
+  # to survive here and be collected into the next candidate as though it
+  # had just been built.
   rm -rf "$CAND" "$OUT"
   mkdir -p "$CAND" "$OUT"
   build_tool

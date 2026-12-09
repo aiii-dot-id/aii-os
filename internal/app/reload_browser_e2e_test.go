@@ -1,5 +1,3 @@
-//go:build !windows
-
 package app
 
 import (
@@ -17,8 +15,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-// commandIn is command in a session of a target the page holds: a sandboxed frame
-// runs in a process of its own, and the page's own session does not reach it.
 func (c *cdp) commandIn(session, method string, params map[string]any, budget time.Duration) (json.RawMessage, error) {
 	c.seq++
 	id := c.seq
@@ -39,6 +35,7 @@ func (c *cdp) commandIn(session, method string, params map[string]any, budget ti
 		if c.trace != nil {
 			c.trace(data)
 		}
+		c.noteTargetEvent(data)
 		var response struct {
 			ID     int             `json:"id"`
 			Result json.RawMessage `json:"result"`
@@ -56,8 +53,6 @@ func (c *cdp) commandIn(session, method string, params map[string]any, budget ti
 	}
 }
 
-// reloadWatch runs in each document before anything of it: when the page last
-// changed, and whether it was ever shown as a frame with no name in it.
 const reloadWatch = `(() => {
   window.__drawnAt = 0; window.__partial = '';
   new MutationObserver(() => { window.__drawnAt = performance.now(); }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'hidden'] });
@@ -73,12 +68,14 @@ const reloadSettled = `
   if (window.__leaving || document.querySelector('.p-state.connecting')) return null;
   // The conversation is drawn from reads of its own: Chat waits for its rows.
   if (location.hash === '#/chat' && !document.querySelector('#thread-inner > .interaction-item')) return null;
-  // Projects draws its dock from a read of its own (the gate at e274c2c3, 2026-11-06: the shell held still for half a second before it, and the read saw none of its words).
+  // Projects draws its dock from a read of its own.
   if (location.hash === '#/projects' && !document.querySelector('#dock .dock-item, #dock .dock-empty')) return null;
   // A built-in section's place is settled when its frame runs in it (it draws what the page drew).
   const place = location.hash.replace(/^#\/+/, '');
   if ((place === 'settings' || (place.startsWith('identity') && !place.startsWith('identity/record'))) &&
       ![...document.querySelectorAll('.section-frame')].some(f => f.getBoundingClientRect().height > 0 && f.style.visibility !== 'hidden')) return null;
+  // A card still loading is not the page drawn.
+  if ([...document.querySelectorAll('.empty')].some(e => e.getClientRects().length && /^loading .+…$/.test(e.textContent.trim()))) return null;
   const now = (document.querySelector('.app') || document.body).innerText;
   if (now !== window.__seen) { window.__seen = now; window.__since = Date.now(); return null; }
   return Date.now() - window.__since < 500 ? null : 'ok';`
@@ -118,13 +115,6 @@ func reloadLines(s string) map[string]bool {
 	return out
 }
 
-// A RELOAD IS FAST, COMPLETE AND IDENTICAL (the operator's three, word for
-// word). On the real page, with a long thread: at each place what a person
-// changes is changed (a scroll by the wheel, a disclosure opened, a draft
-// typed), the page is reloaded, and what it shows after is what it showed
-// before: the same words, the same open disclosures, the same scroll, the same
-// draft, drawn no slower than the first time and never as a frame with no name
-// in it. Over a slow link too, since that is where a page stands half-drawn.
 func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 	chrome := needChrome(t)
 	dir := t.TempDir()
@@ -145,6 +135,9 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 		}
 	}
 	seedLongBeliefs(t, a.store)
+
+	at := time.Now()
+	a.engine.Instruments().SetRecallClock(func() time.Time { return at })
 	page := openInChrome(t, chrome, a.dashboard.Origin(), "/")
 	command := func(method string, params map[string]any) {
 		t.Helper()
@@ -154,7 +147,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 	}
 	command("Page.enable", nil)
 	command("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": reloadWatch})
-	// The sandboxed frames the page holds, as they attach and go.
+
 	type frameSession struct{ url, session string }
 	frames := map[string]frameSession{}
 	trace := page.trace
@@ -220,10 +213,10 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 		act(`(() => { window.__leaving = true; return 'ok'; })()`)
 		command("Page.reload", map[string]any{})
 	}
-	// inSection reads a built-in section's sandboxed frame, which the page cannot.
+
 	inSection := func(section, expr string) string {
 		t.Helper()
-		// Asking anything hears what has attached since.
+
 		if _, err := page.command("Target.setAutoAttach", map[string]any{"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}, 10*time.Second); err != nil {
 			t.Fatal(err)
 		}
@@ -265,6 +258,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 		Scroll int64  `json:"scroll"`
 		Max    int64  `json:"max"`
 	}
+	plantedLoading := false
 	for _, size := range []struct {
 		w, h   int
 		places []string
@@ -277,9 +271,23 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 		for _, place := range size.places {
 			name := fmt.Sprintf("%s at %d", place, size.w)
 			command("Page.navigate", map[string]any{"url": a.dashboard.Origin() + "/#/" + place})
-			reload() // a fresh document at this address, so the first draw is measured
+			reload()
 			first := settle(name)
-			// A person's own: the wheel over what scrolls, a disclosure, a draft.
+
+			if !plantedLoading {
+				plantedLoading = true
+				act(`(() => { const d = document.createElement('div'); d.className = 'card'; d.id = '__plantedLoading'; d.innerHTML = '<div class="empty">loading a planted card…</div>'; (document.querySelector('.stage') || document.body).append(d); return 'ok'; })()`)
+				got, err := page.eval(awaitJS(reloadSettled, 1500), true, 10*time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got == "ok" {
+					t.Fatalf("rig: the settle took a page still showing a loading card as settled")
+				}
+				act(`(() => { document.getElementById('__plantedLoading').remove(); return 'ok'; })()`)
+				settle(name + ", the planted card gone")
+			}
+
 			over := act(`(() => {
   const s = [...document.querySelectorAll('.stage, .stage *')].filter(e => e.getClientRects().length && e.scrollHeight > e.clientHeight + 40 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)).sort((p, q) => q.scrollHeight - p.scrollHeight)[0];
   const d = [...document.querySelectorAll('.stage details:not([open])')].find(e => e.getClientRects().length && !e.closest('#thread'));
@@ -297,9 +305,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 					t.Fatal(err)
 				}
 				command("Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": at.X, "y": at.Y, "deltaX": 0, "deltaY": at.Dy})
-				// The wheel scrolls in the browser's own time, which under load is
-				// after the measure: what is measured is the place the wheel left,
-				// so wait until the scroller has moved and come to rest.
+
 				moved := false
 				for i, was := 0, -1; i < 50; i++ {
 					got, err := page.eval(`String(Math.round(window.__wheeled ? window.__wheeled.scrollTop : -1))`, false, 5*time.Second)
@@ -321,13 +327,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 			var sectionBefore sectionSight
 			section := sectionOf(place)
 			if section != "" {
-				// The wheel reaches a frame in its own process in its own time,
-				// and one that comes before the frame can take it is lost (the
-				// gate of 204377a4, 2026-11-06: 0 of 23,333 under load; and
-				// three turns back to back all lost under load, the bisect at
-				// e274c2c3): the frame is laid out first (Max > 0), then a wheel
-				// that moved nothing is turned again, 250 ms apart, eight
-				// times at most.
+
 				for i := 0; i < 100; i++ {
 					if err := json.Unmarshal([]byte(inSection(section, sectionLook)), &sectionBefore); err != nil {
 						t.Fatalf("%s: %v", name, err)
@@ -360,18 +360,18 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 				if place == "identity/beliefs" && sectionBefore.Scroll == 0 {
 					t.Fatalf("%s: the wheel moved nothing in the section (%d of %d)", name, sectionBefore.Scroll, sectionBefore.Max)
 				}
-				// A reload is what a person does a moment later.
+
 				if _, err := page.eval(`new Promise(r => setTimeout(r, 300))`, true, 5*time.Second); err != nil { // waits by design: the section says its place as it settles
 					t.Fatal(err)
 				}
 			}
-			// An editor a press opens is a disclosure like the others.
+
 			if place == "settings/model" {
 				if _, err := page.eval(`(() => { document.querySelector('[data-prov-manage]').click(); return 'ok'; })()`, false, 10*time.Second); err != nil {
 					t.Fatal(err)
 				}
 			}
-			// What was asked of recall is the reader's place.
+
 			if place == "identity/beliefs" {
 				inSection(section, `(() => { const s = document.getElementById('mem-search'); s.value = 'lighthouse'; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 'asked'; })()`)
 				got := ""
@@ -398,7 +398,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 			}
 			reload()
 			after := settle(name + ", reloaded")
-			// What the page saved as it went is where the reader was.
+
 			if place == "chat" {
 				kept, err := page.eval(`(() => { const b = (JSON.parse(sessionStorage.getItem('aii.history.position') || '{}') || {}).reading; return b ? b.key + ' at ' + Math.round(b.offset) : ''; })()`, false, 10*time.Second)
 				if err != nil {
@@ -422,10 +422,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 				}
 			}
 			if section != "" {
-				// The section draws in its own frame, after the page has
-				// settled: it is read once its words have held still for half
-				// a second, ten seconds at most (the gate of 204377a4: read
-				// before Experiences had said "No experiences yet.").
+
 				var sectionAfter sectionSight
 				for i, held, last := 0, 0, ""; i < 100 && held < 5; i++ {
 					raw := inSection(section, sectionLook)
@@ -481,7 +478,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 			if fmt.Sprint(before.Open) != fmt.Sprint(after.Open) {
 				t.Errorf("%s: the open disclosures differ: %q, then %q", name, before.Open, after.Open)
 			}
-			// The thread's place is the row at its top and where it stands.
+
 			if before.Reading != after.Reading {
 				t.Errorf("%s: the reader was at %s and is now at %s", name, before.Reading, after.Reading)
 			}
@@ -500,9 +497,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 				t.Errorf("%s: %s", name, after.Partial)
 			}
 			if after.Drawn > 2*first.Drawn+1000 {
-				// A LOAD SPIKE FAILS NOTHING (a busy machine can tip this bound
-				// while the page alone is quick): the second draw is measured once more, and a page
-				// that is really slower breaks the bound again.
+
 				reload()
 				again := settle(name + ", reloaded again")
 				if again.Drawn > 2*first.Drawn+1000 {
@@ -514,7 +509,7 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 			t.Logf("%s: first draw %d ms, reload %d ms", name, first.Drawn, after.Drawn)
 		}
 	}
-	// A slow link: the page is not shown half-drawn while its parts arrive.
+
 	command("Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false})
 	command("Network.enable", nil)
 	command("Network.emulateNetworkConditions", map[string]any{"offline": false, "latency": 150, "downloadThroughput": 500000, "uploadThroughput": 500000})
@@ -529,9 +524,6 @@ func TestAReloadIsFastCompleteAndIdentical(t *testing.T) {
 	}
 }
 
-// TALK ANSWERS, AND THE MICROPHONE HOLDS WHAT TALK SAYS. On the real page and
-// host: a choice under Talk and Save, the answer beside Save, and the status the
-// reply box's microphone is drawn from carries the same pair at the same moment.
 func TestTalkAnswersAndTheMicrophoneHoldsTheSame(t *testing.T) {
 	chrome := needChrome(t)
 	dir := t.TempDir()
@@ -556,12 +548,7 @@ func TestTalkAnswersAndTheMicrophoneHoldsTheSame(t *testing.T) {
   const said = document.querySelector('[data-said="speech"]');
   if (!said || !said.getClientRects().length) return null;
   return said.textContent === 'Saved.' ? 'ok' : 'FAIL a save on Talk says: ' + said.textContent;`)
-		// THE PAGE COMES TO AGREE. "Saved." answers the save; the listening
-		// the host reports (stats) arrives in its own broadcast, after it.
-		// Read once, the two raced, and under the race detector the stats
-		// were a beat behind (the public tree's gate, cut h, 2026-11-08:
-		// stats "meeting", config "off", rev 1 of 2). Polled, the page must
-		// still agree within the wait, or the test fails with what it read.
+
 		if _, err := page.eval(`(async () => { window.__talkState = (await import('/state.js')).S; return 'bound'; })()`, true, 10*time.Second); err != nil {
 			t.Fatal(err)
 		}
@@ -578,7 +565,7 @@ func TestTalkAnswersAndTheMicrophoneHoldsTheSame(t *testing.T) {
 			t.Fatalf("after %s the page never came to agree: %s", listen, pair)
 		}
 	}
-	// A change of echo is said as its own.
+
 	got := awaitOnPage(t, page, "the echo choice", `const pick = document.getElementById('sp-echo-mode'); if (!pick) return null;
   const other = [...pick.options].find(o => o.value !== pick.value); if (!other) return 'none';
   pick.value = other.value; pick.dispatchEvent(new Event('change', { bubbles: true }));
@@ -592,12 +579,6 @@ func TestTalkAnswersAndTheMicrophoneHoldsTheSame(t *testing.T) {
 	}
 }
 
-// A RELOAD REDRAWS THE CONVERSATION THE PAGE HELD. A read comes back fifty rows
-// at a time, and a page that stays open gathers more as the conversation goes on,
-// up to its window of two hundred. What it held is read again wherever the reader
-// was: a page at the bottom once read only its newest fifty. And a screen is never
-// left short: fifty rows of one long turn draw as one receipt, and the conversation
-// above it is read until the screen is full or the record begins.
 func TestAReloadRedrawsTheConversationThePageHeld(t *testing.T) {
 	chrome := needChrome(t)
 	dir := t.TempDir()
@@ -621,7 +602,7 @@ func TestAReloadRedrawsTheConversationThePageHeld(t *testing.T) {
 	say(1)
 	page := openInChrome(t, chrome, a.dashboard.Origin(), "/#/chat")
 	awaitOnPage(t, page, "the conversation", `return document.getElementById('thread-inner')?.innerText.includes('Reply 1.') ? 'ok' : null;`)
-	// The conversation goes on with the page open.
+
 	for i := 2; i < 120; i++ {
 		say(i)
 		if i%10 == 9 {
@@ -634,10 +615,7 @@ func TestAReloadRedrawsTheConversationThePageHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Settled is the conversation drawn and still for 800 ms. "Loading
-	// conversation…" is the thread before its first read has come: under load
-	// that wait passed 800 ms, and the test judged the page before it had read
-	// anything (the gate of 25599bb0, 2026-11-06; main failed the same way).
+
 	settled := `if (window.__leaving || document.querySelector('.p-state.connecting')) return null;
   const now = document.getElementById('thread-inner')?.innerText || '';
   if (!now || now.includes('Loading conversation…')) return null;
@@ -655,8 +633,6 @@ func TestAReloadRedrawsTheConversationThePageHeld(t *testing.T) {
 		t.Errorf("the reload did not redraw the conversation it held:\n before %.400s\n after  %.400s", before, after)
 	}
 
-	// One long turn since: a new tab has no place kept, and fifty of its rows draw
-	// as one receipt. The screen is not left short of the conversation.
 	turn := "long_turn"
 	for i := 0; i < 90; i++ {
 		if err := a.store.RecordToolStart(turn, i+1, "main", "m", "", "shell", "{}"); err != nil {

@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -189,17 +187,12 @@ func TestAStartThatStopsAtAStepItCouldNotCompleteHoldsAPage(t *testing.T) {
 // WHILE AN UPDATE'S ROLLBACK IS ARMED THE START ENDS, AS IT DID: a page does
 // not restart, and the next start is what restores the previous program.
 func TestAStartThatStopsEndsWhileAnUpdatesRollbackIsArmed(t *testing.T) {
+	if ranWithPrivateUpdateTarget(t) {
+		return
+	}
 	whereAnEndedStartIsStartedAgain(t)
 	dir, keyPath, ledgerPath, dbPath := recordedBy(t, "Updated", nil)
-	backup := []byte("the previous binary")
-	sum := sha256.Sum256(backup)
-	if err := os.WriteFile(filepath.Join(dir, "aii.previous"), backup, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"attempts":0,"backup_sha256":"` + hex.EncodeToString(sum[:]) + `","new_sha256":"` + strings.Repeat("0", 64) + `"}`
-	if err := os.WriteFile(filepath.Join(dir, ".update_pending"), []byte(record), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	armedUpdate(t, dir)
 	cfg := safebootConfig(t, dir, "Updated", keyPath, ledgerPath, dbPath)
 	cfg.LLM = LLMConfig{Provider: "an-entry-that-is-not-there", Model: "m"}
 	a := New(cfg)

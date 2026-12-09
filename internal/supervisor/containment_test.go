@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,6 +72,8 @@ func TestRetirementWaitsForContainmentCleanupAndReportsFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			entered, release := make(chan struct{}), make(chan struct{})
+
+			var enteredOnce sync.Once
 			t.Cleanup(func() {
 				select {
 				case <-release:
@@ -80,7 +84,7 @@ func TestRetirementWaitsForContainmentCleanupAndReportsFailure(t *testing.T) {
 			})
 			want := errors.New("job retirement observation failed")
 			c := &child{cmd: cmd, stdin: stdin, exited: make(chan struct{}), abandon: make(chan struct{}), contained: func() error {
-				close(entered)
+				enteredOnce.Do(func() { close(entered) })
 				<-release
 				if fail {
 					return want
@@ -135,5 +139,39 @@ func TestRetirementWaitsForContainmentCleanupAndReportsFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAttachsReleaseReturnsAndGivesBackItsPipes(t *testing.T) {
+	if os.Getenv("AII_SUPERVISOR_ATTACH_RELEASE_CHILD") == "1" {
+		cmd := exec.Command("true")
+		release, err := Containment{Filter: []byte("filter"), StatusRecord: true}.Attach(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cmd.ExtraFiles) != 2 {
+			t.Fatalf("Attach handed %d descriptors, want the filter and the record", len(cmd.ExtraFiles))
+		}
+		held := append([]*os.File(nil), cmd.ExtraFiles...)
+		release()
+
+		for i, f := range held {
+			if err := f.Close(); !errors.Is(err, os.ErrClosed) {
+				t.Fatalf("descriptor %d was not given back by release: %v", i, err)
+			}
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAttachsReleaseReturnsAndGivesBackItsPipes$", "-test.count=1")
+	child.Env = append(os.Environ(), "AII_SUPERVISOR_ATTACH_RELEASE_CHILD=1")
+	out, err := child.CombinedOutput()
+	if err != nil {
+		tail := out
+		if len(tail) > 2000 {
+			tail = tail[:2000]
+		}
+		t.Fatalf("Attach's release in a child of the test binary did not return cleanly: %v\n%s", err, tail)
 	}
 }

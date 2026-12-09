@@ -178,7 +178,7 @@ func TestNativeSubstrateInventoryUsesConfiguredOwners(t *testing.T) {
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// This is the historical updater file contract, not a new plugin marker.
+
 	if err := os.WriteFile(filepath.Join(data, "aii.previous"), []byte("recovery reader"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestNativeSubstrateInventoryUsesConfiguredOwners(t *testing.T) {
 	if got := strings.Count(floor.LocalFloor(), "**providers.json**"); got != 1 {
 		t.Fatalf("provider name/place must share one reason in the resident's walls, got %d entries", got)
 	}
-	// A later activation gets the current app snapshot, not boot's profile list.
+
 	later := filepath.Join(root, "another-profile", "key")
 	a.cfgMu.Lock()
 	a.cfg.Plugins.AuthProfiles = map[string]broker.AuthProfile{"later": {SecretFile: later}}
@@ -232,16 +232,27 @@ func stockSlotApp(t *testing.T, files map[string]string) (*App, string) {
 	return stockSlotAppAt(t, t.TempDir(), files)
 }
 
-// stockSlotAppAt is stockSlotApp with the home named by the caller, which
-// may reach it through a symlink.
 func stockSlotAppAt(t *testing.T, home string, files map[string]string) (*App, string) {
 	t.Helper()
 	return stockSlotAppBorn(t, home, "SubstrateTest", files)
 }
 
-// stockSlotAppBorn is stockSlotAppAt with the name the record is born
-// with ("Unnamed" is what a birth without a name in it records).
 func stockSlotAppBorn(t *testing.T, home, name string, files map[string]string) (*App, string) {
+	t.Helper()
+	return stockSlotAppLaid(t, home, name, home, files)
+}
+
+func stockSlotAppInConfigDir(t *testing.T, files map[string]string) (*App, string) {
+	t.Helper()
+	home := t.TempDir()
+	configDir := filepath.Join(home, ConfigDirName)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return stockSlotAppLaid(t, home, "SubstrateTest", configDir, files)
+}
+
+func stockSlotAppLaid(t *testing.T, home, name, configDir string, files map[string]string) (*App, string) {
 	t.Helper()
 	data := filepath.Join(home, "data")
 	genesistest.NewRoot(t).Birth(t, genesis.BirthConfig{
@@ -262,8 +273,8 @@ func stockSlotAppBorn(t *testing.T, home, name string, files map[string]string) 
 	t.Chdir(home)
 	cfg := defaultConfig()
 	cfg.Identity.KeyPath, cfg.Identity.LedgerPath, cfg.Identity.DBPath = "data/identity.sec", "data/ledger.jsonl", "data/aii.db"
-	cfg.LLM = withTestProvider(t, home, "test", "https://127.0.0.1:1", "m", "sk-x")
-	cfg.SourcePath = filepath.Join(home, "config.json")
+	cfg.LLM = withTestProvider(t, configDir, "test", "https://127.0.0.1:1", "m", "sk-x")
+	cfg.SourcePath = filepath.Join(configDir, "config.json")
 	cfg.Dashboard.Port = 0
 	cfg.Tools.CWD = "."
 	app := New(cfg)
@@ -274,10 +285,6 @@ func stockSlotAppBorn(t *testing.T, home, name string, files map[string]string) 
 	return app, home
 }
 
-// An identity born unnamed is told to write its name to the file the
-// dashboard reads. Once it has, its opening says what is true of both:
-// the record holds no name, and the operator sees the one it chose. The
-// instruction is not repeated for life.
 func TestAnUnnamedIdentitysOpeningNamesTheNameItWroteAsTheOneItsOperatorSees(t *testing.T) {
 	app, _ := stockSlotAppBorn(t, t.TempDir(), "Unnamed", nil)
 	opening := func() string {
@@ -288,8 +295,8 @@ func TestAnUnnamedIdentitysOpeningNamesTheNameItWroteAsTheOneItsOperatorSees(t *
 		}
 		return p.Text
 	}
-	if s := opening(); !strings.Contains(s, "You have not recorded a name yet.") || !strings.Contains(s, prompt.NameFile) {
-		t.Fatalf("before a name is written the opening says where to write it: %.200q", s)
+	if s := opening(); !strings.HasPrefix(s, "Your record holds no name.\n\n") || strings.Contains(s, prompt.NameFile) {
+		t.Fatalf("before a name is written the opening says the record holds none, and asks nothing: %.200q", s)
 	}
 	if out := toolWrite(app, prompt.NameFile, "Aria\n"); !strings.Contains(out, "Wrote") {
 		t.Fatalf("recording a name: %q", out)
@@ -298,13 +305,11 @@ func TestAnUnnamedIdentitysOpeningNamesTheNameItWroteAsTheOneItsOperatorSees(t *
 	if !strings.Contains(s, "Your record holds no name. The name you chose, Aria, is the one your operator sees.") {
 		t.Fatalf("the opening after the name was written: %.200q", s)
 	}
-	if strings.Contains(s, "You have not recorded a name yet.") || strings.Contains(s, "You are Aria") {
+	if strings.HasPrefix(s, "Your record holds no name.\n\nYou are an AI identity") || strings.Contains(s, "You are Aria") {
 		t.Fatalf("the file is display only and the instruction is done: %.200q", s)
 	}
 }
 
-// toolRead is what the identity's own read tool answers for a path, its
-// refusal included.
 func toolRead(app *App, path string) string {
 	res, err := app.toolReg.Execute(context.Background(), "read", map[string]any{"file_path": path})
 	if err != nil {
@@ -313,8 +318,6 @@ func toolRead(app *App, path string) string {
 	return res.Output + res.Error
 }
 
-// toolWrite is what the identity's own write tool answers, its refusal
-// included.
 func toolWrite(app *App, path, content string) string {
 	res, err := app.toolReg.Execute(context.Background(), "write", map[string]any{"file_path": path, "content": content})
 	if err != nil {
@@ -339,7 +342,8 @@ func TestTheDataDirectoryIsSubstrate(t *testing.T) {
 	for _, rel := range append(secrets, "ui-layout.json") {
 		files["data/"+rel] = "SECRET " + rel
 	}
-	app, home := stockSlotApp(t, files)
+
+	app, home := stockSlotAppInConfigDir(t, files)
 	data := filepath.Join(home, "data")
 	read := func(p string) string { return toolRead(app, p) }
 	for _, rel := range secrets {
@@ -368,9 +372,44 @@ func TestTheDataDirectoryIsSubstrate(t *testing.T) {
 	if res := ls("data/ui-layout.json"); res.Error != "" || !strings.Contains(res.Output, "ui-layout.json") {
 		t.Fatalf("ls of the UI surface lists it: %+v", res)
 	}
-	res, _ := app.toolReg.Execute(context.Background(), "shell", map[string]any{"command": "cat data/credentials/profiles/id.aiii.codequality.api_key.key"})
-	if strings.Contains(res.Output, "SECRET") || !strings.Contains(res.Error, "access denied") {
-		t.Fatalf("the shell's best-effort check refuses the same place: %+v", res)
+	shell := func(command string) tools.Result {
+		res, err := app.toolReg.Execute(context.Background(), "shell", map[string]any{"command": command})
+		if err != nil {
+			t.Fatalf("the shell call %q: %v", command, err)
+		}
+		return res
+	}
+	if res := shell("cat notes.md"); res.Refused || res.Error != "" || res.ExitStatus == nil || *res.ExitStatus != 0 || !strings.Contains(res.Output, "mine") {
+		t.Fatalf("the shell reads the home's own file, and ends with status 0: %+v", res)
+	}
+	res := shell("cat data/credentials/profiles/id.aiii.codequality.api_key.key")
+	if strings.Contains(res.Output, "SECRET") {
+		t.Fatalf("the shell showed a kept file's bytes: %+v", res)
+	}
+	walled := func(osSays ...string) bool {
+		if res.Refused || res.ReasonCode != tools.ReasonShellExit || res.ExitStatus == nil || *res.ExitStatus == 0 {
+			return false
+		}
+		for _, said := range osSays {
+			if strings.Contains(res.Output, said) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case runtime.GOOS == "darwin":
+		if !walled("Operation not permitted") {
+			t.Fatalf("on macOS the Seatbelt wall denies the read, and the call ends with its status: %+v", res)
+		}
+	case runtime.GOOS == "linux" && os.Geteuid() != 0:
+		if !walled("No such file or directory", "Permission denied") {
+			t.Fatalf("an ordinary account's wall denies the read, and the call ends with its status: %+v", res)
+		}
+	default:
+		if !strings.Contains(res.Error, "access denied") {
+			t.Fatalf("the shell's best-effort check refuses the same place: %+v", res)
+		}
 	}
 	if !strings.Contains(app.ensureRing5Policy().LocalFloor(), "- **data** — ") {
 		t.Fatal("the floor names the data directory")
@@ -381,16 +420,15 @@ func TestTheIdentityKeepsItsUISurfaceInTheDataDirectory(t *testing.T) {
 	app, home := stockSlotApp(t, map[string]string{
 		"data/credentials/anthropic.json": "SECRET credential",
 		"data/ui/README.md":               "seeded",
-		"data/ui/deeper/still/.keep":      "", // the write tool does not make directories
+		"data/ui/deeper/still/.keep":      "",
 		"data/theme.json":                 `{"v":1,"tokens":{}}`,
 	})
 	data := filepath.Join(home, "data")
-	// A sealed segment appears after boot (boot verifies the ones it finds).
+
 	if err := os.WriteFile(filepath.Join(data, "segment-1-9.jsonl.gz"), []byte("SECRET segment"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// The surface is the identity's, at any depth, in and out.
 	for _, rel := range []string{"data/ui/name", "data/ui/custom.css", "data/ui/deeper/still/custom.js", "data/theme.json", "data/ui-layout.json"} {
 		if out := toolWrite(app, rel, "mine "+rel); !strings.Contains(out, "Wrote") {
 			t.Fatalf("the identity's write of %s must land: %q", rel, out)
@@ -403,8 +441,6 @@ func TestTheIdentityKeepsItsUISurfaceInTheDataDirectory(t *testing.T) {
 		t.Fatalf("the write reached the disk: %q %v", raw, err)
 	}
 
-	// The name it is told to write is the name the dashboard reads, and
-	// the wall lets it write that file. One path in three places.
 	if got := path.Join("data", uiOverlayDirName, uiNameFileName); got != prompt.NameFile {
 		t.Fatalf("the prompt names %s, the reader reads %s", prompt.NameFile, got)
 	}
@@ -414,12 +450,10 @@ func TestTheIdentityKeepsItsUISurfaceInTheDataDirectory(t *testing.T) {
 	if out := toolWrite(app, prompt.NameFile, "Aria\n"); !strings.Contains(out, "Wrote") {
 		t.Fatalf("recording a name: %q", out)
 	}
-	if got := app.resolveDisplayName(); got != "Aria" {
-		t.Fatalf("the name the identity wrote is not the name the dashboard reads: %q", got)
+	if got := app.resolveDisplayName(); got != "SubstrateTest" {
+		t.Fatalf("named record must keep its recorded name over data/ui/name: got %q, want %q", got, "SubstrateTest")
 	}
 
-	// Everything else stays the host's — a sibling that shares a prefix,
-	// a dot-dot out, a symlink out, the record, the credentials.
 	if err := os.Symlink(filepath.Join(data, "credentials", "anthropic.json"), filepath.Join(data, "ui", "link")); err != nil {
 		t.Skipf("symlinks unavailable here: %v", err)
 	}
@@ -445,20 +479,21 @@ func TestTheIdentityKeepsItsUISurfaceInTheDataDirectory(t *testing.T) {
 		}
 	}
 
-	// The floor says what the identity may edit, and it is true.
 	floor := app.ensureRing5Policy().LocalFloor()
 	want := "What you edit in it: ui/ (your name and the dashboard's frame), theme.json and ui-layout.json."
 	if !strings.Contains(floor, want) || strings.Contains(floor, "the one file in it you edit") {
 		t.Fatalf("the floor must name the three things the identity edits, and only them:\n%s", floor)
 	}
+
+	unnamedApp, _ := stockSlotAppBorn(t, t.TempDir(), "Unnamed", nil)
+	if out := toolWrite(unnamedApp, prompt.NameFile, "Aria\n"); !strings.Contains(out, "Wrote") {
+		t.Fatalf("recording a fallback name on an unnamed record: %q", out)
+	}
+	if got := unnamedApp.resolveDisplayName(); got != "Aria" {
+		t.Fatalf("unnamed record must fall back to data/ui/name: got %q, want %q", got, "Aria")
+	}
 }
 
-// THE SURFACE HOLDS WHEN THE SLOT IS REACHED THROUGH A SYMLINK — a macOS
-// temp directory, a home on a linked volume. The data place is kept under
-// the resolved path, so the surface it excepts must be named under the
-// resolved path too, or a leaf that does not exist yet (theme.json on an
-// identity that has never had one) would be named where the wall never
-// looks and the exception would silently not apply.
 func TestTheUISurfaceHoldsWhenTheSlotIsReachedThroughASymlink(t *testing.T) {
 	real := t.TempDir()
 	slot := filepath.Join(t.TempDir(), "slot")
@@ -482,7 +517,7 @@ func TestTheUISurfaceHoldsWhenTheSlotIsReachedThroughASymlink(t *testing.T) {
 			t.Errorf("the identity's write of %s must be refused as substrate through the link, got %q", rel, out)
 		}
 	}
-	// The plugin door names the surface the same way, so it holds through the link too.
+
 	door := newPluginSandbox(app.toolReg, app.configSnapshot())
 	for _, rel := range []string{"data/theme.json", "data/ui/name", "data/ui/custom.css"} {
 		_, _, err := door.Admit("org.example.probe fs.write", rel)
@@ -493,15 +528,6 @@ func TestTheUISurfaceHoldsWhenTheSlotIsReachedThroughASymlink(t *testing.T) {
 	}
 }
 
-// THE INVENTORY NAMES A PLACE NOT YET MADE AS IT NAMES ITS DIRECTORY. A
-// fresh identity has no credentials and no backups. Under a slot reached
-// through a link each was named with the link in it, because only a place
-// that existed was resolved, while the data directory, which exists, was
-// named by its real path. So the place was not found inside its own
-// directory: the inventory listed it beside the directory that already
-// holds it, and handed the native wall a name no file would ever have.
-// (The floor resolved its places again and held; the whole suite's run on
-// a Mac, whose temporary directory is such a link, found the helper.)
 func TestTheInventoryNamesAPlaceNotYetMadeByItsDirectorysRealPath(t *testing.T) {
 	real, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -559,8 +585,7 @@ func TestAPluginNeverReachesTheIdentitysUISurface(t *testing.T) {
 		"data/ui", "data/ui/name", "data/ui/custom.js", "data/ui/deeper/still/app.js", "DATA/UI/custom.js",
 		"data/theme.json", "data/ui-layout.json",
 	} {
-		// The identity's own door lets the surface through — the contrast that
-		// makes the plugin's refusal the door's and not the harness's.
+
 		if _, _, err := app.toolReg.Admit("write", rel); err != nil {
 			t.Fatalf("the identity's own door must admit %s: %v", rel, err)
 		}
@@ -572,9 +597,6 @@ func TestAPluginNeverReachesTheIdentitysUISurface(t *testing.T) {
 		}
 	}
 
-	// Everything else is the one rule's answer, unchanged: the home is
-	// open, a sibling that shares a prefix and the credentials are refused
-	// by the rule itself, not by the surface.
 	if _, _, err := door.Admit(plugin, "notes.md"); err != nil {
 		t.Errorf("the home stays a plugin's to work in: %v", err)
 	}
@@ -587,11 +609,6 @@ func TestAPluginNeverReachesTheIdentitysUISurface(t *testing.T) {
 	}
 }
 
-// THE PLUGIN DOOR IS WIRED INTO THE REAL BROKER: a plugin granted files
-// (not read only), bound on the app's own broker, is refused the identity's
-// UI surface — FS_PROTECTED, nothing on disk — while it works in the home
-// and the identity's own tools write the same surface. The adapter alone
-// (above) would pass if the broker were handed the bare sandbox.
 func TestThePluginDoorIsWiredIntoTheRealBroker(t *testing.T) {
 	app, home := stockSlotApp(t, map[string]string{"data/ui/README.md": "seeded"})
 	if app.pluginOpts == nil || app.pluginOpts.Broker == nil {
@@ -624,7 +641,7 @@ func TestThePluginDoorIsWiredIntoTheRealBroker(t *testing.T) {
 			t.Errorf("%s exists: a refused plugin write landed", rel)
 		}
 	}
-	// The same path is the identity's to write.
+
 	if out := toolWrite(app, "data/ui/custom.js", "mine"); !strings.Contains(out, "Wrote") {
 		t.Errorf("the identity's own write of the surface must land: %q", out)
 	}
@@ -675,10 +692,6 @@ func TestThePluginDoorKnowsTheInterfaceSurfaceByWhatItIs(t *testing.T) {
 	}
 }
 
-// THE PLUGIN DOOR ASKS ONE LOOK FOR AN OPERATION. Its Look is the door
-// for one operation: Admit, Held and Admit again of a file with two names
-// walk the kept directories once, where the door as it stands walks for
-// each question.
 func TestThePluginDoorAsksOneLookForAnOperation(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -729,8 +742,6 @@ func TestThePluginDoorAsksOneLookForAnOperation(t *testing.T) {
 	}
 }
 
-// linkTo stands a link at at that leads to target: a symbolic link, or on
-// Windows a junction, which a process there makes without a privilege.
 func linkTo(t *testing.T, target, at string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {

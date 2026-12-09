@@ -1,13 +1,22 @@
 import { S } from '../state.js';
 import { bytes, esc } from '../util.js';
+import { markClean } from '../dom.js';
 
 const CHOICE_FILTER_FROM = 12;
 
-export function settingHTML(id, s) {
-  const attrs = ' data-pset-plugin="' + esc(id) + '" data-pset-key="' + esc(s.key) + '" data-pset-type="' + esc(s.type) + '"';
+export function pluginSubject(p) {
+  if (!p) return '';
+  if (p.publisher_id) return 'pub:' + p.publisher_id;
+  if (p.package_hash) return 't0:' + p.package_hash;
+  return '';
+}
+
+export function settingHTML(id, s, subject = '') {
+  const subjectAttr = subject ? ' data-pset-subject="' + esc(subject) + '" name="pset:' + esc(id + ':' + s.key + ':' + subject) + '"' : '';
+  const attrs = ' data-pset-plugin="' + esc(id) + '" data-pset-key="' + esc(s.key) + '" data-pset-type="' + esc(s.type) + '"' + subjectAttr;
   if (s.undeclared) {
     return '<div class="store-setting setting-orphan">' +
-      '<label class="f"><input type="checkbox" data-pset-plugin="' + esc(id) + '" data-pset-key="' + esc(s.key) + '" data-pset-type="forget"> forget ' + esc(s.key) + '</label>' +
+      '<label class="f"><input type="checkbox" data-pset-plugin="' + esc(id) + '" data-pset-key="' + esc(s.key) + '" data-pset-type="forget"' + subjectAttr + '> forget ' + esc(s.key) + '</label>' +
       '<div class="store-hint">saved value ' + esc(JSON.stringify(s.value)) + ' — ' + esc(s.description) + '</div></div>';
   }
   const current = s.value !== undefined && s.value !== null ? s.value : s.default;
@@ -25,7 +34,7 @@ export function settingHTML(id, s) {
       (stale ? '<option value="' + esc(s.value) + '" selected>' + esc(s.value) + ' — saved, not offered by this release</option>' : '') +
       values.map(v => '<option value="' + esc(v) + '" title="' + esc(v) + '"' + (v === current ? ' selected' : '') + '>' + esc(name(v)) + '</option>').join('') + '</select>';
   } else if (s.type === 'secret') {
-    field = secretHTML(id, s, current);
+    field = secretHTML(id, s, current, subject);
   } else if (s.type === 'number' || s.type === 'integer') {
     field = '<label class="f">' + esc(s.title) + (s.type === 'integer' ? ' <span class="store-hint">— a whole number</span>' : '') + '</label><input type="number"' + attrs +
       (s.type === 'integer' ? ' step="1"' : ' step="any"') +
@@ -58,36 +67,40 @@ function modelsLine(s, id) {
   return '<div class="store-hint setting-models" data-setting-models="' + esc(m.state) + '" data-announce>' + words + '</div>';
 }
 export const keyDrafts = new Map();
-export function keyDraftKey(id, key) { return id + '\u0000' + key; }
-function secretHTML(id, s, current) {
-  if (s.oauth) return accountHTML(id, s, current);
+export function keyDraftKey(id, key, subject = '') { return id + '\u0000' + key + '\u0000' + (subject || ''); }
+function secretHTML(id, s, current, subject = '') {
+  if (s.oauth) return accountHTML(id, s, current, subject);
   const kept = !!s.key_kept;
   const configured = !s.invalid && typeof current === 'string' && (s.handles || []).includes(current);
   const secretsOK = !!(S.config && S.config.secrets_ok);
   const ids = ' data-pkey-plugin="' + esc(id) + '" data-pkey-key="' + esc(s.key) + '"';
+  const subjectAttr = subject ? ' data-pkey-subject="' + esc(subject) + '"' : '';
+  const inputSubjectAttr = subject ? subjectAttr + ' name="pkey:' + esc(id + ':' + s.key + ':' + subject) + '"' : '';
   let html = '<label class="f">' + esc(s.title) + '</label>';
   if (s.key_host) {
     html += '<div class="store-hint" data-pkey-state' + ids + '>' + (kept ? 'a key is kept for this setting' : configured ? 'a key is configured for this setting' : 'no key yet') +
       ' — it rides only to ' + esc(s.key_host) + ', is kept when you save, and is never shown again</div>';
     if (secretsOK) {
-      html += '<div class="pkey-row"><input type="password" autocomplete="off" spellcheck="false" data-pkey-input' + ids +
+      html += '<div class="pkey-row"><input type="password" autocomplete="off" spellcheck="false" data-pkey-input' + ids + inputSubjectAttr +
         ' placeholder="' + (kept || configured ? 'paste a new key to replace it, then save' : 'paste the key, then save') + '" aria-label="' + esc(s.title) + '">' +
-        (kept ? '<button class="btn ghost" data-pkey-remove' + ids + '>Remove</button>' : '') + '</div>';
+        (kept ? '<button class="btn ghost" data-pkey-remove' + ids + subjectAttr + '>Remove</button>' : '') + '</div>';
     } else {
       html += '<div class="bad-text" data-nosecrets>This connection is not private, so a key pasted here would cross the network in the clear. Open the dashboard on the machine itself, or switch on TLS in Settings → Dashboard, and come back.</div>' +
-        (kept ? '<div class="pkey-row"><button class="btn ghost" data-pkey-remove' + ids + '>Remove the kept key</button></div>' : '');
+        (kept ? '<div class="pkey-row"><button class="btn ghost" data-pkey-remove' + ids + subjectAttr + '>Remove the kept key</button></div>' : '');
     }
   } else if (s.key_not) {
     html += '<div class="store-hint">a key cannot be pasted for this plugin: ' + esc(s.key_not) + '</div>';
   }
   return html;
 }
-function accountHTML(id, s, current) {
+function accountHTML(id, s, current, subject = '') {
   const a = s.account || {};
   const host = (a.hosts || []).join(', ');
   const saved = typeof current === 'string' ? current : '';
   const ids = ' data-pkey-plugin="' + esc(id) + '" data-pkey-key="' + esc(s.key) + '"';
-  const remove = saved || s.key_kept ? '<button class="btn ghost" data-pkey-remove' + ids + ' data-pkey-account="' + esc(saved) + '" data-account-host="' + esc(host) + '">Remove</button>' : '';
+  const subjectAttr = subject ? ' data-pset-subject="' + esc(subject) + '" name="pset:' + esc(id + ':' + s.key + ':' + subject) + '"' : '';
+  const keySubjectAttr = subject ? ' data-pkey-subject="' + esc(subject) + '"' : '';
+  const remove = saved || s.key_kept ? '<button class="btn ghost" data-pkey-remove' + ids + keySubjectAttr + ' data-pkey-account="' + esc(saved) + '" data-account-host="' + esc(host) + '">Remove</button>' : '';
   let html = '<label class="f">' + esc(s.title) + '</label>';
   if (!host) return html + '<div class="store-hint" data-pacct-not>an account cannot be connected here: ' + esc(a.not || 'the host did not say why') +
     (saved ? ' — ' + esc(saved) + ' is stored for it' : '') + '</div>' + (remove ? '<div class="pkey-row">' + remove + '</div>' : '');
@@ -96,7 +109,7 @@ function accountHTML(id, s, current) {
   html += '<div class="store-hint" data-pacct-state>' + esc(accountState(saved, mine, !!a.granted)) +
     (s.key_kept ? '; a key pasted for this setting earlier is kept too, and Remove forgets it with the choice' : '') + '</div>';
   if (offers.length || saved || s.key_kept) {
-    html += '<div class="pkey-row"><select data-pset-plugin="' + esc(id) + '" data-pset-key="' + esc(s.key) + '" data-pset-type="secret"' +
+    html += '<div class="pkey-row"><select data-pset-plugin="' + esc(id) + '" data-pset-key="' + esc(s.key) + '" data-pset-type="secret"' + subjectAttr +
       ' data-pset-saved="' + esc(saved) + '" data-pset-granted="' + (a.granted ? 'true' : 'false') + '" data-account-host="' + esc(host) + '" aria-label="' + esc(s.title) + '">' +
       (saved ? '' : '<option value="">choose an account…</option>') +
       (saved && !mine ? '<option value="' + esc(saved) + '" selected disabled>' + esc(saved) + ' — no longer exists</option>' : '') +
@@ -155,7 +168,7 @@ function lookedUpHTML(id, s, current, attrs) {
 }
 export function keyTyping() {
   const active = document.activeElement;
-  return active && active.dataset && active.hasAttribute('data-pkey-input') ? { k: keyDraftKey(active.dataset.pkeyPlugin, active.dataset.pkeyKey), at: active.selectionStart } : null;
+  return active && active.dataset && active.hasAttribute('data-pkey-input') ? { k: keyDraftKey(active.dataset.pkeyPlugin, active.dataset.pkeyKey, active.dataset.pkeySubject || ''), at: active.selectionStart } : null;
 }
 export function wireSettingControls(root, { send, rerender, connect, typing }) {
   const ask = (plugin, key) => {
@@ -174,10 +187,11 @@ export function wireSettingControls(root, { send, rerender, connect, typing }) {
     send({ type: 'plugin', plugin: { action: 'retry', id: b.dataset.modelsRetry } });
   }; });
   root.querySelectorAll('[data-pkey-input]').forEach(inp => {
-    const k = keyDraftKey(inp.dataset.pkeyPlugin, inp.dataset.pkeyKey);
+    const k = keyDraftKey(inp.dataset.pkeyPlugin, inp.dataset.pkeyKey, inp.dataset.pkeySubject || '');
     if (keyDrafts.has(k)) inp.value = keyDrafts.get(k);
     inp.oninput = () => { if (inp.value) keyDrafts.set(k, inp.value); else keyDrafts.delete(k); };
-    if (typing && typing.k === k) { inp.focus(); try { inp.setSelectionRange(typing.at, typing.at); } catch (e) { } }
+    const cur = document.activeElement;
+    if (typing && typing.k === k && (!cur || cur === document.body)) { inp.focus(); try { inp.setSelectionRange(typing.at, typing.at); } catch (e) { } }
   });
   root.querySelectorAll('[data-pkey-remove]').forEach(b => { b.onclick = () => {
     const account = b.dataset.pkeyAccount;
@@ -186,8 +200,18 @@ export function wireSettingControls(root, { send, rerender, connect, typing }) {
       : 'Forget the key kept for ' + b.dataset.pkeyKey + '? The plugin cannot reach its service until you paste one again.';
     if (window.confirm && !window.confirm(ask)) return;
     b.disabled = true;
-    keyDrafts.delete(keyDraftKey(b.dataset.pkeyPlugin, b.dataset.pkeyKey));
-    send({ type: 'plugin_key_clear', plugin_key: { plugin: b.dataset.pkeyPlugin, key: b.dataset.pkeyKey } });
+    const subject = b.dataset.pkeySubject || '';
+    const dk = keyDraftKey(b.dataset.pkeyPlugin, b.dataset.pkeyKey, subject);
+    keyDrafts.delete(dk);
+    document.querySelectorAll('[data-pkey-input]').forEach(inp => {
+      if (keyDraftKey(inp.dataset.pkeyPlugin, inp.dataset.pkeyKey, inp.dataset.pkeySubject || '') === dk) {
+        inp.value = '';
+        markClean(inp);
+      }
+    });
+    const pk = { plugin: b.dataset.pkeyPlugin, key: b.dataset.pkeyKey };
+    if (subject) pk.expect_subject = subject;
+    send({ type: 'plugin_key_clear', plugin_key: pk });
   }; });
   root.querySelectorAll('select[data-pset-type="secret"]').forEach(sel => {
     const said = sel.closest('.store-setting')?.querySelector('[data-pacct-grants]');

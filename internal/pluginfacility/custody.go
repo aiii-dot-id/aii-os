@@ -131,6 +131,10 @@ func (l *Lease) ReleaseContext(ctx context.Context) error {
 }
 
 func (l *Lease) TryReleaseContext(ctx context.Context) (ran bool, err error) {
+	return l.TryReleaseWhile(ctx, nil)
+}
+
+func (l *Lease) TryReleaseWhile(ctx context.Context, still func() bool) (ran bool, err error) {
 	if l == nil {
 		return true, nil
 	}
@@ -138,6 +142,9 @@ func (l *Lease) TryReleaseContext(ctx context.Context) (ran bool, err error) {
 		return false, nil
 	}
 	defer l.releasing.Unlock()
+	if still != nil && !still() {
+		return false, nil
+	}
 	return true, l.release(ctx)
 }
 

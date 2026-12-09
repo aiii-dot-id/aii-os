@@ -34,20 +34,31 @@ func shellPath(goos string) string {
 	return system
 }
 
-func prepareTree(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+func prepareTree(cmd *exec.Cmd, t *shellTree) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: t.k.n}
 }
 
-type shellTree struct{}
+type shellTree struct {
+	left *leftJobs
+	k    *keeper
+}
+
+func (t *shellTree) hold(left *leftJobs) error {
+	k, err := left.start()
+	if err != nil {
+		return err
+	}
+	t.left, t.k = left, k
+	return nil
+}
 
 func (t *shellTree) adopt(*exec.Cmd, bool) error { return nil }
 
-func (t *shellTree) kill(cmd *exec.Cmd) error {
-	if cmd.Process == nil {
-		return nil
-	}
-	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-}
+func (t *shellTree) kill(*exec.Cmd) error { return t.left.cancel(t.k) }
+
+func (t *shellTree) abandon() error { return t.left.abandon(t.k) }
+
+func (t *shellTree) keep(killed bool) keepOutcome { return t.left.keep(t.k, killed) }
 
 func (t *shellTree) close() {}
 

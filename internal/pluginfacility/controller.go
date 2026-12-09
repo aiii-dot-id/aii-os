@@ -12,11 +12,12 @@ import (
 )
 
 type Observed struct {
-	ID           string
-	Dir          string
-	Package      string
-	Hash         string
-	ManifestHash string
+	ID            string
+	Dir           string
+	Package       string
+	Hash          string
+	ManifestHash  string
+	ArchiveSHA256 string
 
 	Family string
 }
@@ -57,8 +58,8 @@ func (f *Facility) servingIntent(id string, a *Activation) string {
 
 func intentOf(id, pkg, hash, manifestHash string, pol Policy) string {
 	a := pol.Admission
-	return fmt.Sprintf("%s|%s|%s|%s|policy-%d|trust-%d|admit-%d-%d-%d|hold-%t", id, pkg, hash, manifestHash, pol.Revision, pol.TrustGen,
-		a.ReserveBytes, a.BudgetBytes, a.MaxConcurrentStarts, pol.Hold)
+	return fmt.Sprintf("%s|%s|%s|%s|policy-%d|trust-%d|admit-%d-%d-%d-%s|hold-%t", id, pkg, hash, manifestHash, pol.Revision, pol.TrustGen,
+		a.ReserveBytes, a.BudgetBytes, a.MaxConcurrentStarts, a.DeviceReserveKey(), pol.Hold)
 }
 
 type Config struct {
@@ -81,6 +82,8 @@ type Config struct {
 	HostBuild string
 
 	AfterWithdrawalSelected func()
+
+	BeforePass func()
 }
 
 const DefaultAdmissionRefresh = 5 * time.Second
@@ -104,6 +107,8 @@ type Facility struct {
 	held    bool
 	heldWhy string
 
+	heldStops map[Generation]*stopRecord
+
 	unretired []string
 
 	reserved  map[Generation]*reservation
@@ -116,6 +121,7 @@ type Facility struct {
 	skips           []Skip
 	loggedAmbiguous map[string]bool
 	loggedUnlisted  string
+	loggedUnread    map[string]bool
 
 	poke chan struct{}
 
@@ -245,7 +251,7 @@ func (f *Facility) observe(set []Observed, pol Policy, skips *[]Skip) bool {
 			f.instances[o.ID] = inst
 		}
 		inst.Package, inst.PackageHash, inst.Dir = o.Package, o.Hash, o.Dir
-		inst.ManifestHash, inst.Family = o.ManifestHash, o.Family
+		inst.ManifestHash, inst.ArchiveSHA256, inst.Family = o.ManifestHash, o.ArchiveSHA256, o.Family
 		inst.Desired = Desired{Active: true, Package: o.Package, Hash: o.Hash, ManifestHash: o.ManifestHash}
 	}
 	for id, inst := range f.instances {
@@ -254,7 +260,7 @@ func (f *Facility) observe(set []Observed, pol Policy, skips *[]Skip) bool {
 		}
 
 		inst.Package, inst.PackageHash = "", ""
-		inst.ManifestHash = ""
+		inst.ManifestHash, inst.ArchiveSHA256 = "", ""
 		inst.Desired = Desired{}
 
 		if a := inst.Active(); a != nil {
@@ -324,24 +330,7 @@ func (f *Facility) currentLocked(id string, gen Generation) bool {
 	return inst.Desired.Active && act.Intent == intentOf(id, inst.Package, inst.PackageHash, inst.ManifestHash, f.policy)
 }
 
-func (f *Facility) Hold(why string) {
-	f.mu.Lock()
-	if f.closed || f.held {
-		f.mu.Unlock()
-		return
-	}
-
-	f.held, f.heldWhy = true, why
-	f.policy.Hold, f.policy.HoldWhy = true, why
-	f.ringDoorbellsLocked()
-	stale := f.overtakenLocked()
-	f.mu.Unlock()
-	for _, w := range stale {
-		w.withdraw()
-	}
-	f.publish()
-	f.Poke("hold")
-}
+func (f *Facility) Hold(why string) { f.HoldStopping(why, nil) }
 
 func (f *Facility) Unhold(stillHolds func() bool) bool {
 	f.mu.Lock()
@@ -351,6 +340,8 @@ func (f *Facility) Unhold(stillHolds func() bool) bool {
 	}
 	f.held, f.heldWhy = false, ""
 	f.policy.Hold, f.policy.HoldWhy = false, ""
+
+	f.heldStops = nil
 	f.ringDoorbellsLocked()
 	f.mu.Unlock()
 	f.publish()
@@ -566,7 +557,15 @@ func (f *Facility) pass() {
 	}
 	var jobs []job
 
+	if f.cfg.BeforePass != nil {
+		f.cfg.BeforePass()
+	}
 	f.mu.Lock()
+
+	if f.leavingLocked() {
+		f.mu.Unlock()
+		return
+	}
 	pol := f.policy
 
 	if len(f.queue) > 0 {
@@ -632,6 +631,7 @@ func (f *Facility) pass() {
 				forgotten = append(forgotten, e)
 			}
 			delete(f.instances, id)
+			f.forgetHeldStopsLocked(id)
 		}
 	}
 	f.mu.Unlock()
@@ -654,6 +654,10 @@ func (f *Facility) pass() {
 	f.publish()
 }
 
+func (f *Facility) leavingLocked() bool {
+	return f.closed || (f.ctx != nil && f.ctx.Err() != nil)
+}
+
 func owes(a *Activation) bool {
 	if a.Role != RoleRetiring && a.Role != RoleRefused {
 		return false
@@ -663,7 +667,13 @@ func owes(a *Activation) bool {
 
 func (f *Facility) reap(id string, a *Activation) {
 	work := func() {
-		ran, ret := retireOnce(f.retireTimeout(), a.Lease)
+
+		still := func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return !f.leavingLocked()
+		}
+		ran, ret := retireOnceWhile(f.retireTimeout(), a.Lease, still)
 		now := f.cfg.Now()
 		f.mu.Lock()
 		a.reaping = false
@@ -963,7 +973,25 @@ func (f *Facility) fitsLocked(p Prepared) (ok bool, why string, never error) {
 			}
 		}
 		if d, known := cap.Devices[dom]; known && d.Known && p.DeviceBytes != nil {
-			if *p.DeviceBytes > d.Available-reservedDev {
+
+			kept := int64(0)
+			if !d.Unified {
+				kept = pol.deviceReserve(dom)
+			}
+			if !d.Unified && d.Total > 0 {
+				if most := max64(d.Total-kept, 0); *p.DeviceBytes > most {
+					if *p.DeviceBytes > d.Total {
+						return false, "", &NeverAdmissibleError{Need: *p.DeviceBytes, Have: d.Total,
+							Remedy: fmt.Sprintf("This %s device does not have the memory this release declares it needs; install a smaller release, or use a device with more memory.", dom)}
+					}
+					return false, "", &NeverAdmissibleError{Need: *p.DeviceBytes, Have: most,
+						Remedy: fmt.Sprintf("The operator's plugins.runtime.admission_device_reserve_bytes.%s leaves %s of %s on %s for plugins; lower the reserve to %d or less, or install a smaller release.", dom, humanBytes(most), humanBytes(d.Total), dom, d.Total-*p.DeviceBytes)}
+				}
+			}
+			if *p.DeviceBytes > max64(d.Available-reservedDev-kept, 0) {
+				if kept > 0 {
+					return false, fmt.Sprintf("waiting for %s on %s: %s free, %s reserved, %s kept back by plugins.runtime.admission_device_reserve_bytes", humanBytes(*p.DeviceBytes), dom, humanBytes(d.Available), humanBytes(reservedDev), humanBytes(kept)), nil
+				}
 				return false, fmt.Sprintf("waiting for %s on %s: %s free, %s reserved", humanBytes(*p.DeviceBytes), dom, humanBytes(d.Available), humanBytes(reservedDev)), nil
 			}
 			sentence += fmt.Sprintf("; %s %s on %s", humanBytes(*p.DeviceBytes), "admitted", dom)
@@ -1057,6 +1085,7 @@ func (f *Facility) record(ev Event) {
 	if act != nil && ev.Checks != nil {
 		act.Checks = ev.Checks
 	}
+	stopLine := ""
 	switch ev.Kind {
 	case EventStarted:
 		if act == nil {
@@ -1193,6 +1222,10 @@ func (f *Facility) record(ev Event) {
 			act.Refusal = ev.Refusal
 		}
 
+		if ev.Retirement != nil && ev.Retirement.Established {
+			stopLine = f.heldStopRetiredLocked(ev.Gen)
+		}
+
 		if act != nil && act.Role != RoleRefused {
 			act.Retiring(act.Refusal)
 			if act.Refusal != nil && act.Lease.Discharged() {
@@ -1221,6 +1254,9 @@ func (f *Facility) record(ev Event) {
 	f.mu.Unlock()
 	if !quiet {
 		f.cfg.Log("plugin %s: %s", ev.PluginID, line)
+	}
+	if stopLine != "" {
+		f.cfg.Log("%s", stopLine)
 	}
 	f.publish()
 
@@ -1290,12 +1326,17 @@ type InstanceView struct {
 
 	Held string
 
+	HeldStop      HeldStopState
+	HeldStopError string
+
 	Wanted bool
 
 	Installed bool
 	Dir       string
 
 	Package string
+
+	ArchiveSHA256 string
 
 	RefusedForGood bool
 
@@ -1333,7 +1374,7 @@ func (f *Facility) Snapshot() Snapshot {
 	leases := map[string][]*Lease{}
 	for _, inst := range f.instances {
 		v := InstanceView{ID: inst.ID, Version: inst.Version, State: inst.State(), Since: inst.Since, Wanted: inst.Desired.Active, Installed: inst.Package != "", Dir: inst.Dir, Family: inst.Family,
-			RetryAt: inst.RetryAt, Refusal: copyRefusal(inst.LastRefusal()), Package: inst.Package}
+			RetryAt: inst.RetryAt, Refusal: copyRefusal(inst.LastRefusal()), Package: inst.Package, ArchiveSHA256: inst.ArchiveSHA256}
 		if inst.Package != "" {
 			r := inst.LastRefusalUnder(intentOf(inst.ID, inst.Package, inst.PackageHash, inst.ManifestHash, f.policy))
 			v.RefusedForGood = r != nil && r.Class == ClassPermanent && r.Stage != StageCancelled && r.Stage != StagePolicy
@@ -1366,6 +1407,7 @@ func (f *Facility) Snapshot() Snapshot {
 				}
 			}
 		}
+		v.HeldStop, v.HeldStopError = f.heldStopOfLocked(inst.ID)
 		out.Instances = append(out.Instances, v)
 	}
 	f.mu.Unlock()

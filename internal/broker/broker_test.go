@@ -34,6 +34,11 @@ func newStore(t *testing.T) *store.Store {
 func newHost(t *testing.T, st *store.Store, cfg Config) *Host {
 	t.Helper()
 	cfg.Store = st
+	if cfg.OAuthProviders == nil {
+		// The app always hands the broker providers.json's OAuth catalogue
+		// (plugins.go); a custom profile's token headers come from it.
+		cfg.OAuthProviders = oauthTestCatalog()
+	}
 	h, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -781,8 +786,8 @@ func TestReceiptsNameTheRelease(t *testing.T) {
 	host, port := tsHostPort(t, ts)
 	hostPort := fmt.Sprintf("%s:%d", host, port)
 	st := newStore(t)
-	h := newHost(t, st, Config{Grants: map[string]Grant{"p": {Hosts: []string{hostPort}}}, Guard: guardFor(ts), Transport: ts.Client().Transport})
-	b := h.BindRelease("p", packagefmt.TierT2, []string{"net.outbound:" + hostPort}, Release{Version: "1.4.2", PackageHash: "sha256:feed"})
+	h := newHost(t, st, Config{Grants: map[string]Grant{"p": {Hosts: []string{hostPort}, PublisherID: "pub-test"}}, Guard: guardFor(ts), Transport: ts.Client().Transport})
+	b := h.BindRelease("p", packagefmt.TierT2, []string{"net.outbound:" + hostPort}, Release{Version: "1.4.2", PackageHash: "sha256:feed", PublisherID: "pub-test"})
 	rec := wantResult(t, dispatch(t, b, netParams(ts.URL, "")), statusSucceeded, "")
 	if string(rec["plugin_version"]) != `"1.4.2"` || string(rec["package_hash"]) != `"sha256:feed"` || string(rec["tier"]) != `"T2"` {
 		t.Fatalf("the receipt must name the release: %s %s %s", rec["plugin_version"], rec["package_hash"], rec["tier"])

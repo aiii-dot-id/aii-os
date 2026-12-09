@@ -80,8 +80,9 @@ func checkAnswers(t *testing.T, bin, dir string, env []string, root string, case
 const (
 	initUsage = "Usage: aii init [--no-start]\n\nCreates the next identity slot under ~/" + install.Dir + " and starts it.\n" +
 		"  -no-start\n    \tCreate the slot but do not register or start the service\n"
-	registerUsage   = "Usage: aii register <slot>\n\nRegisters and starts the service for an existing slot.\n"
-	stopUsage       = "Usage: aii stop <slot>\n\nAsks a running identity to shut down. It stays registered.\n"
+	registerUsage = "Usage: aii register <slot>\n\nRegisters and starts the service for an existing slot.\n"
+	stopUsage     = "Usage: aii stop [-wait duration] <slot>\n\nAsks a running identity to shut down and waits to see it gone. It stays registered.\n" +
+		"  -wait duration\n    \thow long to wait for the identity to be gone before saying it is still running (default 30s)\n"
 	unregisterUsage = "Usage: aii unregister <slot>\n\nStops the identity and removes it from startup. The slot's data is left alone.\n"
 	pluginUsageText = "usage: aii plugin <verify|catalog> ...\n" +
 		"  verify  [flags] <bundle.aiiospkg>                                verify a bundle offline against the pinned AIII trust roots\n" +
@@ -97,6 +98,10 @@ const (
 // the slots listing it made.
 func TestTheVerbsAnswerByteForByte(t *testing.T) {
 	bin := probeBinary(t)
+	resolvedBin := bin
+	if p, err := filepath.EvalSymlinks(bin); err == nil {
+		resolvedBin = p
+	}
 	root, env := verbHome(t)
 	dir := t.TempDir()
 	missing := filepath.Join(root, "identity-7")
@@ -146,15 +151,15 @@ func TestTheVerbsAnswerByteForByte(t *testing.T) {
 		{args: []string{"dashboard-port"}, code: 2, stderr: dashboardPortUsage},
 		{args: []string{"dashboard-link"}, code: 1, stderr: cfgMissing("dashboard-link")},
 		{args: []string{"init", "--no-start"}, stdout: "Created " + first + " (dashboard port {port})\n\nStart it with:\n  " + install.StartCommand(install.SlotName(0), first) + "\n" +
-			"\nOnce it runs, the dashboard asks for its access token, once in each browser; that browser then stays signed in.\n" + tokenLines(first)},
-		{args: []string{"slots"}, stdout: "  identity-0   port {port}  (unnamed — not yet born)\n"},
-		{args: []string{"slots", "extra"}, stdout: "  identity-0   port {port}  (unnamed — not yet born)\n"},
+			testSignInBlock(resolvedBin, first, "{port}")},
+		{args: []string{"slots"}, stdout: "  identity-0   port {port}  (not yet born)\n"},
+		{args: []string{"slots", "extra"}, stdout: "  identity-0   port {port}  (not yet born)\n"},
 	}
 	if runtime.GOOS != "windows" {
 		cases = append(cases, verbAnswer{args: []string{"_hardware-vulkan"}, code: 2,
 			stderr: "aii: _hardware-vulkan is the Windows Vulkan probe; on Linux the probe is aii-vulkan-probe, beside aii\n"})
 	}
-	checkAnswers(t, bin, dir, env, root, cases)
+	checkAnswers(t, resolvedBin, dir, env, root, cases)
 
 	// The verbs whose usage is long are compared by their first line and
 	// their status: each is routed, and refuses with its own words.
@@ -165,7 +170,7 @@ func TestTheVerbsAnswerByteForByte(t *testing.T) {
 		"escrow":       "usage:\n  aii escrow create  -out <escrow.age>",
 		"memory-score": "usage: aii memory-score -db <path to aii.db>",
 	} {
-		code, stdout, stderr := runVerb(t, bin, dir, env, verb)
+		code, stdout, stderr := runVerb(t, resolvedBin, dir, env, verb)
 		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, head) {
 			t.Errorf("aii %s: exit %d, stdout %q, stderr %q — want 2 and a usage starting %q", verb, code, stdout, stderr, head)
 		}

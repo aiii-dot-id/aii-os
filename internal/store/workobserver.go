@@ -1,6 +1,10 @@
 package store
 
-import "strings"
+import (
+	"database/sql"
+	"errors"
+	"strings"
+)
 
 const (
 	WorkStarted   = "started"
@@ -57,8 +61,15 @@ func outcomeClass(result string) string {
 	return ""
 }
 
-func (s *Store) workRow(id string) (project string, child bool) {
-	_ = s.db.QueryRow(`SELECT project_id, `+queuedChild("")+` FROM work_sessions WHERE id=?`,
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func workRow(q rowQuerier, id string) (project string, child bool, err error) {
+	err = q.QueryRow(`SELECT project_id, `+queuedChild("")+` FROM work_sessions WHERE id=?`,
 		SubagentWorkKind, SubagentWorkKind, id).Scan(&project, &child)
-	return project, child
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return project, child, err
 }

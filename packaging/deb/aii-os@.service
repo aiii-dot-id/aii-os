@@ -1,21 +1,16 @@
 [Unit]
 Description=AII OS identity (%i)
 Documentation=https://aiii.id
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple
+ExecStartPre=-/usr/bin/aii _check-shell-wall %h/.aii/%i
 ExecStart=/usr/bin/aii -dir %h/.aii/%i
 WorkingDirectory=%h/.aii/%i
 Restart=on-failure
 RestartSec=5s
 
-PrivateTmp=true
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=%h/.aii/%i
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=default.target

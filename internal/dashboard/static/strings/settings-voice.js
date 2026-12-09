@@ -54,8 +54,8 @@ export default Object.freeze({
 
   more: "More about voice",
   moreHint: "who is heard, your voice, what was heard, echo",
-  heard: "Whose voices {name} receives",
-  heardHint: "In a meeting, other voices are heard too. Choose whose words reach {name}.",
+  heard: "Who is heard through the local speech engine",
+  heardHint: "Choose which speakers the local speech engine passes to {name}. With cloud push-to-talk, {name} receives words from your signed-in microphone as the operator.",
   heardEveryone: "Everyone",
   heardOnlyListed: "Only the speakers listed",
   heardExceptListed: "Everyone except the speakers listed",

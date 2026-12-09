@@ -33,12 +33,12 @@ type ToolState struct {
 }
 
 type BeliefItem struct {
-	ID            string  `json:"id"`
-	Statement     string  `json:"statement"`
-	Ring          int     `json:"ring"`
-	Status        string  `json:"status"`
-	EvidenceCount int     `json:"evidence_count"`
-	Confidence    float64 `json:"confidence"`
+	ID            string   `json:"id"`
+	Statement     string   `json:"statement"`
+	Ring          int      `json:"ring"`
+	Status        string   `json:"status"`
+	EvidenceCount int      `json:"evidence_count"`
+	Confidence    *float64 `json:"confidence"`
 
 	ChangedAt string `json:"changed_at,omitempty"`
 }
@@ -141,14 +141,14 @@ type TrailTruncated struct {
 }
 
 type TrailBelief struct {
-	ID            string  `json:"id"`
-	Statement     string  `json:"statement"`
-	Ring          int     `json:"ring"`
-	Confidence    float64 `json:"confidence"`
-	EvidenceCount int     `json:"evidence_count"`
-	Archived      bool    `json:"archived"`
-	HeldSince     string  `json:"held_since"`
-	LastSeq       int64   `json:"last_seq"`
+	ID            string   `json:"id"`
+	Statement     string   `json:"statement"`
+	Ring          int      `json:"ring"`
+	Confidence    *float64 `json:"confidence"`
+	EvidenceCount int      `json:"evidence_count"`
+	Archived      bool     `json:"archived"`
+	HeldSince     string   `json:"held_since"`
+	LastSeq       int64    `json:"last_seq"`
 
 	Recall *float64 `json:"recall"`
 
@@ -252,6 +252,11 @@ type LLMConfigState struct {
 	ResolvedProvider string `json:"resolved_provider"`
 	ResolvedModel    string `json:"resolved_model"`
 
+	AnsweringProvider string `json:"answering_provider,omitempty"`
+	AnsweringModel    string `json:"answering_model,omitempty"`
+
+	Failover []FailoverChoiceState `json:"failover,omitempty"`
+
 	Answered       bool `json:"answered,omitempty"`
 	TimeoutSeconds int  `json:"timeout_seconds"`
 
@@ -293,6 +298,12 @@ type LLMConfigState struct {
 	Error        string        `json:"error,omitempty"`
 }
 
+type FailoverChoiceState struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
+	Problem  string `json:"problem,omitempty"`
+}
+
 type EffortChoice struct {
 	Levels  []string `json:"levels"`
 	Checked []string `json:"checked,omitempty"`
@@ -304,16 +315,16 @@ type WitnessConfigState struct {
 	IntervalEvents     int    `json:"interval_events"`
 	PlatformPubkeyPath string `json:"platform_pubkey_path"`
 	TLSSPKISHA256      string `json:"tls_spki_sha256"`
+
+	RequestBytesMax    int64  `json:"request_bytes_max,omitempty"`
+	RequestBytesUsual  int64  `json:"request_bytes_usual"`
+	RequestBytesUnread string `json:"request_bytes_unread,omitempty"`
 }
 
 type GenesisConfigState struct {
 	ServerURL    string `json:"server_url"`
 	FirewallURL  string `json:"firewall_url"`
 	BootstrapURL string `json:"bootstrap_url"`
-
-	AgentMemoryOff bool `json:"agent_memory_off"`
-
-	AgentMemoryFound bool `json:"agent_memory_found"`
 }
 
 type PromptConfigState struct {
@@ -343,11 +354,15 @@ type PromptConfigState struct {
 }
 
 type ProviderDirectory struct {
-	Providers                []ProviderInfo
-	Broken                   []BrokenProviderInfo
+	Providers []ProviderInfo
+	Broken    []BrokenProviderInfo
+
+	Error                    string
 	SkipSignInWithValidToken bool
 
 	Local *LocalModelState
+
+	ProvidersUnchecked bool
 }
 
 type BrokenProviderInfo struct {
@@ -395,18 +410,21 @@ type ProviderInfo struct {
 
 	EmbeddingsModel string `json:"embeddings_model,omitempty"`
 
-	Speech          *ProviderSpeech `json:"speech,omitempty"`
-	Credential      string          `json:"credential,omitempty"`
-	CredentialInfo  *CredentialInfo `json:"credential_info,omitempty"`
-	StatusReason    string          `json:"status_reason,omitempty"`
-	Preselect       bool            `json:"preselect,omitempty"`
-	PreselectWhy    string          `json:"preselect_why,omitempty"`
-	PreselectModel  string          `json:"preselect_model,omitempty"`
-	APIKeyEnv       string          `json:"api_key_env,omitempty"`
-	DefaultModel    string          `json:"default_model,omitempty"`
-	ContextLength   int             `json:"context_length,omitempty"`
-	MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
-	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+	Speech                 *ProviderSpeech `json:"speech,omitempty"`
+	Credential             string          `json:"credential,omitempty"`
+	DifferingFormatOptions []string        `json:"differing_format_options,omitempty"`
+	CredentialInfo         *CredentialInfo `json:"credential_info,omitempty"`
+	StatusReason           string          `json:"status_reason,omitempty"`
+
+	StatusUnchanged bool   `json:"status_unchanged,omitempty"`
+	Preselect       bool   `json:"preselect,omitempty"`
+	PreselectWhy    string `json:"preselect_why,omitempty"`
+	PreselectModel  string `json:"preselect_model,omitempty"`
+	APIKeyEnv       string `json:"api_key_env,omitempty"`
+	DefaultModel    string `json:"default_model,omitempty"`
+	ContextLength   int    `json:"context_length,omitempty"`
+	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 
 	EffortLevels []string `json:"effort_levels,omitempty"`
 
@@ -506,15 +524,17 @@ type PluginsState struct {
 
 	Runtime *RuntimeLimitsView `json:"runtime,omitempty"`
 
-	AuthProfiles []AuthProfileView `json:"auth_profiles,omitempty"`
-	Providers    []ProviderView    `json:"providers,omitempty"`
+	AuthProfiles   []AuthProfileView `json:"auth_profiles,omitempty"`
+	Providers      []ProviderView    `json:"providers,omitempty"`
+	ProvidersError string            `json:"providers_error,omitempty"`
 
 	Machine *MachineView `json:"machine,omitempty"`
 
-	Stored             []PluginStoredView `json:"stored,omitempty"`
-	StoredError        string             `json:"stored_error,omitempty"`
-	StoredRemoved      string             `json:"stored_removed,omitempty"`
-	StoredReplacedDays int                `json:"stored_replaced_days,omitempty"`
+	Stored                []PluginStoredView `json:"stored,omitempty"`
+	StoredError           string             `json:"stored_error,omitempty"`
+	StoredRemoved         string             `json:"stored_removed,omitempty"`
+	StoredDataSyncPending bool               `json:"stored_data_sync_pending,omitempty"`
+	StoredReplacedDays    int                `json:"stored_replaced_days,omitempty"`
 }
 
 type PluginStoredView struct {
@@ -525,6 +545,23 @@ type PluginStoredView struct {
 	Memories int    `json:"memories,omitempty"`
 	Replaced int    `json:"replaced,omitempty"`
 	Keys     int    `json:"keys,omitempty"`
+
+	DataFiles         int   `json:"data_files,omitempty"`
+	DataBytes         int64 `json:"data_bytes,omitempty"`
+	DataMarkerPending bool  `json:"data_marker_pending,omitempty"`
+
+	PastedKeys     int      `json:"pasted_keys,omitempty"`
+	PastedKeyNames []string `json:"pasted_key_names,omitempty"`
+
+	Receipts int `json:"receipts,omitempty"`
+
+	Files          int    `json:"files,omitempty"`
+	Models         int    `json:"models,omitempty"`
+	Settings       int    `json:"settings,omitempty"`
+	SetAside       bool   `json:"set_aside,omitempty"`
+	ForPlugin      string `json:"for_plugin,omitempty"`
+	PriorPublisher string `json:"prior_publisher,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 type PluginStoredRequest struct {
@@ -575,6 +612,8 @@ type MachineView struct {
 	Warning string `json:"warning,omitempty"`
 
 	Store string `json:"store,omitempty"`
+
+	FloorNotRead bool `json:"floor_not_read,omitempty"`
 }
 
 type AuthProfileView struct {
@@ -604,6 +643,8 @@ type AuthProfileView struct {
 	Revocation string `json:"revocation,omitempty"`
 
 	Borrowed string `json:"borrowed,omitempty"`
+
+	Error string `json:"error,omitempty"`
 }
 
 const (
@@ -673,6 +714,9 @@ type RuntimeLimitsView struct {
 	HandOverMS       int `json:"hand_over_ms,omitempty"`
 	SessionControlMS int `json:"session_control_ms,omitempty"`
 	RestartAttempts  int `json:"restart_attempts,omitempty"`
+
+	DiskFloorPercent int `json:"disk_floor_percent,omitempty"`
+	DiskFloorCapMB   int `json:"disk_floor_cap_mb,omitempty"`
 }
 
 type StartupView struct {
@@ -757,6 +801,13 @@ type PluginRefusalView struct {
 	Cause    string `json:"cause"`
 	Remedy   string `json:"remedy,omitempty"`
 	Evidence string `json:"evidence,omitempty"`
+	Cleanup  string `json:"cleanup,omitempty"`
+
+	WakesOn []string `json:"wakes_on,omitempty"`
+
+	HostLimit bool `json:"host_limit,omitempty"`
+
+	PackageFault bool `json:"package_fault,omitempty"`
 }
 
 type PluginView struct {
@@ -836,6 +887,8 @@ type PluginGrantsView struct {
 
 	AutoConfirm []string `json:"auto_confirm,omitempty"`
 	ReadOnly    bool     `json:"read_only"`
+
+	WithheldReason string `json:"withheld_reason,omitempty"`
 }
 
 type ModelView struct {
@@ -898,6 +951,15 @@ type CatalogEntryView struct {
 	Requires string `json:"requires,omitempty"`
 
 	Build string `json:"build,omitempty"`
+
+	TargetSHA256 string `json:"target_sha256,omitempty"`
+	FromSHA256   string `json:"from_sha256,omitempty"`
+
+	StartVersion string `json:"start_version,omitempty"`
+	StartSHA256  string `json:"start_sha256,omitempty"`
+
+	PackageDir     string `json:"package_dir,omitempty"`
+	ManualRecovery bool   `json:"manual_recovery,omitempty"`
 }
 
 const (
@@ -1037,6 +1099,18 @@ type PluginPendingView struct {
 	CleanupAt string               `json:"cleanup_at,omitempty"`
 
 	Selection *PluginSelectionView `json:"selection,omitempty"`
+
+	SafeStop string `json:"safe_stop,omitempty"`
+
+	UpdateVersion string `json:"update_version,omitempty"`
+	UpdateBuild   string `json:"update_build,omitempty"`
+	TargetSHA256  string `json:"target_sha256,omitempty"`
+	FromSHA256    string `json:"from_sha256,omitempty"`
+
+	StartSHA256 string `json:"start_sha256,omitempty"`
+
+	PackageDir     string `json:"package_dir,omitempty"`
+	ManualRecovery bool   `json:"manual_recovery,omitempty"`
 }
 
 type DashboardState struct {
@@ -1049,6 +1123,9 @@ type DashboardState struct {
 	TokenShort bool `json:"token_short,omitempty"`
 
 	AccessCodeSeconds int `json:"access_code_seconds"`
+
+	PendingAddr  string `json:"pending_addr,omitempty"`
+	PendingError string `json:"pending_error,omitempty"`
 
 	Settings []SettingRead `json:"settings,omitempty"`
 }
@@ -1149,6 +1226,7 @@ type RoleState struct {
 type CognitionConfigState struct {
 	ConsolidateBatch           int    `json:"consolidate_batch,omitempty"`
 	ConsolidateMaxOps          int    `json:"consolidate_max_ops,omitempty"`
+	FacilityMaxOutputTokens    int    `json:"facility_max_output_tokens,omitempty"`
 	ConsolidateSpacingSeconds  int    `json:"consolidate_spacing_seconds,omitempty"`
 	MorningBriefAt             string `json:"morning_brief_at,omitempty"`
 	SelfModelEveryMinutes      int    `json:"self_model_every_minutes,omitempty"`
@@ -1347,6 +1425,8 @@ type ContinuityState struct {
 
 	SafeCleared string `json:"safe_cleared,omitempty"`
 
+	WitnessForm string `json:"witness_form,omitempty"`
+
 	ServingUnkept string `json:"serving_unkept,omitempty"`
 
 	ReviewAt     string `json:"review_at,omitempty"`
@@ -1357,7 +1437,10 @@ type ContinuityState struct {
 }
 
 type StatsResponse struct {
-	Name            string `json:"name"`
+	Born bool   `json:"born"`
+	Name string `json:"name"`
+
+	NameUnread      bool   `json:"name_unread"`
 	BeliefCount     int    `json:"belief_count"`
 	ReflectionCount int    `json:"reflection_count"`
 	ExperienceCount int    `json:"experience_count"`
@@ -1367,6 +1450,8 @@ type StatsResponse struct {
 	Uptime          string `json:"uptime"`
 
 	ForegroundHolds []string `json:"foreground_holds,omitempty"`
+
+	ForegroundOS string `json:"foreground_os,omitempty"`
 
 	MalformedCalls  uint64 `json:"malformed_calls"`
 	SuspiciousPaths uint64 `json:"suspicious_paths"`
@@ -1383,6 +1468,8 @@ type StatsResponse struct {
 	UninstallOffered bool `json:"uninstall_offered,omitempty"`
 
 	CredentialWarning string `json:"credential_warning,omitempty"`
+
+	RollbackRemoved string `json:"rollback_removed,omitempty"`
 
 	LastTurn string `json:"last_turn,omitempty"`
 
@@ -1529,9 +1616,15 @@ type SandboxState struct {
 	HeldWhy string `json:"held_why,omitempty"`
 	Held    string `json:"held,omitempty"`
 
-	NotKept []string `json:"not_kept,omitempty"`
-
 	Labelled string `json:"labelled,omitempty"`
+
+	HeldRoots map[string]string `json:"held_roots,omitempty"`
+
+	LoginPromise string `json:"login_promise,omitempty"`
+
+	AccountHomeReach string `json:"account_home_reach,omitempty"`
+
+	AccountHomeScope string `json:"account_home_scope,omitempty"`
 
 	AgentNotes *AgentNotesState `json:"agent_notes,omitempty"`
 }
@@ -1563,6 +1656,8 @@ type ProjectState struct {
 	Focus       string `json:"focus,omitempty"`
 	Dir         string `json:"dir"`
 	Active      bool   `json:"active"`
+
+	Created string `json:"created,omitempty"`
 
 	Attributes map[string]any `json:"attributes,omitempty"`
 
@@ -1623,12 +1718,20 @@ type PluginAction struct {
 	ID     string `json:"id"`
 
 	Act string `json:"act,omitempty"`
+
+	TargetVersion string `json:"target_version,omitempty"`
+	TargetSHA256  string `json:"target_sha256,omitempty"`
+	FromSHA256    string `json:"from_sha256,omitempty"`
+
+	LegacyVersion string `json:"version,omitempty"`
+	LegacySHA256  string `json:"sha256,omitempty"`
 }
 
 type PluginKeyRequest struct {
-	Plugin string `json:"plugin"`
-	Key    string `json:"key"`
-	Secret string `json:"secret,omitempty"`
+	Plugin        string `json:"plugin"`
+	Key           string `json:"key"`
+	Secret        string `json:"secret,omitempty"`
+	ExpectSubject string `json:"expect_subject,omitempty"`
 }
 
 type ClientMessage struct {
@@ -1716,9 +1819,10 @@ type ServerMessage struct {
 	StructuredOutput json.RawMessage `json:"structured_output,omitempty"`
 	RequestErrorCode string          `json:"request_error_code,omitempty"`
 
-	TurnFailure string                `json:"turn_failure,omitempty"`
-	TurnReason  string                `json:"turn_reason,omitempty"`
-	TurnRef     *interaction.Location `json:"turn_ref,omitempty"`
+	TurnFailure  string                `json:"turn_failure,omitempty"`
+	TurnReason   string                `json:"turn_reason,omitempty"`
+	TurnProvider string                `json:"turn_provider,omitempty"`
+	TurnRef      *interaction.Location `json:"turn_ref,omitempty"`
 
 	PassNow           *PassNowResult           `json:"pass_now,omitempty"`
 	InteractionWindow *interaction.WindowState `json:"interaction_window,omitempty"`
@@ -1754,6 +1858,8 @@ type ServerMessage struct {
 	Providers      []ProviderInfo       `json:"providers,omitempty"`
 
 	BrokenProviders          []BrokenProviderInfo `json:"broken_providers,omitempty"`
+	ProvidersError           string               `json:"providers_error,omitempty"`
+	ProvidersUnchecked       bool                 `json:"providers_unchecked,omitempty"`
 	SkipSignInWithValidToken *bool                `json:"skip_signin_with_valid_token,omitempty"`
 	SignInURL                string               `json:"signin_url,omitempty"`
 	Backups                  *ContinuityReply     `json:"backups,omitempty"`
@@ -1764,6 +1870,8 @@ type ServerMessage struct {
 	SpeechLists              *SpeechLists         `json:"speech_lists,omitempty"`
 
 	NeedsKey bool `json:"needs_key,omitempty"`
+
+	KeyRefused bool `json:"key_refused,omitempty"`
 
 	AccessCode *AccessCodeState `json:"access_code,omitempty"`
 

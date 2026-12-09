@@ -1,10 +1,10 @@
 {
   "format": 1,
   "plan": true,
-  "steps": ["stop and unregister identity-0 (Example); its data stays", "unregister identity-4 (not yet born); its data stays", "stop and unregister the machine service"],
+  "steps": ["stop and unregister identity-0 (Example); its data stays", "unregister identity-4 (born, no name); its data stays", "stop and unregister the machine service"],
   "identities": [
-    {"slot": "identity-0", "path": "/Users/example/.aii/identity-0", "real_path": "/Users/example/.aii/identity-0", "name": "Example", "registered": true, "running": true},
-    {"slot": "identity-4", "path": "/Users/example/.aii/identity-4", "real_path": "/srv/archive/slot", "registered": true, "running": false}
+    {"slot": "identity-0", "path": "/Users/example/.aii/identity-0", "real_path": "/Users/example/.aii/identity-0", "name": "Example", "birth": "Example", "registered": true, "running": true},
+    {"slot": "identity-4", "path": "/Users/example/.aii/identity-4", "real_path": "/srv/archive/slot", "birth": "born, no name", "registered": true, "running": false}
   ],
   "done": [],
   "stays": [],

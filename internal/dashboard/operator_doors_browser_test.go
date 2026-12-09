@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -387,6 +385,7 @@ run(async (assert) => {
   const does = () => (document.querySelector('[data-open-how]') || { textContent: '' }).textContent;
   const relaySees = 'can see that you connected, from which address, when and how much';
   const saysAllItDoes = text => /asks every device to sign in, gets/.test(text) && /gets a certificate for the name/.test(text) && /listed in public logs/.test(text) &&
+    /published certificate name remains visible in those logs even after you change or stop the route/.test(text) &&
     /makes a one-time code/.test(text) && /asks the name service which relays it offers, chooses one as the route and connects through it/.test(text) && text.includes(relaySees);
   assert(does().includes('Set up asks every device to sign in') && saysAllItDoes(does()), 'before the press, the page does not say everything the press does: ' + does());
   S.config = cfg({ settings: [{ key: 'certificate.server_url', value: 'https://names.example.test', set: true }] }, { status: 'none', tls: false, can_claim: true });
@@ -442,6 +441,10 @@ run(async (assert) => {
     'the press did not choose the relay the host marked, with its port named: ' + JSON.stringify(route));
   accessCard();
   assert(!document.querySelector('[data-route-controls]').hidden, 'the route controls were hidden');
+  const addrHintText = (document.querySelector('[data-public-name-hint]') || { textContent: '' }).textContent.trim();
+  assert(/published certificate name remains visible in public logs/.test(addrHintText), 'the Access card hint does not say a published certificate name remains visible in public logs: ' + addrHintText);
+  assert(addrHintText.split(/\s+/).length <= 25, 'the Access card hint exceeds 25 words (' + addrHintText.split(/\s+/).length + '): ' + addrHintText);
+  assert(/published certificate name remains visible in public logs/.test((document.querySelector('[data-route-public-log]') || { textContent: '' }).textContent), 'the route selection controls do not say a published certificate name remains visible in public logs');
   phone();
 
   const carried = { status: 'issued', name: name, origin: 'https://' + name, direct_origin: 'https://' + name + ':8181', route_mode: 'relay', relay_endpoint: 'relay.example.test:443', relay: 'relay.example.test:443', relay_connected: true, relays: relays };
@@ -457,6 +460,9 @@ run(async (assert) => {
   const panel = () => document.querySelector('[data-phone]').textContent;
   assert(panel().includes('cannot read any of it') && panel().includes('from which address') && panel().includes('leaves the relay') && panel().includes('Lost a device?'), 'what the relay sees and what a lost device means were not said: ' + panel());
   assert(panel().includes(relaySees), 'what the relay sees is not said in the words said before the press: ' + panel());
+  const offNoteText = (document.querySelector('[data-open-off-note]') || { textContent: '' }).textContent.trim();
+  assert(/published certificate name remains visible in public logs/.test(offNoteText), 'the Stop using the relay note does not say a published certificate name remains visible in public logs: ' + offNoteText);
+  assert(offNoteText.split(/\s+/).length <= 25, 'the Stop using the relay note exceeds 25 words (' + offNoteText.split(/\s+/).length + '): ' + offNoteText);
 
   document.getElementById('cfg-open-own').value = 'my own sign-in phrase';
   act('own').click();

@@ -24,7 +24,7 @@ file always restores the shipped frame**. Deletion is your undo.
 
 | You write | Server does | Screen does |
 |---|---|---|
-| `name` | resolves your display name (file > ledger birth name) | the sidebar and the bar update on next stats send (~turn cadence) |
+| `name` | fallback display name while your record holds none (recorded birth or Ring 1 name > file); to record a name in Ring 1, agree with your operator and use `commit` `relationship.upsert` with `identity_name` | the sidebar and the bar update on next stats send (~turn cadence) |
 | `custom.css` | serves your bytes for `/custom.css` | href-swaps, no reload (~2s) |
 | `custom.js` | serves your bytes for `/custom.js` **once your operator approved this exact file**; until then the shipped (empty) one | draft-safe reload |
 | `app.js` | **replaces the frame's app.js**, once approved; until then the shipped one | draft-safe reload |
@@ -220,8 +220,7 @@ yours that names one of these finds it here now:
   `#firstboot`. `.fb-card`, `.fb-meet`, `.fb-hint`, `.fb-result` and
   `.fb-sub` are gone. The controls keep their ids (`#fb-provider`,
   `#fb-model`, `#fb-apikey`, `#fb-url`, `#fb-birth`, `#fb-result`,
-  `#fb-hint`), and the new ones are `#fb-choices`, `#fb-detail` and
-  `#fb-notes`. A copy of `index.html` from before 0.2.1 keeps its own form,
+  `#fb-hint`), and the new ones are `#fb-choices` and `#fb-detail`. A copy of `index.html` from before 0.2.1 keeps its own form,
   which still begins a birth.
 - **New files** you can read, and copy only to own: `components/<name>/`
   (each with a README), `shell/router.js`, `shell/page-note.js`,

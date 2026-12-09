@@ -45,7 +45,12 @@ func (r *safeHoldRuntime) Start(ctx context.Context, p pluginfacility.Prepared, 
 			return nil, ctx.Err()
 		}
 	}
-	return &pluginhost.Activation{ID: p.Evidence.ID, Version: p.Evidence.Version, Package: pkg}, nil
+	act := &pluginhost.Activation{ID: p.Evidence.ID, Version: p.Evidence.Version, Package: pkg}
+	if pkg == "native" {
+		// A native program on the native T3 lane: what SAFE stops.
+		act.Plugin = &pluginhost.ActivePlugin{ID: p.Evidence.ID, Runtime: "native_t3_component"}
+	}
+	return act, nil
 }
 func (r *safeHoldRuntime) Health(context.Context, pluginfacility.Running) error { return nil }
 func (r *safeHoldRuntime) Redirect(pluginfacility.Running, pluginfacility.Running) error {
@@ -98,11 +103,13 @@ func TestSAFEHoldsThePluginLifecycleStill(t *testing.T) {
 			time.Sleep(2 * time.Millisecond)
 		}
 	}
-	const serving, rising = "org.example.serving", "org.example.rising"
+	const serving, native, rising = "org.example.serving", "org.example.native", "org.example.rising"
 
-	observe("serving")
-	wait("one plugin to serve", func() bool { return state(serving) == pluginfacility.StateActive })
-	observe("serving", "rising")
+	observe("serving", "native")
+	wait("a module and a native program to serve", func() bool {
+		return state(serving) == pluginfacility.StateActive && state(native) == pluginfacility.StateActive
+	})
+	observe("serving", "native", "rising")
 	wait("another to be on its way up", func() bool { return rt.count(rt.starts, "rising") == 1 })
 	if pol := a.pluginPolicy(*a.cfg, tier, false); pol.Hold {
 		t.Fatal("the policy holds before SAFE")
@@ -123,18 +130,39 @@ func TestSAFEHoldsThePluginLifecycleStill(t *testing.T) {
 		t.Error("SAFE's entry asked for no pass over the plugins")
 	}
 
+	// THE NATIVE PROGRAM THAT SERVED IS STOPPED (D436.3), off SAFE's own
+	// stack, and said stopped only once its stop has answered.
+	wait("the native program to be stopped", func() bool { return rt.count(rt.stops, "native") == 1 })
+	wait("its stop to be said", func() bool {
+		for _, v := range a.pluginFacility().Snapshot().Instances {
+			if v.ID == native {
+				return v.HeldStop == pluginfacility.HeldStopStopped
+			}
+		}
+		return false
+	})
+
 	// The pass SAFE asked for: the page says held, and says why.
 	a.rescanPlugins(ctx)
 	a.applyFacilitySnapshot()
-	var row *dashboard.PluginPendingView
-	for _, v := range a.pluginPendingViews() {
-		if v.ID == rising {
-			v := v
-			row = &v
+	rowOf := func(id string) *dashboard.PluginPendingView {
+		for _, v := range a.pluginPendingViews() {
+			if v.ID == id {
+				v := v
+				return &v
+			}
 		}
+		return nil
 	}
-	if row == nil || row.Phase != lifeHeld || !strings.Contains(row.Summary, "SAFE") {
+	if row := rowOf(rising); row == nil || row.Phase != lifeHeld || !strings.Contains(row.Summary, "SAFE") || row.SafeStop != "" {
 		t.Fatalf("what SAFE keeps from starting is not on the page as held: %+v", row)
+	}
+	if row := rowOf(native); row == nil || row.Phase != lifeHeld || row.SafeStop != string(pluginfacility.HeldStopStopped) ||
+		row.Summary != "Stopped when SAFE began. It can start again at the next start that passes." {
+		t.Fatalf("the native program SAFE stopped is not on the page as stopped: %+v", row)
+	}
+	if row := rowOf(serving); row != nil {
+		t.Fatalf("a module that serves is not held on the page: %+v", row)
 	}
 
 	// NOTHING STARTS WHILE SAFE HOLDS: not Try again, not another scan,
@@ -142,18 +170,25 @@ func TestSAFEHoldsThePluginLifecycleStill(t *testing.T) {
 	if err := a.RetryPlugin(rising); err != nil {
 		t.Fatal(err)
 	}
-	observe("serving", "rising", "arrived-during-safe")
+	if err := a.RetryPlugin(native); err != nil {
+		t.Fatal(err)
+	}
+	observe("serving", "native", "rising", "arrived-during-safe")
 	a.rescanPlugins(ctx)
 	time.Sleep(150 * time.Millisecond)
 	if n := rt.count(rt.starts, "rising"); n != 1 {
 		t.Errorf("a child was started %d more time(s) while SAFE held", n-1)
 	}
+	if n := rt.count(rt.starts, "native"); n != 1 {
+		t.Errorf("the native program SAFE stopped was started %d more time(s) while SAFE held", n-1)
+	}
 	if n := rt.count(rt.starts, "arrived-during-safe"); n != 0 {
 		t.Error("a package that arrived during SAFE was started")
 	}
-	// WHAT SERVES IS NOT TOUCHED.
+	// A MODULE THAT SERVES IS NOT TOUCHED: it is held where it is asked
+	// to act (the registry's SAFE gate), and it is not stopped.
 	if state(serving) != pluginfacility.StateActive || rt.count(rt.stops, "serving") != 0 {
-		t.Errorf("SAFE stopped what serves: state=%s stops=%d", state(serving), rt.count(rt.stops, "serving"))
+		t.Errorf("SAFE stopped a module that serves: state=%s stops=%d", state(serving), rt.count(rt.stops, "serving"))
 	}
 	// An uninstall is still an uninstall.
 	observe("rising")

@@ -9,7 +9,7 @@ import (
 
 func TestUninstallOverWSReachesTheOneHook(t *testing.T) {
 	calls := 0
-	stats := func() (*StatsResponse, error) { return &StatsResponse{UninstallOffered: true}, nil }
+	stats := func() (*StatsResponse, error) { return &StatsResponse{Born: true, UninstallOffered: true}, nil }
 	h := &WSHandler{GetStats: stats, Uninstall: func() error {
 		calls++
 		if calls == 2 {

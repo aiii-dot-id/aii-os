@@ -19,8 +19,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/tools"
 )
 
-// turnRow is one turn_metrics row as a reader finds it: the usage is
-// rebuilt from the stored columns, and known is false when they are NULL.
 type turnRow struct {
 	source, provider, model sql.NullString
 	usage                   conversation.TurnUsage
@@ -64,12 +62,6 @@ func turnRowCount(t *testing.T, st *store.Store) int {
 	return n
 }
 
-// THE WHOLE TURN, NOT ITS HEADLINE. Every field the loop sums reaches the
-// row and comes back as itself, and completeness is read from what was
-// stored — never a flag written beside it. Each field carries its own
-// value, so a column dropped or crossed with its neighbour cannot
-// round-trip. A silent call, or an earlier attempt of unknown usage,
-// reads back as a floor, because that is what the loop said it was.
 func TestTurnUsageRoundTripsWholeThroughTheSummaryRow(t *testing.T) {
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "aii.db"))
 	if err != nil {
@@ -119,9 +111,6 @@ func TestTurnUsageRoundTripsWholeThroughTheSummaryRow(t *testing.T) {
 	}
 }
 
-// Unknown is NULL, never zero and never a guess: a summary no loop
-// stands behind (the meter's own tests reach it that way), and a turn
-// whose path and provider entry were never named.
 func TestTurnRowWithoutItsFactsReadsUnknown(t *testing.T) {
 	st, err := store.NewForTest(filepath.Join(t.TempDir(), "aii.db"))
 	if err != nil {
@@ -146,8 +135,6 @@ func TestTurnRowWithoutItsFactsReadsUnknown(t *testing.T) {
 	}
 }
 
-// meteredApp is a runtime with a mind and a memory store, on a provider
-// the test scripts: enough to run a real turn through its own path.
 func meteredApp(t *testing.T, answer http.HandlerFunc) *App {
 	t.Helper()
 	srv := httptest.NewServer(answer)
@@ -160,21 +147,18 @@ func meteredApp(t *testing.T, answer http.HandlerFunc) *App {
 	rm := ring.NewManager()
 	_ = rm.SealSafePosture("test constitution")
 	a := New(&Config{Prompt: PromptConfig{MaxTokens: 32000}, Agency: AgencyConfig{MaxToolRounds: limits.Of(3)}})
-	t.Cleanup(a.bgCancel)
+	t.Cleanup(func() { stopAppBackground(t, a) })
 	a.store = st
 	a.toolReg = tools.NewRegistry(t.TempDir(), nil, tools.Timeouts{})
 	a.composer = prompt.New(rm, 32000)
 	a.promptGate = prompt.NewGate(appRingSource{rm: rm}, 32000)
 	a.engine = identity.NewEngine(st, nil, rm, toolDiscovererAdapter{a.toolReg}, identity.Ports{})
-	c := llm.New(&llm.ClientConfig{Endpoint: srv.URL, Provider: "anthropic", Model: "fixture", Retries: -1, TimeoutSeconds: 2})
+	c := llm.New(&llm.ClientConfig{Endpoint: srv.URL, Provider: "anthropic", Headers: configuredHeaders("anthropic"), Model: "fixture", Retries: -1, TimeoutSeconds: 2})
 	a.conv = conversation.New(c, pass4Executor{}, pass4Defs{}, nil, nil, testLoop(conversation.Config{MaxIterations: limits.Of(3), ContextBudgetTokens: 32000}))
 	a.adoptProvider(providerEntry{Name: "fixture-provider"})
 	return a
 }
 
-// A TURN THAT FAILS STILL SPENT WHAT IT SPENT. The operator's turn makes
-// one call that reports and one that fails; the row is written once, by
-// the interrupted path, and reads as a floor: two calls, one silent.
 func TestFailedTurnIsRecordedOnceAsAFloor(t *testing.T) {
 	var requests atomic.Int32
 	a := meteredApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -209,8 +193,6 @@ func TestFailedTurnIsRecordedOnceAsAFloor(t *testing.T) {
 	}
 }
 
-// A wake names its own path: the identity's alarm, through the entry the
-// timer really takes, is a timer turn on its row.
 func TestTimerWakeRecordsItsSource(t *testing.T) {
 	a := meteredApp(t, func(w http.ResponseWriter, r *http.Request) {
 		response := map[string]any{"content": []any{map[string]any{"type": "text", "text": "The kettle."}}, "stop_reason": "end_turn", "usage": map[string]any{"input_tokens": 40, "cache_read_input_tokens": 0, "output_tokens": 3}}
@@ -231,8 +213,6 @@ func TestTimerWakeRecordsItsSource(t *testing.T) {
 	}
 }
 
-// The join an outside harness makes: a real turn's usage row carries the id
-// its recorded operator message carries.
 func TestATurnsUsageRowNamesTheTurnItsMessageNames(t *testing.T) {
 	a, _ := promptCacheApp(t)
 	operatorTurn(t, a, "what did that cost")
@@ -252,11 +232,6 @@ func TestATurnsUsageRowNamesTheTurnItsMessageNames(t *testing.T) {
 	}
 }
 
-// SPEND WITH NO TURN STILL REACHES AN OPEN STATUS (step 5's last item,
-// carried into step 6). Each usage row written, a turn's or a cognitive
-// facility's, moves the status frame's count of accounted calls, which
-// Status reads the month again on; the turn's sentence would not move for a
-// second turn of the same usage, and a facility's call has no turn at all.
 func TestEveryAccountedCallMovesTheStatusCount(t *testing.T) {
 	a := meteredApp(t, func(w http.ResponseWriter, r *http.Request) {})
 	count := func() uint64 {

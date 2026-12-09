@@ -13,8 +13,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/llm"
 )
 
-// newDupKeysApp builds a live app whose tool root is a temp dir, plus the
-// path of a real file inside it.
 func newDupKeysApp(t *testing.T) (*App, string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -64,8 +62,6 @@ func TestDuplicateArgKeysCountedAtDispatch(t *testing.T) {
 		t.Fatalf("counter started at %d, want 0", got)
 	}
 
-	// A clean call must not touch the counter — a counter that counts
-	// healthy traffic tells the operator nothing.
 	clean := readCall("d0", `{"file_path":`+strconv.Quote(real)+`}`)
 	if out := app.executeToolCall(context.Background(), clean).Text; !strings.Contains(out, "landed") {
 		t.Fatalf("clean read failed: %s", out)
@@ -74,11 +70,6 @@ func TestDuplicateArgKeysCountedAtDispatch(t *testing.T) {
 		t.Fatalf("clean call incremented the counter to %d", got)
 	}
 
-	// Agreement: the key restated with the SAME value. Counted, because
-	// the repetition is still evidence of a degraded emission — but it
-	// MUST still execute. This is the no-side-effect guarantee: 8 of the
-	// 21 field cases look exactly like this, and every one of them named
-	// the file its author meant.
 	agree := readCall("d1", `{"file_path":`+strconv.Quote(real)+`,"file_path":`+strconv.Quote(real)+`}`)
 	out := app.executeToolCall(context.Background(), agree).Text
 	if !strings.Contains(out, "landed") {
@@ -89,37 +80,37 @@ func TestDuplicateArgKeysCountedAtDispatch(t *testing.T) {
 	}
 }
 
-// Disagreement is the harmful shape: the value that executes is not the
-// value that was stated first, and the tool's own "not found" then reads
-// exactly like a fact about the world. Refuse it, name it, and execute
-// nothing.
 func TestConflictingArgKeysRefusedAtDispatch(t *testing.T) {
 	app, dir, real := newDupKeysApp(t)
 
 	ghost := filepath.Join(dir, "ghost.txt")
 	conflict := readCall("d2", `{"file_path":`+strconv.Quote(real)+`,"file_path":`+strconv.Quote(ghost)+`}`)
-	out := app.executeToolCall(context.Background(), conflict).Text
+	obs := app.executeToolCall(context.Background(), conflict)
+	out := obs.Text
+
+	if strings.Contains(obs.HostNote, "file_path") || !strings.HasPrefix(out, obs.HostNote+"\n") || obs.Foreign == "" || !obs.Refused ||
+		strings.TrimPrefix(out, obs.HostNote+"\n") != strconv.Quote("file_path") || !strings.Contains(obs.HostNote, "Reissue the call once") {
+		t.Fatalf("the key is not apart from the host's sentence: note %q, text %q, from %q, refused %v", obs.HostNote, out, obs.Foreign, obs.Refused)
+	}
 
 	if got := app.toolReg.DuplicateArgKeyCount(); got != 1 {
 		t.Fatalf("conflicting call left counter at %d, want 1", got)
 	}
-	// Nothing executed: neither the stated value nor the drifted one.
+
 	if strings.Contains(out, "landed") {
 		t.Fatalf("refusal still read the FIRST copy — nothing may execute: %s", out)
 	}
 	if !strings.Contains(out, "NOTHING was executed") {
 		t.Fatalf("refusal must say plainly that nothing ran, got: %s", out)
 	}
-	// The refusal must name the offending key and the recovery, or it
-	// teaches nothing and the next emission repeats the mistake.
+
 	if !strings.Contains(out, "file_path") {
 		t.Fatalf("refusal must name the conflicting key, got: %s", out)
 	}
 	if !strings.Contains(out, "Reissue") {
 		t.Fatalf("refusal must name the recovery, got: %s", out)
 	}
-	// It must not be mistaken for the parse seam's error: that one means
-	// invalid JSON, this one means valid JSON that disagrees with itself.
+
 	if strings.Contains(out, "malformed tool arguments") {
 		t.Fatalf("conflict was reported as a parse failure: %s", out)
 	}

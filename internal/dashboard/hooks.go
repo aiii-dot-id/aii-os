@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 
 	"github.com/aiii-dot-id/aii-os/internal/audio"
@@ -19,8 +20,7 @@ type WSHandler struct {
 
 	Thinking func(ctx context.Context, turn uint64) (ThinkingRecord, bool, error)
 
-	HeardSpeech    func(after uint64) (string, error)
-	DatabaseExport func(context.Context) (io.ReadCloser, int64, error)
+	HeardSpeech func(after uint64) (string, error)
 
 	Record         RecordSource
 	RecordSettings func() RecordSettings
@@ -160,8 +160,8 @@ type WSHandler struct {
 	SetAuthProfile        func(edit AuthProfileEdit) error
 	DeleteAuthProfile     func(name string) error
 
-	SetPluginKey   func(plugin, key, secret string) error
-	ClearPluginKey func(plugin, key string) error
+	SetPluginKey   func(plugin, key, secret, expectSubject string) error
+	ClearPluginKey func(plugin, key, expectSubject string) error
 
 	SettingChoices func(plugin, key string) ([]SettingChoice, error)
 
@@ -202,6 +202,8 @@ type WSHandler struct {
 
 	AdmitFile func(path string) (root, rel string, ok bool)
 
+	OpenFile func(path string) (f *os.File, st os.FileInfo, root, rel string)
+
 	ToldPath func(root, rel string) string
 	Files    func() FilePolicy
 
@@ -216,6 +218,8 @@ type WSHandler struct {
 	TailLogs func(name string) (*LogTailState, error)
 
 	GetSpend func(days int) (*SpendView, error)
+
+	ReceiptSpend func(context.Context, string, string, string, []string) (map[string]ReceiptSpend, bool, error)
 }
 
 func (s *Server) SwapHandler(h *WSHandler) {

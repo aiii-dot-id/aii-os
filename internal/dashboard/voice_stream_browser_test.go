@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import "testing"
@@ -79,14 +77,27 @@ run(() => {
     assert(pb.stats().scheduled === 48000 && pb.sources[pb.sources.length - 1].stream === 7, 'a new session clears the fence — a reused id plays again: ' + JSON.stringify(pb.stats()));
   }
 
+  // 4. END IS NOT COMPLETION: a reply that follows an END plays after the
+  //    previous one, never over it. On a context that RUNS: a page's new
+  //    context, with no gesture yet, is suspended, and a reply whose END
+  //    comes while its context will not run is ended unheard
+  //    (voice_suspended_playback_browser_test.go). This claim is about one
+  //    that plays, and is read from the times handed to the audio API.
   {
-    const pb = new Playback();
+    const started = [];
+    const running = { currentTime: 0, destination: {}, sampleRate: 16000, state: 'running', resume() { return Promise.resolve(); },
+      createBuffer(ch, frames, r) { return { duration: frames / r, numberOfChannels: ch, length: frames, getChannelData() { return new Float32Array(frames); } }; },
+      createBufferSource() { const s = { onended: null, connect() {}, start(at) { started.push(at); }, stop() {} }; return s; },
+      close() {} };
+    const pb = new Playback({ audioContext: () => running });
     pb.feed(encodeStreamFrame(16000, 1, 1, 1, 0, new Int16Array(16000), 1));
     const firstEnd = pb.at;
     pb.feed(encodeStreamFrame(16000, 1, 3, 2, 16000, null, 1));
     pb.feed(encodeStreamFrame(16000, 1, 1, 3, 0, new Int16Array(16000), 2));
     const second = pb.sources[pb.sources.length - 1];
     assert(pb.sources.length === 2 && second.startAt >= firstEnd - 1e-6, 'the second reply starts at ' + second.startAt + ', before the first ends at ' + firstEnd);
+    assert(started.length === 2 && started[1] >= started[0] + 1 - 1e-6,
+      'THE AUDIO API WAS TOLD TO START THE SECOND REPLY OVER THE FIRST: started at ' + JSON.stringify(started) + ', the first one second long');
     assert(pb.playing(), 'the timeline is preserved until the audio has played');
   }
 });

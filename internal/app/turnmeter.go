@@ -106,7 +106,7 @@ func (a *App) recordTurnCost(ctx context.Context, result conversation.Result) {
 	logsink.Info("turn.budget", "Turn cost: %s (in %d, out %d)", text, u.PromptTokens, u.CompletionTokens)
 
 	source := interaction.TurnSource(ctx)
-	a.logTurnSummary(turnLoop{source: source, provider: a.currentProvider().Name, model: result.ModelID, turn: interaction.TurnID(ctx), usage: &u,
+	a.logTurnSummary(turnLoop{source: source, provider: a.turnProvider().Name, model: result.ModelID, turn: interaction.TurnID(ctx), usage: &u,
 		emissions: &store.ToolCallEmissions{Count: result.ToolCallsEmitted, Complete: result.ToolCallCoverageComplete}, status: result.StatusLine, refused: result.RefusedCalls, done: result.CallsDone})
 	a.turn.mu.Lock()
 	a.turn.lastTurn = text

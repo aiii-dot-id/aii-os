@@ -90,6 +90,10 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	vcsMode, err := os.ReadFile(filepath.Join(repoRoot(t), "packaging", "vcs-mode.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &releaseFixture{root: t.TempDir()}
 	bin, side := t.TempDir(), t.TempDir()
 	f.cand = filepath.Join(f.root, "dist", "candidate")
@@ -106,6 +110,7 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 		}
 	}
 	write(filepath.Join(f.root, "packaging", "release.sh"), string(script), 0o755)
+	write(filepath.Join(f.root, "packaging", "vcs-mode.sh"), string(vcsMode), 0o644)
 	write(filepath.Join(f.root, "VERSION"), "9.9.9\n", 0o644)
 	write(filepath.Join(side, "aii-release"), fakeAiiRelease, 0o755)
 	write(filepath.Join(bin, "go"), fakeGo, 0o755)
@@ -253,7 +258,7 @@ func TestStagingRequiresVerifiedPublicSourceBeforeAnyGitHubCall(t *testing.T) {
 		{"private or unregistered source", []string{"FAKE_GUARD_REFUSE=1"}},
 		{"guard returned another source", []string{"FAKE_GUARD_TARGET=other"}},
 		{"wrong destination", []string{"RELEASE_REPO=other/repo"}},
-		{"missing verifier", []string{"PUBLIC_DERIVE=/no-such-public-derive"}},
+		{"missing verifier", []string{"PUBLIC_DERIVE=" + filepath.Join(t.TempDir(), "absent", "public-derive")}},
 		{"existing draft still requires provenance", []string{"FAKE_DRAFT=1", "FAKE_GUARD_REFUSE=1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

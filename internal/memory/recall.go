@@ -155,10 +155,33 @@ type Facility struct {
 
 	clock func() time.Time
 
+	recallClock func() time.Time
+
 	convWindow int
 }
 
 func New(st *store.Store) *Facility { return &Facility{st: st} }
+
+func (f *Facility) SetRecallClock(clock func() time.Time) { f.recallClock = clock }
+
+type recallPlan struct {
+	now    time.Time
+	limit  int
+	pool   int
+	policy string
+	text   string
+	stores []Store
+	words  []string
+	match  string
+	within []string
+	rest   []string
+}
+
+type recallCandidates struct {
+	pools    []fuse.Pool
+	byKey    map[fuse.Key]*Hit
+	notBegan bool
+}
 
 func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 	if q.AnyWords && (q.Exact || q.Recent) {
@@ -167,6 +190,34 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 	if q.Recent {
 		return f.recentPluginMemories(ctx, q)
 	}
+	if q.Now.IsZero() && f.recallClock != nil {
+		q.Now = f.recallClock()
+	}
+	plan, err := prepareRecallQuery(q)
+	if err != nil {
+		return Result{}, err
+	}
+
+	var qv *queryVector
+	var meaning MeaningStatus
+	if !q.Exact && !q.WordsOnly && !q.AnyWords {
+		qv, meaning = f.embedQuery(ctx, plan.text)
+	}
+
+	res := Result{Policy: plan.policy, Limit: plan.limit, Meaning: meaning}
+	cand, err := f.gatherStoreLayers(ctx, q, plan, qv, &res)
+	if err != nil {
+		return res, err
+	}
+	if cand.notBegan {
+		return res, nil
+	}
+	res.Hits = f.scoreAndRankHits(ctx, plan, cand, &res)
+	f.annotateAndFinalizeRecall(ctx, q, plan, &res)
+	return res, nil
+}
+
+func prepareRecallQuery(q Query) (recallPlan, error) {
 	now := q.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -187,15 +238,15 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 		policy = DecayDefault
 	}
 	if policy != DecayDefault && policy != DecayNone && policy != DecayACTR {
-		return Result{}, fmt.Errorf("decay policy %q is not known; the policies are %s, %s and %s", q.Decay, DecayDefault, DecayACTR, DecayNone)
+		return recallPlan{}, fmt.Errorf("decay policy %q is not known; the policies are %s, %s and %s", q.Decay, DecayDefault, DecayACTR, DecayNone)
 	}
 	text := strings.TrimSpace(q.Text)
 	if text == "" {
-		return Result{}, errors.New("recall needs a query; a listing is Enumerate's read")
+		return recallPlan{}, errors.New("recall needs a query; a listing is Enumerate's read")
 	}
 	stores, err := selectStores(q)
 	if err != nil {
-		return Result{}, err
+		return recallPlan{}, err
 	}
 	words := wordsOf(text)
 	match := wordsQuery(words)
@@ -207,14 +258,14 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 	}
 
 	within, rest := withinWords(words, q.Exact)
+	return recallPlan{
+		now: now, limit: limit, pool: pool, policy: policy,
+		text: text, stores: stores, words: words, match: match,
+		within: within, rest: rest,
+	}, nil
+}
 
-	var qv *queryVector
-	var meaning MeaningStatus
-	if !q.Exact && !q.WordsOnly && !q.AnyWords {
-		qv, meaning = f.embedQuery(ctx, text)
-	}
-
-	res := Result{Policy: policy, Limit: limit, Meaning: meaning}
+func (f *Facility) gatherStoreLayers(ctx context.Context, q Query, plan recallPlan, qv *queryVector, res *Result) (recallCandidates, error) {
 	var pools []fuse.Pool
 	byKey := map[fuse.Key]*Hit{}
 	exactKeys := map[fuse.Key]bool{}
@@ -224,10 +275,10 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 	began := false
 	readErr := f.st.ReadWith(ctx, func(db store.Reader) error {
 		began = true
-		for _, d := range stores {
+		for _, d := range plan.stores {
 			src := Source{Store: d.Name}
 
-			if match == "" && qv == nil {
+			if plan.match == "" && qv == nil {
 				src.Status = StatusFoundNothing
 				src.Detail = "no searchable words in the query"
 				res.Sources = append(res.Sources, src)
@@ -236,10 +287,10 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 			var exact []Hit
 			var matched int
 			var err error
-			if len(within) > 0 {
-				exact, matched, err = layerWithin(ctx, db, d, q, within, rest, pool, true)
+			if len(plan.within) > 0 {
+				exact, matched, err = layerWithin(ctx, db, d, q, plan.within, plan.rest, plan.pool, true)
 			} else {
-				exact, matched, err = layerExact(ctx, db, d, q, match, pool, true)
+				exact, matched, err = layerExact(ctx, db, d, q, plan.match, plan.pool, true)
 			}
 			if err != nil {
 				src.Status = classify(err)
@@ -260,7 +311,7 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 			}
 			pools = append(pools, p)
 			if !q.Exact && !q.AnyWords {
-				fuzzy, err := layerFuzzy(ctx, db, d, q, text, words, pool, true)
+				fuzzy, err := layerFuzzy(ctx, db, d, q, plan.text, plan.words, plan.pool, true)
 				if err != nil {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("%s: the fuzzy layer failed and only exact words answered — %v", d.Name, err))
 				} else if len(fuzzy) > 0 {
@@ -272,7 +323,7 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 							byKey[k] = &h
 						}
 
-						if !exactKeys[k] && !counted[k] && !carriesAllWords(words, h.Text) {
+						if !exactKeys[k] && !counted[k] && !carriesAllWords(plan.words, h.Text) {
 							src.Matched++
 							counted[k] = true
 						}
@@ -283,7 +334,7 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 			}
 
 			if qv != nil {
-				meaningHits, passed, err := layerMeaning(ctx, db, d, q, qv, pool)
+				meaningHits, passed, err := layerMeaning(ctx, db, d, q, qv, plan.pool)
 				meaningRead = meaningRead || err == nil
 				if err == nil && passed > 0 {
 
@@ -312,7 +363,7 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 						} else {
 							held.Similarity, held.MeaningRead = h.Similarity, h.MeaningRead
 						}
-						if !exactKeys[k] && !counted[k] && !carriesAllWords(words, h.Text) {
+						if !exactKeys[k] && !counted[k] && !carriesAllWords(plan.words, h.Text) {
 							src.Matched++
 							counted[k] = true
 						}
@@ -327,21 +378,24 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 	})
 	if readErr != nil && !began {
 
-		for _, d := range stores {
+		for _, d := range plan.stores {
 			res.Sources = append(res.Sources, Source{Store: d.Name, Status: classify(readErr), Detail: readErr.Error()})
 		}
-		return res, nil
+		return recallCandidates{notBegan: true}, nil
 	}
 	if readErr != nil {
-		return res, readErr
+		return recallCandidates{}, readErr
 	}
 
 	if meaningErr != nil && !meaningRead {
 		res.Meaning.Status = StatusSourceUnavailable
 		res.Meaning.Detail = fmt.Sprintf("the vectors could not be read (%v); exact words and fuzzy matches answered", meaningErr)
 	}
+	return recallCandidates{pools: pools, byKey: byKey}, nil
+}
 
-	fused := fuse.RRF(fuse.K, pools...)
+func (f *Facility) scoreAndRankHits(ctx context.Context, plan recallPlan, cand recallCandidates, res *Result) []Hit {
+	fused := fuse.RRF(fuse.K, cand.pools...)
 
 	boosts := map[fuse.Key]float64{}
 	if err := f.st.ReadWith(ctx, func(db store.Reader) error {
@@ -373,7 +427,7 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 	}
 	hits := make([]Hit, 0, len(fused))
 	for _, fz := range fused {
-		h := byKey[fz.Key]
+		h := cand.byKey[fz.Key]
 		if h == nil {
 			continue
 		}
@@ -393,13 +447,13 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 		if a, ok := accessByStore[h.Store][h.ID]; ok {
 			access = a
 		}
-		h.Strength = strengthUnder(policy, h.Class, h.Time, access, now)
+		h.Strength = strengthUnder(plan.policy, h.Class, h.Time, access, plan.now)
 		h.Graph = 1
 		if b, ok := boosts[fz.Key]; ok && b > 0 {
 			h.Graph = b
 		}
 		h.Score = carrd.Final(h.Fused, 1, h.Strength, 1) * h.Graph
-		h.Snippet = Excerpt(h.Text, words, SnippetWords)
+		h.Snippet = Excerpt(h.Text, plan.words, SnippetWords)
 		hits = append(hits, *h)
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
@@ -411,11 +465,14 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 		}
 		return hits[i].ID < hits[j].ID
 	})
-	if len(hits) > limit {
+	if len(hits) > plan.limit {
 		res.Truncated = true
-		hits = hits[:limit]
+		hits = hits[:plan.limit]
 	}
-	res.Hits = hits
+	return hits
+}
+
+func (f *Facility) annotateAndFinalizeRecall(ctx context.Context, q Query, plan recallPlan, res *Result) {
 
 	if err := f.st.ReadWith(ctx, func(db store.Reader) error {
 		for i := range res.Hits {
@@ -444,7 +501,7 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 	}
 
 	shown := map[string]int{}
-	for _, h := range hits {
+	for _, h := range res.Hits {
 		shown[h.Store]++
 	}
 	for i := range res.Sources {
@@ -463,12 +520,11 @@ func (f *Facility) Recall(ctx context.Context, q Query) (Result, error) {
 		}
 	}
 
-	if q.Reinforce && len(hits) > 0 {
-		if err := f.Reinforce(now, hits); err != nil {
+	if q.Reinforce && len(res.Hits) > 0 {
+		if err := f.Reinforce(plan.now, res.Hits); err != nil {
 			res.Warnings = append(res.Warnings, "reinforcement not recorded: "+err.Error())
 		}
 	}
-	return res, nil
 }
 
 func (f *Facility) Reinforce(now time.Time, hits []Hit) error {

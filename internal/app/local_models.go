@@ -45,6 +45,35 @@ func (a *App) localModelStateFrom(reg *providerRegistry, probes map[string]provi
 	return st
 }
 
+func (a *App) localModelStateCached(reg *providerRegistry, probes map[string]providerProbe) *dashboard.LocalModelState {
+	marked := localEntries(reg)
+	st := &dashboard.LocalModelState{Marked: len(marked)}
+	if len(marked) == 0 {
+		return st
+	}
+	for _, e := range marked {
+		if !chatProvider(e) {
+			continue
+		}
+		pr, ok := probes[e.Name]
+		if !ok {
+			st.Unchecked = true
+			return st
+		}
+		if pr.state == probeOK {
+			st.Provider = e.Name
+			cc, _, err := a.resolveRouteLLM(a.configSnapshot(), reg, e.Name, "")
+			if err != nil {
+				st.Problem = err.Error()
+				return st
+			}
+			st.Model = cc.Model
+			return st
+		}
+	}
+	return st
+}
+
 type localPort struct {
 	port  int
 	usual string

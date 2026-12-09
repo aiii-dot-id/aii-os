@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
 const (
@@ -43,10 +45,9 @@ const (
 	indexStoreLeft      = "Left where they were: %s.\n"
 
 	indexStopped = "\nThe copy stopped looking after %d names, its limit; what it had not looked at was not copied.\n"
-	indexLeft    = "\nWhat was left stays in its own folder, and nothing else of those folders was copied. Which folders your tools may read is your operator's to set, under Settings → Sandbox.\n"
+	indexLeft    = "\nWhat was left stays in its own folder, and nothing else of those folders was copied. Which folders your tools may read is your operator's to set, under Settings → Plugins and permissions.\n"
 
-	atBirth = "at your birth (%s)"
-	asked   = "on %s, when your operator asked for it"
+	asked = "on %s, when your operator asked for it"
 
 	manifestHead = "# Every file copied into %s/ %s, one a line: the copy, its bytes, their SHA-256, and the file it was copied from. Tab-separated.\n"
 
@@ -232,32 +233,19 @@ type Report struct {
 	Copies []Copied
 
 	Stopped bool
-
-	Asked bool
 }
 
 func (r Report) occasion() string {
-	if r.Asked {
-		return fmt.Sprintf(asked, r.When.Format(time.RFC3339))
-	}
-	return fmt.Sprintf(atBirth, r.When.Format(time.RFC3339))
+	return fmt.Sprintf(asked, r.When.Format(time.RFC3339))
 }
 
 func (r Report) Files() int { return len(r.Copies) }
 
 var ErrExists = errors.New("the folder already exists")
 
-func Copy(ctx context.Context, stores []Store, dst string, limits Limits, kept func(string) bool, when time.Time) (Report, error) {
-	return copyNotes(ctx, stores, dst, limits, kept, when, false)
-}
-
 func CopyAsked(ctx context.Context, stores []Store, dst string, limits Limits, kept func(string) bool, when time.Time) (Report, error) {
-	return copyNotes(ctx, stores, dst, limits, kept, when, true)
-}
-
-func copyNotes(ctx context.Context, stores []Store, dst string, limits Limits, kept func(string) bool, when time.Time, asked bool) (Report, error) {
 	lim := limits.withDefaults()
-	report := Report{When: when.UTC(), Limits: lim, Asked: asked}
+	report := Report{When: when.UTC(), Limits: lim}
 	secrets, err := compileShapes(lim.Secrets)
 	if err != nil {
 		return report, err
@@ -358,7 +346,8 @@ func (c *copier) store(f *Found, take []string) {
 		return
 	}
 	f.Present = true
-	real, err := filepath.EvalSymlinks(f.Dir)
+
+	real, err := firewall.ResolveExisting(f.Dir)
 	if err != nil {
 		f.Left[LeftUnreadable]++
 		return
@@ -845,9 +834,8 @@ func (r Report) Summary() string {
 }
 
 const (
-	toldAtBirth    = "At this identity's birth"
 	toldAsked      = "When you pressed Copy notes (%s)"
-	toldCopied     = "%s, %s that other AI agents kept on this machine %s copied into %s/ in their home, for them to read: %s. Nothing else in those folders was copied."
+	toldCopied     = "%s, %s that other AI agents kept on this machine %s copied into %s/ in their home as files they can read with the tools they have (nothing in this release learns from them): %s. Nothing else in those folders was copied."
 	toldWere       = "were"
 	toldWas        = "was"
 	toldFrom       = "%s, %s (%s) from %s"
@@ -857,7 +845,7 @@ const (
 	toldUnreached  = "; %s was not looked in"
 	toldStoppedEnd = "."
 	toldNoneCopied = "%s, no note that other AI agents kept on this machine was copied."
-	toldListed     = " Every file copied is listed, with its size, SHA-256 and origin, in %s/%s. A birth that should copy nothing sets genesis.agent_memory.off in config.json."
+	toldListed     = " Every file copied is listed, with its size, SHA-256 and origin, in %s/%s."
 )
 
 func (r Report) Told() string {
@@ -880,10 +868,7 @@ func (r Report) Told() string {
 	if r.Files() == 0 && len(left) == 0 && !r.Stopped {
 		return ""
 	}
-	lead := toldAtBirth
-	if r.Asked {
-		lead = fmt.Sprintf(toldAsked, r.When.Format(time.RFC3339))
-	}
+	lead := fmt.Sprintf(toldAsked, r.When.Format(time.RFC3339))
 	said := fmt.Sprintf(toldNoneCopied, lead)
 	if r.Files() > 0 {
 		said = fmt.Sprintf(toldCopied, lead, count(r.Files(), oneNote, manyNotes), were, Folder, strings.Join(from, "; "))

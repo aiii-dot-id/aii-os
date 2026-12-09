@@ -17,12 +17,6 @@ import (
 	"github.com/aiii-dot-id/aii-os/internal/firewall"
 )
 
-// winWall is one identity's home with a kept directory in it (its data
-// directory, a secret inside) and a folder outside the home the identity
-// was never granted, run through the shell tool with the wall the registry
-// would hand it. These tests need an interactive session (the scheduled
-// task with an Interactive logon) where programs started at Low integrity
-// initialise their libraries, as the installed host runs.
 type winWall struct {
 	home, data, secret, outside string
 	tool                        *ShellTool
@@ -34,6 +28,8 @@ func newWinWall(t *testing.T) winWall {
 		t.Skip("the shell's wall runs only in an interactive session: run these through the scheduled task with an Interactive logon")
 	}
 	root := t.TempDir()
+
+	setStoreAccount(t, root, nil)
 	home := filepath.Join(root, "identity-0")
 	data := filepath.Join(home, "data")
 	outside := filepath.Join(root, "elsewhere")
@@ -55,6 +51,15 @@ func newWinWall(t *testing.T) winWall {
 	return f
 }
 
+func setStoreAccount(t *testing.T, profile string, env map[string]string) {
+	t.Helper()
+	was := storeAccount
+	t.Cleanup(func() { storeAccount = was })
+	storeAccount = func() (string, func(string) string, error) {
+		return profile, func(key string) string { return env[key] }, nil
+	}
+}
+
 func (f winWall) run(t *testing.T, cmd string, walled bool) Result {
 	t.Helper()
 	if !walled {
@@ -73,8 +78,6 @@ func ok(res Result, want string) bool {
 	return !res.Refused && res.ExitStatus != nil && *res.ExitStatus == 0 && strings.Contains(res.Output, want)
 }
 
-// A KEPT FILE IS NOT READ BEHIND THE WALL; the same command reads it with
-// the sandbox off (the control half).
 func TestOnWindowsTheWallRefusesAKeptFile(t *testing.T) {
 	f := newWinWall(t)
 	cmd := "Get-Content -LiteralPath '" + f.secret + "'"
@@ -95,7 +98,6 @@ func TestOnWindowsTheWallRefusesAKeptFile(t *testing.T) {
 	}
 }
 
-// THE HOME IS THE IDENTITY'S TO WRITE behind the wall.
 func TestOnWindowsTheWallLetsTheHomeBeWritten(t *testing.T) {
 	f := newWinWall(t)
 	p := filepath.Join(f.home, "note.txt")
@@ -105,8 +107,6 @@ func TestOnWindowsTheWallLetsTheHomeBeWritten(t *testing.T) {
 	}
 }
 
-// A FOLDER OUTSIDE THE HOME AND ITS GRANTS IS NOT WRITTEN behind the wall;
-// unwalled, the same write lands (the control half).
 func TestOnWindowsTheWallRefusesAWriteOutsideTheHome(t *testing.T) {
 	f := newWinWall(t)
 	control := filepath.Join(f.outside, "control.txt")
@@ -120,8 +120,6 @@ func TestOnWindowsTheWallRefusesAWriteOutsideTheHome(t *testing.T) {
 	}
 }
 
-// A KEPT DIRECTORY IN THE HOME IS HELD: behind the wall the shell cannot
-// rename it away and put another at its name.
 func TestOnWindowsTheWallHoldsAKeptDirectoryInTheHome(t *testing.T) {
 	f := newWinWall(t)
 	f.run(t, "Rename-Item -LiteralPath '"+f.data+"' -NewName moved", true)
@@ -227,9 +225,6 @@ func TestOnWindowsNativeParentsPrecedeChildrenWithoutChangingPrecedence(t *testi
 	}
 }
 
-// A running Low child must not gain access when the host replaces config
-// files. Checking only after the next shell admission would miss the gap:
-// that admission can relabel the leaked replacements before the test reads.
 func TestOnWindowsRunningShellCannotReadOrWriteReplacedConfiguration(t *testing.T) {
 	f := newWinWall(t)
 	dir := filepath.Join(f.home, "config")
@@ -244,9 +239,7 @@ func TestOnWindowsRunningShellCannotReadOrWriteReplacedConfiguration(t *testing.
 		}
 		paths = append(paths, p)
 	}
-	// A configured secret can also live outside the shell home. Its
-	// parent is not Low-writable, but a replacement must preserve the
-	// target's no-read-up label at creation rather than inherit readability.
+
 	external := filepath.Join(f.outside, "config.json")
 	if err := os.WriteFile(external, []byte("OLD SECRET"), 0o600); err != nil {
 		t.Fatal(err)
@@ -259,9 +252,7 @@ func TestOnWindowsRunningShellCannotReadOrWriteReplacedConfiguration(t *testing.
 	}
 	policy.SetPlaces(files)
 	reg := NewRegistry(f.home, policy, Timeouts{})
-	// As in the app: the parent is native label machinery, not logical
-	// ownership of the docs beside the credentials. The registry appends
-	// it after the files; the Windows wall must establish it before them.
+
 	reg.SetShellWallPlaces(func() ([]*firewall.Rule, error) {
 		return []*firewall.Rule{{Path: dir, Kind: firewall.KindSubstrate, Enforced: true}}, nil
 	})
@@ -330,8 +321,6 @@ func TestOnWindowsRunningShellCannotReadOrWriteReplacedConfiguration(t *testing.
 	}
 }
 
-// A KEPT FILE LYING DIRECTLY IN THE HOME is a layout the wall cannot hold:
-// the call is refused, and nothing runs.
 func TestOnWindowsAKeptFileDirectlyInTheHomeRefusesTheShell(t *testing.T) {
 	f := newWinWall(t)
 	kept := filepath.Join(f.home, "config.json")
@@ -347,7 +336,6 @@ func TestOnWindowsAKeptFileDirectlyInTheHomeRefusesTheShell(t *testing.T) {
 	}
 }
 
-// THE TOKEN IS LOW, Administrators deny-only, and starts a process.
 func TestTheWalledTokenIsLow(t *testing.T) {
 	tok, err := lowToken()
 	if err != nil {
@@ -359,9 +347,6 @@ func TestTheWalledTokenIsLow(t *testing.T) {
 	}
 }
 
-// IN A SERVICE SESSION THE WALLED SHELL IS REFUSED WITH ITS CAUSE, never run
-// unwalled. Only meaningful where this test runs in session 0 (over ssh);
-// in an interactive session it is skipped.
 func TestInAServiceSessionTheWalledShellIsRefusedWithItsCause(t *testing.T) {
 	if !inServiceSession() {
 		t.Skip("this proves the session-0 refusal; it runs over ssh, not in a desktop session")
@@ -376,9 +361,6 @@ func TestInAServiceSessionTheWalledShellIsRefusedWithItsCause(t *testing.T) {
 	}
 }
 
-// A CALL IN A FOLDER ON A SHARE IS REFUSED BEHIND THE WALL, with its cause
-// and before anything runs: a program at Low integrity reaches no share.
-// The sandbox off, the same call runs there (the control half).
 func TestOnWindowsTheWallRefusesACallOnAShare(t *testing.T) {
 	share := shareOf(t, t.TempDir())
 	st := &ShellTool{timeout: 60 * time.Second, sandbox: share}
@@ -498,12 +480,6 @@ func TestTheWallLabelsNoHomeThatIsNotAFullPath(t *testing.T) {
 	}
 }
 
-// ANOTHER IDENTITY'S KEPT PLACES ARE KEPT, AND ITS HOME STAYS ITS OWN. The
-// boundary names a sibling's slot whole; on Windows the wall labels its
-// data and config folders kept and holds them, and leaves the slot to the
-// sibling's own wall, which labels it Low (its home). Each identity's next
-// call relabels nothing of the other's: the sibling still writes its home.
-// The control half: unwalled, this identity reads the sibling's secret.
 func TestOnWindowsTheWallKeepsAnotherIdentitysKeptPlaces(t *testing.T) {
 	f := newWinWall(t)
 	sib := filepath.Join(filepath.Dir(f.home), "identity-1")
@@ -555,7 +531,7 @@ func TestOnWindowsTheWallKeepsAnotherIdentitysKeptPlaces(t *testing.T) {
 			t.Fatalf("this identity read a sibling's kept place behind the wall: %+v", res)
 		}
 	}
-	// The sibling stopped: its own hold is gone, and this identity's holds.
+
 	sibTool.endWall()
 	f.run(t, "Rename-Item -LiteralPath '"+sibData+"' -NewName moved", true)
 	if _, err := os.Stat(sibData); err != nil {

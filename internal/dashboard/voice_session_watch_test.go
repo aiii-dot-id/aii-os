@@ -13,9 +13,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-// heldSession is an engine that never ends and never gives its endpoints
-// back: Done and Released never fire, and Close is accepted and changes
-// nothing — a wedged-but-alive engine as the dashboard sees it.
 type heldSession struct {
 	done, released, inputClosed chan struct{}
 	mu                          sync.Mutex
@@ -41,8 +38,6 @@ func (s *heldSession) Released() <-chan struct{}                            { re
 func (s *heldSession) InputClosed() <-chan struct{}                         { return s.inputClosed }
 func (s *heldSession) InputCompletionReason() string                        { return "" }
 
-// voiceStreamGoroutines is every goroutine standing in this package's
-// voice_stream.go: what a page's open left running.
 func voiceStreamGoroutines() []string {
 	buf := make([]byte, 1<<20)
 	buf = buf[:runtime.Stack(buf, true)]
@@ -55,16 +50,6 @@ func voiceStreamGoroutines() []string {
 	return held
 }
 
-// NOTHING A PAGE'S OPEN STARTS OUTLIVES THE DASHBOARD (T08). Each open
-// started two watchers that nothing stopped — one for the engine's own
-// end of input, one for the session's end and its endpoints' return — so
-// with an engine that never ends they were still standing after Shutdown.
-// The open now starts ONE watcher, as a job of the dashboard's own runner,
-// whose waits on Done and on Released each have an arm on the dashboard's
-// lifetime. Shutdown joins its jobs, and the app calls it with no
-// deadline, so those arms are what let it return at all: one for an
-// engine that never ends, one for an engine that ends and never gives the
-// page's endpoints back.
 func TestDashboardShutdownReturnsWithASessionNeverReleased(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -91,7 +76,7 @@ func TestDashboardShutdownReturnsWithASessionNeverReleased(t *testing.T) {
 			}
 			conn := dialWS(t, addr)
 			drainUntil(t, conn, "status")
-			// What earlier tests in this process left standing is theirs.
+
 			before := len(voiceStreamGoroutines())
 			sendMsg(t, conn, ClientMessage{Type: "voice_session", Voice: &VoiceRequest{Action: "open", Mode: "meeting", Rate: 16000, Channels: 1}})
 			if st := drainUntil(t, conn, "voice_session"); st.VoiceSession == nil || st.VoiceSession.State != "open" {
@@ -103,7 +88,7 @@ func TestDashboardShutdownReturnsWithASessionNeverReleased(t *testing.T) {
 					t.Fatalf("the page is told the session ended: %+v", st.VoiceSession)
 				}
 			}
-			// The control half: the open is being watched while the dashboard runs.
+
 			if len(voiceStreamGoroutines()) <= before {
 				t.Fatal("the open started no watcher, so its absence after Shutdown would prove nothing")
 			}
@@ -128,18 +113,17 @@ func TestDashboardShutdownReturnsWithASessionNeverReleased(t *testing.T) {
 	}
 }
 
-// AN OPEN THE DASHBOARD CANNOT WATCH IS NOT LEFT OPEN. Once Shutdown has
-// closed the job runner, a page's open cannot start its watcher: the
-// session it just opened is aborted, its endpoints leave the plane, and
-// the page is told it was refused — never "open" with nothing following it.
 func TestAnOpenWhileTheDashboardStopsIsRefusedAndClosed(t *testing.T) {
 	plane := audio.NewPlane()
 	held := &heldSession{done: make(chan struct{}), released: make(chan struct{}), inputClosed: make(chan struct{})}
+	entered, release := make(chan struct{}), make(chan struct{})
 	h := &WSHandler{
 		GetStats:    func() (*StatsResponse, error) { return &StatsResponse{}, nil },
 		AudioPlane:  func() *audio.Plane { return plane },
 		VoiceEngine: func() bool { return true },
 		VoiceSessionOpen: func(ctx context.Context, in, out, mode string, processing *CaptureProcessing) (VoiceSession, error) {
+			close(entered)
+			<-release
 			return held, nil
 		},
 	}
@@ -151,10 +135,17 @@ func TestAnOpenWhileTheDashboardStopsIsRefusedAndClosed(t *testing.T) {
 	defer s.Shutdown(context.Background())
 	conn := dialWS(t, addr)
 	drainUntil(t, conn, "status")
-	s.jobsMu.Lock()
-	s.jobsStopping = true // what Shutdown's first step does
-	s.jobsMu.Unlock()
 	sendMsg(t, conn, ClientMessage{Type: "voice_session", Voice: &VoiceRequest{Action: "open", Mode: "meeting", Rate: 16000, Channels: 1}})
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("engine did not enter open")
+	}
+	s.jobsMu.Lock()
+	s.jobsStopping = true
+	s.jobsMu.Unlock()
+	close(release)
 	if st := drainUntil(t, conn, "voice_session"); st.VoiceSession == nil || st.VoiceSession.State != "refused" || st.VoiceSession.Reason != "identity is stopping" {
 		t.Fatalf("an open the dashboard cannot watch is refused: %+v", st.VoiceSession)
 	}
@@ -171,7 +162,7 @@ func TestAWatcherWaitingForItsOpenDoesNotHoldShutdown(t *testing.T) {
 	if _, err := s.Start(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	never := make(chan struct{}) // the open's "open" never goes out
+	never := make(chan struct{})
 	watching := make(chan struct{})
 	if !s.runJob(func() {
 		close(watching)
@@ -230,8 +221,6 @@ func openOnHeldSessions(t *testing.T) (*websocket.Conn, *heldSession, *heldSessi
 	return conn, first, second
 }
 
-// replacementAfterClosed waits for "closed", opens the queued lane as the
-// page does at once, and returns what the page is told of it.
 func replacementAfterClosed(t *testing.T, conn *websocket.Conn) *VoiceSessionState {
 	t.Helper()
 	if st := drainUntil(t, conn, "voice_session"); st.VoiceSession == nil || st.VoiceSession.State != "closed" {
@@ -243,7 +232,7 @@ func replacementAfterClosed(t *testing.T, conn *websocket.Conn) *VoiceSessionSta
 
 func TestAReplacementOpenedOnClosedIsAdmittedBeforeTheEndpointsAreBack(t *testing.T) {
 	conn, first, _ := openOnHeldSessions(t)
-	close(first.done) // the session is over; its endpoints are not yet back (a fault, a transport end)
+	close(first.done)
 	if st := replacementAfterClosed(t, conn); st == nil || st.State != "open" {
 		t.Fatalf("the page was told closed and its replacement was then refused: %+v", st)
 	}
@@ -251,7 +240,7 @@ func TestAReplacementOpenedOnClosedIsAdmittedBeforeTheEndpointsAreBack(t *testin
 
 func TestAReplacementOpenedOnClosedIsAdmittedAfterACleanEnd(t *testing.T) {
 	conn, first, _ := openOnHeldSessions(t)
-	close(first.released) // a clean drain or abort: the endpoints come back first
+	close(first.released)
 	close(first.done)
 	if st := replacementAfterClosed(t, conn); st == nil || st.State != "open" {
 		t.Fatalf("the page was told closed and its replacement was then refused: %+v", st)

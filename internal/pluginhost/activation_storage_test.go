@@ -169,17 +169,19 @@ func TestActivationLifecycleCannotRemoveAnotherActivationsWorkingState(t *testin
 	for _, boundary := range []string{"candidate_start", "candidate_refusal", "predecessor_retirement"} {
 		t.Run(boundary, func(t *testing.T) {
 			const id = "org.example.activationstorage"
+			pkg := func(version string) string {
+				return writePkg(t, brokerPkgSpec(id, version, []string{"roundtrip"}, wasmgen.Responder(), []string{"ring4.kv", "ring4.memory", "fs.private"}))
+			}
+			oldPkg := pkg("0.1.0")
+			candPkg := pkg("0.2.0")
 			st := newBrokerStore(t)
-			h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: {KV: true, Memory: true}}})
+			h, err := broker.New(broker.Config{Store: st, Grants: map[string]broker.Grant{id: bindUnsignedTestGrant(t, oldPkg, broker.Grant{KV: true, Memory: true})}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			reg := newRegistry(t)
 			opts := &Options{Broker: h, PluginDataDir: t.TempDir()}
-			pkg := func(version string) string {
-				return writePkg(t, brokerPkgSpec(id, version, []string{"roundtrip"}, wasmgen.Responder(), []string{"ring4.kv", "ring4.memory", "fs.private"}))
-			}
-			old, err := Activate(t.Context(), pkg("0.1.0"), reg, opts)
+			old, err := Activate(t.Context(), oldPkg, reg, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +190,7 @@ func TestActivationLifecycleCannotRemoveAnotherActivationsWorkingState(t *testin
 			if boundary == "candidate_start" {
 				memory = writeActivationStorage(t, old)
 			}
-			candidate, err := ActivateShadow(t.Context(), pkg("0.2.0"), reg, opts)
+			candidate, err := ActivateShadow(t.Context(), candPkg, reg, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,6 +208,7 @@ func TestActivationLifecycleCannotRemoveAnotherActivationsWorkingState(t *testin
 				if err := candidate.Redirect(old); err != nil {
 					t.Fatal(err)
 				}
+				h.ReplacePolicy(map[string]broker.Grant{id: bindUnsignedTestGrant(t, candPkg, broker.Grant{KV: true, Memory: true})}, nil)
 				memory = writeActivationStorage(t, candidate)
 				if err := old.Deactivate(t.Context()); err != nil {
 					t.Fatal(err)

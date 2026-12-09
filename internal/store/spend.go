@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 )
 
@@ -49,11 +51,9 @@ func (s *Store) SpendSince(sinceMs int64) ([]SpendRow, error) {
 			r.Kind, r.Name = SpendFacility, name
 		}
 		r.Provider, r.Model = provider.String, model.String
-
-		r.Known = total.Valid && silent.Valid && unknown.Valid && (total.Int64 > 0 || (silent.Int64 == 0 && unknown.Int64 == 0))
+		r.setReportedTotal(total, silent, unknown)
 		if r.Known {
-			r.Complete = r.Calls > 0 && silent.Int64 == 0 && unknown.Int64 == 0
-			r.Tokens, r.Input, r.Output, r.Cached = int(total.Int64), int(input.Int64), int(output.Int64), int(cached.Int64)
+			r.Input, r.Output, r.Cached = int(input.Int64), int(output.Int64), int(cached.Int64)
 		}
 		out = append(out, r)
 	}
@@ -76,4 +76,58 @@ func (s *Store) SpendSince(sinceMs int64) ([]SpendRow, error) {
 		out = append(out, r)
 	}
 	return out, children.Err()
+}
+
+func (r *SpendRow) setReportedTotal(total, silent, unknown sql.NullInt64) {
+	r.Known = total.Valid && silent.Valid && unknown.Valid && (total.Int64 > 0 || (silent.Int64 == 0 && unknown.Int64 == 0))
+	if r.Known {
+		r.Tokens = int(total.Int64)
+		r.Complete = r.Calls > 0 && silent.Int64 == 0 && unknown.Int64 == 0
+	}
+}
+
+func (s *Store) SpendForTurns(ctx context.Context, ids []string) (map[string]SpendRow, error) {
+	out := make(map[string]SpendRow)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.readOnly {
+		cols, err := s.liveColumns("turn_metrics")
+		if err != nil {
+			return nil, err
+		}
+		if !cols["turn_id"] {
+			return out, nil
+		}
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT turn_id, rounds, total_tokens, silent_calls, unknown_attempts
+		FROM turn_metrics WHERE turn_id != '' AND turn_id IN (SELECT value FROM json_each(?))
+		AND (source IS NULL OR source NOT LIKE 'facility:%')`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var row SpendRow
+		var total, silent, unknown sql.NullInt64
+		if err := rows.Scan(&id, &row.Calls, &total, &silent, &unknown); err != nil {
+			return nil, err
+		}
+
+		if _, exists := out[id]; exists {
+			out[id] = SpendRow{Kind: SpendTurn}
+			continue
+		}
+		row.Kind = SpendTurn
+		row.setReportedTotal(total, silent, unknown)
+		out[id] = row
+	}
+	return out, rows.Err()
 }

@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -33,7 +34,7 @@ func (e *Engine) workAbsorbed(ctx context.Context, action string, args map[strin
 		case "create", "update", "close", "select", "deselect", "evidence", "waive":
 			out, err = e.verbProject(ctx, withAction(args, mode))
 		default:
-			err = fmt.Errorf("unknown work action %q — the project modes are project.create, project.update, project.close, project.select, project.deselect, project.evidence and project.waive; recall source=projects reads them", action)
+			err = errors.New("unknown work action — the project modes are project.create, project.update, project.close, project.select, project.deselect, project.evidence and project.waive; recall source=projects reads them")
 		}
 	case action == "voice.mode":
 		out, err = e.verbVoiceMode(ctx, args)
@@ -42,7 +43,7 @@ func (e *Engine) workAbsorbed(ctx context.Context, action string, args map[strin
 	case action == "backup.verify":
 		out, err = e.verbContinuity(ctx, withAction(args, continuityVerify))
 	case strings.HasPrefix(action, "backup."):
-		err = fmt.Errorf("unknown work action %q — a snapshot of you is taken with backup.take and proved with backup.verify; recall source=continuity reads what you have. A restore, and the escrow of your keys, are your operator's to do", action)
+		err = errors.New("unknown work action — a snapshot of you is taken with backup.take and proved with backup.verify; recall source=continuity reads what you have. A restore, and the escrow of your keys, are your operator's to do")
 	case action == "curiosity":
 		out, err = e.verbCuriosity(ctx, withAction(args, "note"))
 	case action == "curiosity.clear":
@@ -69,7 +70,7 @@ func (e *Engine) recallStanding(ctx context.Context, source, query string, after
 	case "continuity":
 		return e.verbContinuity(ctx, map[string]any{"action": continuityRead, "query": query})
 	}
-	return "", fmt.Errorf("recall source %q is not a standing source", source)
+	return "", errors.New("the recall source given is not a standing source")
 }
 
 func carriesWords(text string, words []string) bool {

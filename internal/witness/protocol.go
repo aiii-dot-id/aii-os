@@ -3,6 +3,8 @@ package witness
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/aiii-dot-id/aii-os/internal/crypto"
 	"github.com/aiii-dot-id/aii-os/internal/sigenvelope"
@@ -46,6 +48,8 @@ type WitnessRequest struct {
 	LedgerOrdinal     int64           `json:"ledger_ordinal"`
 	LedgerHash        string          `json:"ledger_hash"`
 	IdentitySignature SignatureEntry  `json:"identity_signature"`
+
+	Context json.RawMessage `json:"context,omitempty"`
 }
 
 type WitnessReceipt struct {
@@ -61,6 +65,35 @@ type WitnessReceipt struct {
 
 type WitnessStatus struct {
 	MinPeriodicCadence int64 `json:"min_periodic_cadence"`
+
+	ProtocolFeatures    []string        `json:"protocol_features"`
+	MaxRequestBodyBytes json.RawMessage `json:"max_request_body_bytes"`
+}
+
+const FeatureContextV1 = "context_v1"
+
+func (s *WitnessStatus) Speaks(feature string) bool {
+	if s == nil {
+		return false
+	}
+	for _, f := range s.ProtocolFeatures {
+		if f == feature {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *WitnessStatus) RequestLimit() (int64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	raw := strings.TrimSpace(string(s.MaxRequestBodyBytes))
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 || n > operationMaxRequestBytes {
+		return 0, false
+	}
+	return n, true
 }
 
 func RequestSignatureInput(req WitnessRequest, canonicalPublicKey []byte) []byte {
@@ -69,6 +102,18 @@ func RequestSignatureInput(req WitnessRequest, canonicalPublicKey []byte) []byte
 		string(canonicalPublicKey),
 		req.LedgerOrdinal,
 		req.LedgerHash))
+}
+
+func RequestSignatureInputWithContext(req WitnessRequest, canonicalPublicKey []byte) ([]byte, error) {
+	input := RequestSignatureInput(req, canonicalPublicKey)
+	if len(req.Context) == 0 {
+		return input, nil
+	}
+	digest, err := ContextDigest(req.Context)
+	if err != nil {
+		return nil, fmt.Errorf("the request's context: %w", err)
+	}
+	return append(input, []byte("context_sha256:"+digest+"\n")...), nil
 }
 
 func ReceiptSignatureInput(receipt WitnessReceipt) []byte {

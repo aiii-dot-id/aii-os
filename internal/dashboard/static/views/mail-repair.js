@@ -1,5 +1,6 @@
 import { S } from '../state.js';
 import { esc, fill } from '../util.js';
+import { markClean } from '../dom.js';
 import { send } from '../ws.js';
 import { pendingSlot } from '../pending.js';
 import { say } from './settings/people-say.js';
@@ -35,6 +36,9 @@ export function mailRepairDisconnected() {
 }
 let open = false;
 export function openUnsent() { open = true; }
+const heldKey = m => JSON.stringify([String(m.id || ''), String(m.sha256 || '')]);
+const routeKey = r => JSON.stringify([String(r.name || ''), String(r.channel || '')]);
+
 export function mailRepairHTML() {
   const disabled = pending.waiting() ? ' disabled' : '', n = state.messages.length;
   const count = n === 1 ? W.unsentCountOne : n ? fill(W.unsentCount, { n }) : W.unsentNone;
@@ -43,12 +47,15 @@ export function mailRepairHTML() {
     '<p class="settings-people__said" data-mail-notice data-announce>' + esc(notice) + '</p>' +
     '<div class="settings-people__acts"><button type="button" class="c-button c-button--quiet" data-mail-refresh' + disabled + '>' + esc(W.firstPage) + '</button>' +
     (state.next ? '<button type="button" class="c-button c-button--quiet" data-mail-next' + disabled + '>' + esc(W.nextPage) + '</button>' : '') + '</div>' +
-    state.messages.map((m, i) => '<section class="settings-people__part" data-held-message><p class="settings-people__to"><span class="settings-people__who">' + esc(fill(W.unsentRow, { name: m.recipient })) + '</span></p>' +
-      '<p class="settings-people__hint">' + esc(fill(W.unsentWhy, { name: m.recipient })) + ' ' + esc(m.reason) + '</p><pre class="settings-people__body">' + esc(m.preview) + '</pre>' +
-      (m.truncated ? '<p class="settings-people__hint">Preview truncated.</p><div class="settings-people__acts"><button type="button" class="c-button c-button--quiet" data-mail-inspect="' + i + '"' + disabled + '>' + esc(W.readIt) + '</button></div>' : '') +
-      '<div class="settings-people__line"><select class="settings-people__select" data-mail-route="' + i + '" aria-label="' + esc(W.chooseRecipient) + '"' + disabled + '><option value="">' + esc(W.chooseRoute) + '</option>' +
-      state.routes.map((r, k) => '<option value="' + k + '">' + esc(fill(W.sendTo, { contact: r.name, channel: r.channel })) + '</option>').join('') + '</select>' +
-      '<button type="button" class="c-button c-button--secondary" data-mail-repair="' + i + '"' + disabled + '>' + esc(W.queue) + '</button></div></section>').join('') + '</div></details>';
+    state.messages.map(m => {
+      const hk = heldKey(m);
+      return '<section class="settings-people__part" data-held-message data-held-key="' + esc(hk) + '"><p class="settings-people__to"><span class="settings-people__who">' + esc(fill(W.unsentRow, { name: m.recipient })) + '</span></p>' +
+        '<p class="settings-people__hint">' + esc(fill(W.unsentWhy, { name: m.recipient })) + ' ' + esc(m.reason) + '</p><pre class="settings-people__body">' + esc(m.preview) + '</pre>' +
+        (m.truncated ? '<p class="settings-people__hint">Preview truncated.</p><div class="settings-people__acts"><button type="button" class="c-button c-button--quiet" data-mail-inspect="' + esc(m.id) + '"' + disabled + '>' + esc(W.readIt) + '</button></div>' : '') +
+        '<div class="settings-people__line"><select class="settings-people__select" name="mail-route-' + esc(hk) + '" data-mail-route="' + esc(hk) + '" aria-label="' + esc(W.chooseRecipient) + '"' + disabled + '><option value="">' + esc(W.chooseRoute) + '</option>' +
+        state.routes.map(r => '<option value="' + esc(routeKey(r)) + '">' + esc(fill(W.sendTo, { contact: r.name, channel: r.channel })) + '</option>').join('') + '</select>' +
+        '<button type="button" class="c-button c-button--secondary" data-mail-repair="' + esc(hk) + '"' + disabled + '>' + esc(W.queue) + '</button></div></section>';
+    }).join('') + '</div></details>';
 }
 export function wireMailRepair(root) {
   root.querySelectorAll('[data-unsent]').forEach(d => { d.ontoggle = () => { open = d.open; }; });
@@ -56,13 +63,21 @@ export function wireMailRepair(root) {
   if (refresh) refresh.onclick = () => requestHeldMail();
   const next = root.querySelector('[data-mail-next]');
   if (next) next.onclick = () => requestHeldMail(state.next);
-  root.querySelectorAll('[data-mail-inspect]').forEach(button => { button.onclick = () => ask({ type: 'inspect_mail', name: cursor, mail_repair: { id: state.messages[Number(button.dataset.mailInspect)].id } }); });
+  root.querySelectorAll('[data-mail-inspect]').forEach(button => { button.onclick = () => ask({ type: 'inspect_mail', name: cursor, mail_repair: { id: button.dataset.mailInspect } }); });
   root.querySelectorAll('[data-mail-repair]').forEach(button => {
     button.onclick = () => {
-      const i = Number(button.dataset.mailRepair);
-      const selected = root.querySelector('[data-mail-route="' + i + '"]').value;
-      if (selected === '') { notice = W.chooseRecipient; render(); return; }
-      const route = state.routes[Number(selected)], message = state.messages[i];
+      const hk = button.dataset.mailRepair;
+      const sel = root.querySelector('[data-mail-route="' + CSS.escape(hk) + '"]');
+      const selected = sel ? sel.value : '';
+      if (!selected) { notice = W.chooseRecipient; render(); return; }
+      const message = state.messages.find(m => heldKey(m) === hk);
+      const route = state.routes.find(r => routeKey(r) === selected);
+      if (!message || !route) {
+        if (sel) { sel.value = ''; markClean(sel); }
+        notice = W.chooseRecipient;
+        render();
+        return;
+      }
       routeChosen = route;
       ask({ type: 'repair_mail', name: cursor, mail_repair: { id: message.id, sha256: message.sha256, recipient: route.name, channel: route.channel } });
     };

@@ -46,12 +46,46 @@ func trimSpace(s string) string {
 // THE HOST'S OWN VERSION IS WHAT PLUGIN WINDOWS ARE WRITTEN AGAINST. A
 // package's aiios_min_version / aiios_max_exclusive_version follow the
 // canonical schema's aiios_semver_core — three numbers, nothing else —
-// and the host ranks itself in that grammar (internal/packagefmt). A
-// VERSION with a prerelease or build suffix would be valid SemVer and
-// still unrankable, and every bounded package would refuse this host.
-// Caught here, at the bump, not at the first install.
+// while an authored AII OS build carries either a three-part release
+// version (X.Y.Z) or a milestone prerelease (X.Y.Z-m.N), nothing
+// wider. Caught here, at the bump, not at the first install.
+var reAuthoredAIIOSVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-m\.[1-9][0-9]*)?$`)
+
+func isAuthoredAIIOSVersion(v string) bool {
+	return reAuthoredAIIOSVersion.MatchString(v)
+}
+
 func TestAuthoredVersionIsAnAIIOSVersion(t *testing.T) {
-	if v := Authored(); !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(v) {
-		t.Errorf("VERSION %q is not three numbers (major.minor.patch): bounded plugins could not be ranked against it", v)
+	if v := Authored(); !isAuthoredAIIOSVersion(v) {
+		t.Errorf("VERSION %q must be major.minor.patch or major.minor.patch-m.N", v)
+	}
+}
+
+func TestAuthoredVersionGrammar(t *testing.T) {
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"0.2.3", true},
+		{"0.2.3-m.1", true},
+		{"0.2.3-m.12", true},
+		{"1.0.0", true},
+		{"0.2.3-m.0", false},
+		{"0.2.3-m.01", false},
+		{"0.2.3-rc.1", false},
+		{"0.2.3-beta.1", false},
+		{"0.2.3-m.1+build.1", false},
+		{"0.2.3+build.1", false},
+		{"0.2.3-m.", false},
+		{"0.2.3-", false},
+		{"v0.2.3", false},
+		{"0.2", false},
+	} {
+		if got := isAuthoredAIIOSVersion(tc.v); got != tc.want {
+			t.Errorf("isAuthoredAIIOSVersion(%q) = %v, want %v", tc.v, got, tc.want)
+		}
+		if tc.want && !Valid(tc.v) {
+			t.Errorf("accepted authored version %q must also satisfy Valid()", tc.v)
+		}
 	}
 }

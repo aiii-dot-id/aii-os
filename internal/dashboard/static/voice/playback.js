@@ -49,12 +49,14 @@ export class Conversation {
   streaming() { return this.active && !this.finished && !!this.lane && !this.lane.ended; }
 }
 
+function silent(c) { return !!c && (c.state === 'suspended' || c.state === 'interrupted'); }
+
 export class Playback {
   constructor(o) {
     o = o || {};
     this.report = o.report || null;
     this.newContext = o.audioContext || (rate => new (window.AudioContext || window.webkitAudioContext)({ sampleRate: rate }));
-    this.sessionID = '';
+    this.sessionID = ''; this.closedSession = '';
     this.ctx = null; this.closing = null; this.suspending = null; this.wakeEpoch = 0; this.captureOpening = 0; this.at = 0; this.rate = 0; this.channels = 1;
     this.received = 0; this.scheduled = 0; this.stopped = 0; this.reported = 0;
     this.sources = []; this.lastStream = null;
@@ -69,6 +71,7 @@ export class Playback {
     this.timers = new Set();
     this.foreign = 0;
     this.onUnresolved = o.onUnresolved || null;
+    this.onUnheard = o.onUnheard || null;
     this.retryBase = 150;
     this.retryLimit = 6;
   }
@@ -119,20 +122,52 @@ export class Playback {
       pending.then(() => { if (this.suspending === pending) this.suspending = null; });
     } catch (e) { }
   }
-  resume() {
+  resume(owner) {
     const c = this.ctx;
     if (c && this.suspending) {
       const epoch = this.wakeEpoch;
-      this.suspending.then(() => { if (this.ctx === c && this.wakeEpoch === epoch) this.resume(); });
+      this.suspending.then(() => { if (this.ctx === c && this.wakeEpoch === epoch) this.resume(owner); });
       return;
     }
     if (!c || c.state !== 'suspended' || typeof c.resume !== 'function') return;
-    try { const p = c.resume(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (e) { }
+    try {
+      const p = c.resume();
+      if (p && typeof p.catch === 'function') p.catch(() => {
+        if (!owner || this.ctx !== c || !silent(c)) return;
+        if (this.streams.get(owner.id) === owner.st) { this.unheard(owner.id); return; }
+        this.drop(owner.st);
+      });
+    } catch (e) { }
+  }
+  drop(st) {
+    const now = this.ctx ? this.ctx.currentTime : 0;
+    let n = 0;
+    for (const e of this.sources) {
+      if (e.st !== st || e.done) continue;
+      e.src.onended = null;
+      try { e.src.stop(); n++; } catch (err) {  }
+      e.done = true;
+    }
+    if (!st.report) st.terminal = true;
+    if (!n) return;
+    st.live = 0;
+    this.sources = this.sources.filter(e => !e.done);
+    this.stopped += n;
+    this.at = this.reflow(now);
+    this.idle();
+  }
+  unheard(stream) {
+    const st = this.streams.get(stream);
+    if (!st || st.terminal || !this.playingStream(stream)) return;
+    const played = this.rendered(stream, this.ctx ? this.ctx.currentTime : 0);
+    this.retire(stream);
+    if (this.onUnheard) this.onUnheard(stream, played);
   }
   feed(buf) {
     const f = decodeStreamFrame(buf);
     if (!f) return;
     if (f.kind === STREAM_PCM) this.received += f.pcm.length / (f.channels || 1);
+    if (this.closedSession && this.closedSession === this.sessionID) return;
     if (this.closing || this.captureOpening) {
       this.tombstones.add(f.stream);
       if (!this.streams.has(f.stream)) this.terminate(f.stream, 0, 'stopped');
@@ -142,11 +177,15 @@ export class Playback {
       if (!this.streams.has(f.stream)) this.terminate(f.stream, 0, 'stopped');
       return;
     }
-    if (f.kind === STREAM_END) { const st = this.stream(f.stream); st.ended = true; this.settle(f.stream); return; }
+    if (f.kind === STREAM_END) {
+      const st = this.stream(f.stream); st.ended = true;
+      if (silent(this.ctx) && this.playingStream(f.stream)) { this.unheard(f.stream); return; }
+      this.settle(f.stream); return;
+    }
     if (f.kind !== STREAM_PCM || f.pcm.length === 0) return;
     if (!this.ctx) { this.ctx = this.newContext(f.rate); this.at = 0; }
     this.rate = f.rate;
-    this.resume();
+    this.resume({ id: f.stream, st: this.stream(f.stream) });
     this.channels = f.channels || 1;
     this.lastStream = f.stream;
     const frames = f.pcm.length / f.channels;
@@ -348,11 +387,21 @@ export class Playback {
     return true;
   }
   idle() { if (this.sources.length) return; if (this.onIdle) this.onIdle(); if (this.onSound) this.onSound(); }
+  closed(sessionID) {
+    if (!sessionID || sessionID !== this.sessionID) return;
+    this.dropUnsounded();
+    this.closedSession = sessionID;
+  }
+  dropUnsounded() {
+    if (!silent(this.ctx)) return;
+    for (const st of new Set(this.sources.filter(e => !e.done).map(e => e.st))) this.drop(st);
+  }
   reset(sessionID, rate, channels) {
+    this.dropUnsounded();
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
-    this.tombstones.clear(); this.lastStream = null; this.announced = null; this.streams = new Map(); this.sessionID = sessionID || '';
+    this.tombstones.clear(); this.lastStream = null; this.announced = null; this.streams = new Map(); this.sessionID = sessionID || ''; this.closedSession = '';
     this.retries = new Map(); this.unresolved = new Map();
     if (rate) this.rate = rate;
     if (channels) this.channels = channels;

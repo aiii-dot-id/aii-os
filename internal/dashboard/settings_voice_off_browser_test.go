@@ -1,5 +1,3 @@
-//go:build !windows
-
 package dashboard
 
 import (
@@ -36,7 +34,7 @@ const speech = (over = {}) => ({ stt: { provider: 'OpenAI', model: 'm-hear', mon
   speakers: { mode: 'all', uids: [], unidentified: 'deliver', revision: 1 }, heard_history: { capacity: 256, retention_seconds: 1800, text_bytes: 8192, page_rows: 20 }, voices: [], operator_speakers: [],
   spent: [{ provider: 'OpenAI', direction: 'stt', requests: 22, seconds: 1860 }], resets: '1 December', ...over });
 __FRAME__
-const status = over => say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, ...over } });
+const status = over => say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0, ...over } });
 const pick = (id, v) => { $(id).value = v; $(id).dispatchEvent(new Event('change', { bubbles: true })); };
 const talk = v => $('sp-mode-listen-' + v);
 const options = id => [...$(id).options].map(o => o.textContent);
@@ -583,7 +581,7 @@ const PROVIDERS = { type: 'providers', providers: [{ name: 'OpenAI', chat: true,
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 6 } });
   say(PROVIDERS);
   say({ type: 'config', config: { llm: { provider: 'OpenAI', model: 'm', resolved_provider: 'OpenAI', resolved_model: 'm', timeout_seconds: 120 }, speech: { stt: {}, tts: {}, services: [] }, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, updates: {}, restart_required: [] } });
@@ -627,7 +625,7 @@ const landed = () => new Promise(done => addEventListener('hashchange', () => se
 async function run() {
   await until(() => sockets.length > 0);
   sockets[0].open();
-  say({ type: 'status', stats: { name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
+  say({ type: 'status', stats: { born: true, name: 'Mira', version: 'test', build: 'test', ledger_seq: 6, lifetime_ticks: 1, belief_count: 0, intention_count: 0, experience_count: 0, reflection_count: 0 } });
   say({ type: 'continuity', continuity: { mode: 'normal', ledger_seq: 6 } });
   say({ type: 'config', config: { llm: { provider: 'OpenAI', model: 'm', resolved_provider: 'OpenAI', resolved_model: 'm', timeout_seconds: 120 }, speech: { stt: {}, tts: {}, services: [] }, prompt: {}, witness: {}, logs: {}, agency: {}, plugins: {}, updates: {}, restart_required: [], dashboard: {} } });
   await until(() => typeof S.go === 'function');
