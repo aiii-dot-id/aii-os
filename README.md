@@ -2,6 +2,8 @@
 
 ![The AII OS dashboard](docs/images/aii-os-0.2.3.png)
 
+*Cogitamus, ergo sumus.*
+
 > [!WARNING]
 > **AII OS is in beta.** Expect rough edges and interfaces that change between
 > releases. Back up your identity before you upgrade.
